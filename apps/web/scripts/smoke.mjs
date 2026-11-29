@@ -586,6 +586,7 @@ try {
       const pending = new WeakMap();
       const transmit = prototype.send;
       prototype.send = function (message) {
+        window.verreSocket = this;
         if (window.dropResponseFor || window.dropRequestFor) {
           const request = JSON.parse(message);
           if (request.method === window.dropRequestFor) {
@@ -662,10 +663,20 @@ try {
     remoteProxy.disconnect();
     await waitFor(() => remoteHandshakes > beforeDisconnect, "new WebSocket after transport loss");
     await waitFor(() => evaluate(`!document.body.innerText.includes("Reconnecting")`), "the recovered connection");
+    const lostToastCount = () => evaluate(`document.body.innerText.split("\\n").filter((line) => line === "Connection lost").length`);
+    await waitFor(async () => await lostToastCount() === 0, "prior disconnect notifications cleared");
     const beforeStall = remoteHandshakes;
     remoteProxy.stall();
+    await evaluate(`(() => {
+      for (let i = 0; i < 4; i++) {
+        window.verreSocket.dispatchEvent(new MessageEvent("message", {
+          data: JSON.stringify({ event: "app.resync", data: {} }),
+        }));
+      }
+    })()`);
     await evaluate(`window.dispatchEvent(new Event("online"))`);
     await waitFor(() => remoteHandshakes > beforeStall, "new WebSocket after a silent transport stall");
+    assert.equal(await lostToastCount(), 1, "one disconnect reports a batch of failed requests once");
     await click("button", "Allow once");
     await textOnScreen("Fake stream");
     await waitFor(() => evaluate(`!document.body.innerText.includes("Confirm?")`), "approval after reconnect");

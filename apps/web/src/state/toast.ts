@@ -12,6 +12,7 @@ export const useToasts = create<{ toasts: Toast[] }>(() => ({ toasts: [] }));
 let nextId = 1;
 
 function push(kind: Toast["kind"], text: string) {
+  if (kind === "error" && useToasts.getState().toasts.some((toast) => toast.kind === kind && toast.text === text)) return;
   const id = nextId++;
   useToasts.setState((state) => ({ toasts: [...state.toasts.slice(-3), { id, kind, text }] }));
   setTimeout(() => dismiss(id), kind === "error" ? 6000 : 3000);

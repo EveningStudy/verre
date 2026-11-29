@@ -19,6 +19,7 @@ const MAX_BACKOFF_MS = 10_000;
 const CONNECT_TIMEOUT_MS = 12_000;
 const HEARTBEAT_INTERVAL_MS = 25_000;
 const HEARTBEAT_TIMEOUT_MS = 5_000;
+const HEARTBEAT_TIMEOUT_CLOSE_CODE = 4000;
 const AUTH_TIMEOUT_MS = 15_000;
 
 /** One WebSocket to the core. `app.hello` goes first on every connection; requests made while
@@ -107,17 +108,20 @@ export class WsTransport implements Transport {
     }
     const id = this.nextId++;
     this.heartbeatId = id;
-    this.setCheckTimer(() => this.disconnect(socket), HEARTBEAT_TIMEOUT_MS);
+    this.setCheckTimer(() => {
+      console.warn("Verre WebSocket heartbeat timed out");
+      this.disconnect(socket, HEARTBEAT_TIMEOUT_CLOSE_CODE);
+    }, HEARTBEAT_TIMEOUT_MS);
     socket.send(JSON.stringify({ id, method: "app.ping", params: {} }));
   }
 
-  private disconnect(socket: WebSocket) {
+  private disconnect(socket: WebSocket, closeCode?: number) {
     if (this.socket !== socket) return;
     this.socket = null;
     this.heartbeatId = null;
     if (this.checkTimer !== null) clearTimeout(this.checkTimer);
     this.checkTimer = null;
-    socket.close();
+    socket.close(closeCode);
     const queued = new Set(this.queue.map((entry) => entry.id));
     for (const [id, pending] of this.pending) {
       if (queued.has(id)) continue;
@@ -157,7 +161,11 @@ export class WsTransport implements Transport {
     socket.onmessage = (message) => {
       if (this.socket === socket) this.handle(String(message.data), socket);
     };
-    socket.onclose = () => this.disconnect(socket);
+    socket.onclose = (event) => {
+      if (this.socket !== socket) return;
+      console.warn(`Verre WebSocket closed (code ${event.code}, clean ${event.wasClean})`);
+      this.disconnect(socket);
+    };
   }
 
   private handle(text: string, socket: WebSocket) {

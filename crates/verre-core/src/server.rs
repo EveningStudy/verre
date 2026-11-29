@@ -39,6 +39,7 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 const PLACEHOLDER: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
     <title>Verre</title><h1>Verre</h1><p>The web UI has not been built yet.</p></html>";
 const DEFAULT_PORT: u16 = 47600;
+const HEARTBEAT_TIMEOUT_CLOSE_CODE: u16 = 4000;
 
 pub struct Server {
     listener: TcpListener,
@@ -296,6 +297,7 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
         }
     };
     let mut events = state.core.events.subscribe();
+    let transport = if client.remote() { "remote" } else { "local" };
     let mut requests = tokio::task::JoinSet::new();
     let mut pending_opens = HashMap::new();
     let invalidated = client.invalidated(&state, state.auth.changes());
@@ -310,7 +312,14 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
             _ = &mut invalidated => break,
             _ = stopping.changed() => break,
             incoming = socket.recv() => {
-                let Some(Ok(incoming)) = incoming else { break };
+                let incoming = match incoming {
+                    Some(Ok(message)) => message,
+                    Some(Err(_)) => {
+                        state.core.home.log(&format!("{transport} WebSocket receive failed"));
+                        break;
+                    }
+                    None => break,
+                };
                 match incoming {
                     Message::Text(text) => {
                         let Ok(request) = serde_json::from_str::<RpcRequest>(&text) else {
@@ -355,7 +364,12 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
                             continue;
                         }
                     }
-                    Message::Close(_) => break,
+                    Message::Close(frame) => {
+                        if frame.is_some_and(|frame| frame.code == HEARTBEAT_TIMEOUT_CLOSE_CODE) {
+                            state.core.home.log(&format!("{transport} WebSocket client heartbeat timed out"));
+                        }
+                        break;
+                    }
                     _ => continue,
                 }
             }
@@ -420,9 +434,16 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
                 _ = stopping.changed() => return,
                 sent = tokio::time::timeout(Duration::from_secs(10), socket.send(Message::Text(message.into()))) => sent,
             };
-            if !matches!(sent, Ok(Ok(()))) {
-                return;
-            }
+            let failure = match sent {
+                Ok(Ok(())) => continue,
+                Ok(Err(_)) => "send failed",
+                Err(_) => "send timed out",
+            };
+            state
+                .core
+                .home
+                .log(&format!("{transport} WebSocket {failure}"));
+            return;
         }
     }
 }

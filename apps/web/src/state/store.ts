@@ -557,7 +557,7 @@ export function startSync() {
         });
       }, 4500);
     }
-    if (reconnected) for (const id of Object.keys(get().open)) void actions.openThread(id, true);
+    if (reconnected) for (const id of Object.keys(get().open)) void actions.openThread(id, true).catch(() => undefined);
   });
   api.start();
   window.addEventListener("popstate", () => {
