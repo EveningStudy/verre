@@ -11,7 +11,7 @@ rust-version.workspace = true
 default = []
 claude = ["dep:verre-agent-claude"]
 codex = ["dep:verre-agent-codex", "dep:verre-store-antigravity", "dep:zstd"]
-acp = ["dep:verre-agent-acp", "dep:winreg"]
+acp = ["dep:verre-agent-acp", "dep:winreg", "dep:zstd"]
 antigravity-store = ["acp", "dep:verre-store-antigravity"]
 
 [dependencies]

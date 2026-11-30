@@ -957,6 +957,73 @@ impl Core {
         Ok(thread)
     }
 
+    pub(crate) fn archive_project_threads(
+        &self,
+        params: ProjectAddParams,
+    ) -> Result<ProjectArchiveResult> {
+        let path = Path::new(&params.path);
+        if !path.is_absolute() {
+            return Err(bad_request("Expected an absolute project path"));
+        }
+        let path = files::normalize(path);
+        let cwd = path.to_string_lossy();
+        let filter = Filter {
+            cwd: Some(&cwd),
+            ..Filter::default()
+        };
+        let indexed = self.store.list(
+            &filter,
+            usize::try_from(i64::MAX).unwrap_or(usize::MAX),
+            &self.overlay_json()?,
+        )?;
+        let candidates: Vec<_> = indexed
+            .into_iter()
+            .map(|thread| self.overlay_with_live(thread))
+            .filter(|thread| {
+                !thread.live
+                    && matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Error)
+                    && !thread.archived
+                    && !thread.pinned
+            })
+            .collect();
+        if candidates.is_empty() {
+            return Ok(ProjectArchiveResult { archived_count: 0 });
+        }
+
+        let ids = self.home.change_state(|state| {
+            candidates
+                .into_iter()
+                .filter_map(|thread| {
+                    let overlay = state.threads.entry(thread.id.clone()).or_default();
+                    if overlay.pinned == Some(true) || overlay.archived == Some(true) {
+                        return None;
+                    }
+                    overlay.archived = Some(true);
+                    Some(thread)
+                })
+                .collect::<Vec<_>>()
+        })?;
+        let archived_count = ids.len().try_into().unwrap_or(u32::MAX);
+        if archived_count != 0 {
+            self.project_refresh_requested
+                .store(true, Ordering::Release);
+            for threads in ids.chunks(32) {
+                let mut updates = Vec::new();
+                for thread in threads {
+                    if let Some(actor) = self.sessions.get(&thread.id) {
+                        actor.overlay_changed();
+                    } else {
+                        updates.push(self.overlay(thread.clone()));
+                    }
+                }
+                if !updates.is_empty() {
+                    self.publish(ServerEvent::ThreadsUpserted { threads: updates });
+                }
+            }
+        }
+        Ok(ProjectArchiveResult { archived_count })
+    }
+
     pub fn threads(&self, params: ThreadsListParams) -> Result<ThreadsListResult> {
         let cursor: Option<(i64, String)> = params
             .cursor
@@ -1390,6 +1457,82 @@ fn normalize_agent_options(agent_id: &str, options: &mut [verre_proto::ConfigOpt
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn project_archive_only_changes_inactive_unpinned_roots_in_that_project() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let other = root.path().join("other");
+        for path in [&project, &other] {
+            std::fs::create_dir(path).unwrap();
+        }
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let core = Core::new(home, Registry::default());
+        for (native_id, cwd, live, pinned) in [
+            ("first", &project, false, false),
+            ("second", &project, false, false),
+            ("active", &project, true, false),
+            ("pinned", &project, false, true),
+            ("elsewhere", &other, false, false),
+        ] {
+            let mut thread = summary(
+                "deepseek",
+                SessionRecord {
+                    native_id: native_id.into(),
+                    title: native_id.into(),
+                    preview: None,
+                    cwd: Some(cwd.clone()),
+                    created_at: None,
+                    updated_at: 1,
+                    source: ThreadSource::Cli,
+                    origin: None,
+                    model: None,
+                    resumable: true,
+                    parent_native_id: None,
+                    internal: false,
+                },
+            );
+            thread.live = live;
+            core.store.attached(&thread, &thread.title).unwrap();
+            if pinned {
+                core.update_thread(ThreadUpdateParams {
+                    thread_id: thread.id,
+                    pinned: Some(true),
+                    archived: None,
+                    title: None,
+                })
+                .unwrap();
+            }
+        }
+        let archive = || {
+            core.archive_project_threads(ProjectAddParams {
+                path: project.to_string_lossy().into_owned(),
+            })
+            .unwrap()
+            .archived_count
+        };
+        assert_eq!(archive(), 2);
+        assert_eq!(archive(), 0);
+        for (id, archived) in [
+            ("first", true),
+            ("second", true),
+            ("active", false),
+            ("pinned", false),
+            ("elsewhere", false),
+        ] {
+            let thread = core.store.get(&format!("deepseek:{id}")).unwrap().unwrap();
+            assert_eq!(core.overlay(thread).archived, archived);
+        }
+        let restored = core
+            .update_thread(ThreadUpdateParams {
+                thread_id: "deepseek:first".into(),
+                pinned: None,
+                archived: Some(false),
+                title: None,
+            })
+            .unwrap();
+        assert!(!restored.archived);
+    }
 
     #[test]
     fn theme_watch_tracks_only_local_preferences() {

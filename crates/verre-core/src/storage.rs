@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS documents (thread TEXT NOT NULL, row_id INTEGER NOT N
     PRIMARY KEY(thread, row_id));
 ";
 
-const SUMMARY: &str = "coalesce((SELECT summary FROM attached WHERE id=t.id),t.summary), l.data,
+const SUMMARY: &str = "coalesce((SELECT json_set(summary,'$.archived',json(iif(t.archived,'true','false'))) FROM attached WHERE id=t.id),t.summary), l.data,
     (SELECT count(*) FROM links WHERE parent=t.id), t.internal";
 const JOIN: &str = "threads t LEFT JOIN links l ON l.child=t.id";
 const VISIBLE_HISTORY: &str = "NOT (t.agent='codex' AND (t.source='cloud'
@@ -230,7 +230,7 @@ impl Index {
         let conn = self.0.lock().unwrap();
         let mut stmt = conn
             .prepare_cached(&format!(
-                "SELECT a.summary, l.data, (SELECT count(*) FROM links WHERE parent=t.id), t.internal
+                "SELECT json_set(a.summary,'$.archived',json(iif(t.archived,'true','false'))), l.data, (SELECT count(*) FROM links WHERE parent=t.id), t.internal
                  FROM attached a CROSS JOIN threads t ON t.id=a.id LEFT JOIN links l ON l.child=t.id
                  WHERE l.parent IS NULL AND {VISIBLE_HISTORY}
                    AND a.summary->>'status' IN ('running','awaiting_input')
@@ -238,6 +238,37 @@ impl Index {
             ))
             .map_err(internal)?;
         collect(&mut stmt, [], row_summary)
+    }
+
+    pub fn sync_deepseek_archive(&self, archived: &HashSet<String>) -> Result<Vec<ThreadSummary>> {
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(internal)?;
+        let rows = {
+            let mut stmt = tx
+                .prepare_cached("SELECT id, archived FROM threads WHERE agent='deepseek'")
+                .map_err(internal)?;
+            collect(&mut stmt, [], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+            })?
+        };
+        let mut changed = Vec::new();
+        for (id, was_archived) in rows {
+            let is_archived = archived.contains(id.strip_prefix("deepseek:").unwrap_or(&id));
+            if is_archived == was_archived {
+                continue;
+            }
+            tx.execute(
+                "UPDATE threads SET archived=?2, summary=json_set(summary,'$.archived',json(?3)) WHERE id=?1",
+                params![id, is_archived, if is_archived { "true" } else { "false" }],
+            ).map_err(internal)?;
+            if let Some(summary) = get(&tx, &id)? {
+                changed.push(summary);
+            }
+        }
+        tx.commit().map_err(internal)?;
+        Ok(changed)
     }
 
     pub fn marks(&self, agent: &str) -> Result<Vec<Mark>> {
@@ -293,6 +324,15 @@ impl Index {
             (Some(old), None, Some(_)) => old,
             _ => thread,
         };
+        let deepseek = old
+            .as_ref()
+            .filter(|old| thread.agent_id == "deepseek" && old.archived != chosen.archived)
+            .map(|old| {
+                let mut summary = chosen.clone();
+                summary.archived = old.archived;
+                summary
+            });
+        let chosen = deepseek.as_ref().unwrap_or(chosen);
         if projection.is_some()
             || old
                 .as_ref()

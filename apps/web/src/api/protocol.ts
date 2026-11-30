@@ -21,6 +21,7 @@ import type { Pairing } from "./bindings/Pairing";
 import type { Prefs } from "./bindings/Prefs";
 import type { Project } from "./bindings/Project";
 import type { ProjectAddParams } from "./bindings/ProjectAddParams";
+import type { ProjectArchiveResult } from "./bindings/ProjectArchiveResult";
 import type { ProjectUpdateParams } from "./bindings/ProjectUpdateParams";
 import type { ProjectsResult } from "./bindings/ProjectsResult";
 import type { RemoteRevokeParams } from "./bindings/RemoteRevokeParams";
@@ -76,6 +77,7 @@ export interface Methods {
   "projects.list": [Empty, ProjectsResult];
   "projects.add": [ProjectAddParams, Project];
   "projects.remove": [ProjectAddParams, Empty];
+  "projects.archiveThreads": [ProjectAddParams, ProjectArchiveResult];
   "projects.update": [ProjectUpdateParams, Project];
   "threads.list": [ThreadsListParams, ThreadsListResult];
   "threads.active": [Empty, ThreadsListResult];

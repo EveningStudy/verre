@@ -12,4 +12,4 @@ rusqlite = { version = "0.43", default-features = false, features = ["bundled"] 
 serde_json.workspace = true
 verre-agent-api = { path = "../verre-agent-api" }
 verre-proto = { path = "../verre-proto" }
-verre-store-sqlite = { version = "0.4.2", path = "../verre-store-sqlite" }
+verre-store-sqlite = { version = "0.4.3", path = "../verre-store-sqlite" }

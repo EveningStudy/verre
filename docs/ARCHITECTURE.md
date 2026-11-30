@@ -95,6 +95,7 @@ The history readers produce `ThreadSummary` rows for the index and items on dema
 | Claude Code | scan `~/.claude/projects/**/*.jsonl` | parse the JSONL | `--resume <id>` |
 | Antigravity (CLI/ACP store) | ACP `session/list` | ACP `session/load` | same session |
 | Antigravity (desktop app store) | `~/.gemini/antigravity/conversation_summaries.db` | `conversations/<id>.db` (`steps` protobuf, decoded best-effort; text from the FTS tables) | read-only unless ACP can load it |
+| DeepSeek Harness | ACP inventory plus read-only V4 logs from the DSH session store. Archive state comes from the local DSH workspace registry and is overridden by explicit Verre choices. | V4 JSONL or Zstandard session logs, with ACP replay where supported. | ACP session/resume |
 | Devin | Read-only local SQLite inventory on Windows where available, otherwise ACP `session/list` | Read the saved main chain from SQLite when available, otherwise ACP `session/load`. | same session via ACP |
 | Kiro and custom ACP | ACP `session/list` | ACP `session/load`. Kiro's native JSONL can supply verified turn boundaries and elapsed time for matching replayed prompts. | native ACP capabilities |
 

@@ -351,6 +351,15 @@ async fn call(
                 .await?;
             empty()
         }
+        "projects.archiveThreads" => {
+            let params = parse(params)?;
+            let core = state.core.clone();
+            output(
+                tokio::task::spawn_blocking(move || core.archive_project_threads(params))
+                    .await
+                    .map_err(internal)??,
+            )
+        }
         "threads.update" => output(ThreadResult {
             thread: core.update_thread(parse(params)?)?,
         }),

@@ -392,6 +392,16 @@ try {
   await click('[role="menuitem"]', "Release agent process");
   await click('[role="dialog"] button', "Release and end them");
   await textOnScreen("Agent process released.");
+  await click("button", "Missing & temporary folders");
+  await click('[class~="group/project-folder"] button[aria-label="More actions"]');
+  await click('[role="menuitem"]', "Archive inactive chats");
+  await textOnScreen("Archive inactive chats in workspace?");
+  await click('[role="dialog"] button', "Cancel");
+  await waitFor(() => evaluate('!document.querySelector(\'[role="dialog"]\')'), "cancelled bulk archive");
+  await click('[class~="group/project-folder"] button[aria-label="More actions"]');
+  await click('[role="menuitem"]', "Archive inactive chats");
+  await click('[role="dialog"] button', "Archive");
+  await textOnScreen("Chats archived:");
   await sendPrompt("Resume after releasing");
   await textOnScreen("Resume after releasing");
   await click('button[aria-label="Stop"]');

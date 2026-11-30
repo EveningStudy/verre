@@ -66,6 +66,14 @@ impl Core {
     async fn watch_agent(&self, registry: &Registry, agent: Arc<dyn Agent>) {
         let id = agent.id();
         let paths = registry.history_paths.get(id).cloned().unwrap_or_default();
+        let watch_paths = if id == "deepseek" {
+            paths
+                .iter()
+                .flat_map(|root| [root.join("sessions"), root.join("storages")])
+                .collect()
+        } else {
+            paths.clone()
+        };
         let (wake, mut changed) = mpsc::channel(1);
         let agent_id = id.to_owned();
         let mut watcher =
@@ -85,7 +93,7 @@ impl Core {
         let mut pending = false;
         loop {
             if let Some(watcher) = &mut watcher {
-                for path in &paths {
+                for path in &watch_paths {
                     if !watched.contains(path)
                         && watcher.watch(path, RecursiveMode::Recursive).is_ok()
                     {
@@ -219,7 +227,8 @@ impl Core {
                         && if id == "antigravity" {
                             inventory.antigravity_disk_scanned
                         } else {
-                            inventory.files.is_empty() && !matches!(id, "claude" | "codex")
+                            inventory.files.is_empty()
+                                && !matches!(id, "claude" | "codex" | "deepseek")
                         },
                 ),
                 Ok(Err(error)) => {
@@ -227,17 +236,32 @@ impl Core {
                         self.set_agent_auth(id, verre_proto::AuthState::Required)
                             .await;
                     }
-                    if inventory.files.is_empty() {
+                    if inventory.files.is_empty() && id != "deepseek" {
                         return Err(error);
                     }
                     (Vec::new(), false)
                 }
-                Err(error) if inventory.files.is_empty() => return Err(internal(error)),
+                Err(error) if inventory.files.is_empty() && id != "deepseek" => {
+                    return Err(internal(error));
+                }
                 _ => (Vec::new(), false),
             }
         };
         let mut entries = HashMap::new();
         for record in list {
+            if id == "deepseek"
+                && record.title == record.native_id
+                && !inventory.files.contains_key(&record.native_id)
+            {
+                let thread_id = format!("{id}:{}", record.native_id);
+                if self
+                    .store
+                    .get(&thread_id)?
+                    .is_some_and(|saved| saved.title != saved.native_id)
+                {
+                    continue;
+                }
+            }
             let mark = record_mark(&record);
             insert(&mut entries, id, record, false, mark);
         }
@@ -254,6 +278,33 @@ impl Core {
         let mut pending = Vec::new();
         for (native_id, file) in inventory.files {
             let thread_id = format!("{id}:{native_id}");
+            let fallback = if id == "deepseek" {
+                let fallback = entries.remove(&thread_id);
+                if known
+                    .get(&thread_id)
+                    .and_then(|(mark, _)| mark.as_deref())
+                    .is_some_and(|mark| {
+                        mark.strip_prefix("unreadable:").is_some_and(|mark| {
+                            mark == file.mark
+                                || mark.strip_suffix("|verre") == Some(file.mark.as_str())
+                        })
+                    })
+                {
+                    scanned += 1;
+                    continue;
+                }
+                if self
+                    .sessions
+                    .get(&thread_id)
+                    .is_some_and(|thread| thread.is_live())
+                {
+                    scanned += 1;
+                    continue;
+                }
+                fallback
+            } else {
+                None
+            };
             if id == "antigravity" && !entries.contains_key(&thread_id) {
                 known.remove(&thread_id);
             }
@@ -264,16 +315,15 @@ impl Core {
                 entry.mark.push_str(&file.mark);
             } else if let Some(record) = file.record {
                 insert(&mut entries, id, record, file.archived, file.mark);
-            } else if known
-                .get(&thread_id)
-                .is_some_and(|(mark, _)| mark.as_ref() == Some(&file.mark))
-            {
-                let needs_transcript = known
-                    .remove(&thread_id)
-                    .is_some_and(|(mark, indexed)| mark != indexed);
-                if needs_transcript {
+            } else if known.get(&thread_id).is_some_and(|(mark, _)| {
+                mark.as_deref().is_some_and(|mark| {
+                    mark == file.mark || mark.strip_suffix("|verre") == Some(file.mark.as_str())
+                })
+            }) {
+                let (mark, indexed) = known.remove(&thread_id).unwrap_or_default();
+                if mark != indexed {
                     if let Some(thread) = self.store.get(&thread_id)? {
-                        pending.push((thread, file.mark));
+                        pending.push((thread, mark.unwrap_or(file.mark)));
                     }
                 } else {
                     scanned += 1;
@@ -282,10 +332,31 @@ impl Core {
                 let source = id.to_owned();
                 let mark = file.mark;
                 let paths = file.paths;
-                if let Some(record) =
-                    blocking(move || native::file_record(&source, &paths, native_id)).await?
-                {
-                    insert(&mut entries, id, record, file.archived, mark);
+                match blocking(move || native::file_record(&source, &paths, native_id)).await {
+                    Ok(Some(record)) => insert(&mut entries, id, record, file.archived, mark),
+                    Ok(None) => {}
+                    Err(error) if id == "deepseek" => {
+                        failed += 1;
+                        if failed <= 3 {
+                            self.home
+                                .log(&format!("Reading {thread_id} metadata: {error}"));
+                        }
+                        let failed_mark = format!("unreadable:{mark}");
+                        if let Some(thread) = self.store.get(&thread_id)? {
+                            entries.insert(
+                                thread_id,
+                                Entry {
+                                    thread,
+                                    hint: None,
+                                    mark: failed_mark,
+                                },
+                            );
+                        } else if let Some(mut fallback) = fallback {
+                            fallback.mark = failed_mark;
+                            entries.insert(thread_id, fallback);
+                        }
+                    }
+                    Err(error) => return Err(error),
                 }
             }
         }
@@ -307,11 +378,11 @@ impl Core {
                 let updated =
                     blocking(move || store.mark(&thread, hint.as_deref(), &mark, &title)).await?;
                 changes.upserted.extend(updated.upserted);
-                if changes.upserted.len() >= 32 {
+                if changes.upserted.len() >= 32 && id != "deepseek" {
                     self.publish_history(std::mem::take(&mut changes));
                 }
             }
-            if previous.1.as_ref() != Some(&entry.mark) {
+            if !entry.mark.starts_with("unreadable:") && previous.1.as_ref() != Some(&entry.mark) {
                 pending.push((entry.thread, entry.mark));
             } else {
                 scanned += 1;
@@ -328,6 +399,25 @@ impl Core {
                 changes.upserted.extend(removed.upserted);
                 changes.removed.extend(removed.removed);
             }
+        }
+        #[cfg(feature = "acp")]
+        if let Some(root) = paths.first().filter(|_| id == "deepseek").cloned() {
+            let store = self.store.clone();
+            let archive_changes = blocking(move || {
+                native::deepseek::archives(&root).map_or_else(
+                    || Ok(Vec::new()),
+                    |archived| store.sync_deepseek_archive(&archived),
+                )
+            })
+            .await?;
+            let changed_ids: HashSet<_> = archive_changes
+                .iter()
+                .map(|summary| summary.id.as_str())
+                .collect();
+            changes
+                .upserted
+                .retain(|summary| !changed_ids.contains(summary.id.as_str()));
+            changes.upserted.extend(archive_changes);
         }
         self.publish_history(changes);
         if !pending.is_empty() {
@@ -423,6 +513,18 @@ impl Core {
         summary: &ThreadSummary,
         allow_protocol: bool,
     ) -> Result<Option<Transcript>> {
+        #[cfg(feature = "acp")]
+        if agent.id() == "deepseek" {
+            let snapshot = self.read_deepseek_store(summary).await;
+            if matches!(snapshot, Ok(Some(_))) || !allow_protocol {
+                return snapshot;
+            }
+            return match self.read_authoritative_history_items(agent, summary).await {
+                Ok(transcript) => Ok(Some(transcript)),
+                Err(error) if error.code == ErrorCode::NotResumable => snapshot,
+                Err(error) => Err(error),
+            };
+        }
         if agent.id() == "devin" && agent.process_auth() != Some(verre_proto::AuthState::Ok) {
             return agent.read_without_runtime(&summary.native_id).await;
         }
@@ -444,6 +546,25 @@ impl Core {
             return self.read_codex_store(&summary.native_id).await;
         }
         agent.read_without_runtime(&summary.native_id).await
+    }
+
+    #[cfg(feature = "acp")]
+    async fn read_deepseek_store(&self, summary: &ThreadSummary) -> Result<Option<Transcript>> {
+        if summary.agent_id != "deepseek" {
+            return Ok(None);
+        }
+        let Some(root) = self
+            .registry()
+            .history_paths
+            .get("deepseek")
+            .and_then(|paths| paths.first())
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let id = summary.native_id.clone();
+        let cwd = summary.cwd.clone();
+        blocking(move || native::deepseek::read(&root, &id, cwd.as_deref().map(Path::new))).await
     }
 
     #[cfg(feature = "codex")]
@@ -468,6 +589,23 @@ impl Core {
     ) -> Result<Transcript> {
         if self.history_rolled_back(summary) {
             return self.read_authoritative_history_items(agent, summary).await;
+        }
+        #[cfg(feature = "acp")]
+        if summary.agent_id == "deepseek" {
+            let snapshot = self.read_deepseek_store(summary).await;
+            if let Ok(Some(transcript)) = snapshot {
+                return Ok(transcript);
+            }
+            return match self.read_authoritative_history_items(agent, summary).await {
+                Err(error) if summary.resumable && error.code == ErrorCode::NotResumable => {
+                    if let Err(error) = snapshot {
+                        self.home
+                            .log(&format!("Reading {} history: {error}", summary.id));
+                    }
+                    Ok(native::deepseek::unavailable())
+                }
+                result => result,
+            };
         }
         if agent.id() == "codex"
             && summary
@@ -583,8 +721,13 @@ impl Core {
             projects |= summary.cwd.is_some();
             upserted.push(self.overlay_with_live(summary));
         }
-        if !upserted.is_empty() {
-            self.publish(ServerEvent::ThreadsUpserted { threads: upserted });
+        let mut upserted = upserted.into_iter();
+        loop {
+            let threads: Vec<_> = upserted.by_ref().take(32).collect();
+            if threads.is_empty() {
+                break;
+            }
+            self.publish(ServerEvent::ThreadsUpserted { threads });
         }
         if !changes.removed.is_empty() {
             self.publish(ServerEvent::ThreadsRemoved {
@@ -679,6 +822,9 @@ fn relevant(id: &str, path: &Path) -> bool {
                 || name.starts_with("codex.db")
                 || name.starts_with("codex-dev.db")
         }
+        "deepseek" => {
+            name == "workspace.json" || name.ends_with(".jsonl") || name.ends_with(".jsonl.zstd")
+        }
         "antigravity" => {
             name.ends_with(".db") || name.ends_with(".db-wal") || name.ends_with(".jsonl")
         }
@@ -766,6 +912,12 @@ mod tests {
         }
 
         async fn read(&self, _: &str, _: Option<&Path>) -> Result<Transcript> {
+            if self.id == "deepseek" {
+                return Err(AgentError::new(
+                    ErrorCode::NotResumable,
+                    "ACP agent does not support history replay",
+                ));
+            }
             Ok(Transcript::default())
         }
 
@@ -773,16 +925,17 @@ mod tests {
             if let Some(usage) = &self.initial_usage {
                 sink.send(SessionEvent::Usage(usage.clone())).unwrap();
             }
-            Ok(Arc::new(LiveSession))
+            Ok(Arc::new(LiveSession("in-memory".into(), sink)))
         }
 
         async fn attach(
             &self,
-            _: &str,
+            native_id: &str,
             _: Option<&Path>,
-            _: EventSink,
+            sink: EventSink,
         ) -> Result<Arc<dyn Session>> {
-            unreachable!()
+            assert_eq!(self.id, "deepseek");
+            Ok(Arc::new(LiveSession(native_id.into(), sink)))
         }
 
         async fn shutdown(&self) {
@@ -790,16 +943,19 @@ mod tests {
         }
     }
 
-    struct LiveSession;
+    struct LiveSession(String, EventSink);
 
     #[async_trait]
     impl Session for LiveSession {
         fn native_id(&self) -> &str {
-            "in-memory"
+            &self.0
         }
 
         async fn send(&self, _: Vec<ContentBlock>) -> Result<()> {
-            unreachable!()
+            self.1
+                .send(SessionEvent::Status(ThreadStatus::Idle))
+                .unwrap();
+            Ok(())
         }
 
         async fn interrupt(&self) -> Result<()> {
@@ -836,6 +992,218 @@ mod tests {
             parent_native_id: None,
             internal: false,
         }
+    }
+
+    #[cfg(feature = "acp")]
+    #[tokio::test]
+    async fn deepseek_history_search_and_archive_work_without_acp_replay() {
+        const FIRST: &str = "session-00000000-0000-4000-8000-000000000001";
+        const SECOND: &str = "session-00000000-0000-4000-8000-000000000002";
+        const BROKEN: &str = "session-00000000-0000-4000-8000-000000000003";
+
+        let root = tempfile::tempdir().unwrap();
+        let dsh = root.path().join(".dsh");
+        let workspace = dsh.join("storages/workspace.json");
+        fs::create_dir_all(workspace.parent().unwrap()).unwrap();
+        let project = root.path().join("workspace");
+        fs::create_dir(&project).unwrap();
+
+        let log = |id: &str| {
+            let path = dsh
+                .join("sessions/project")
+                .join(id)
+                .join("session.v4.jsonl.zstd");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            path
+        };
+        let rows = [
+            json!({"type":"turn/start","time":1000,"data":{"turn":1}}),
+            json!({"type":"user/message","time":1001,"data":{"id":"user-1","source":{"kind":"user"},"content":[{"type":"text","text":"A searchable question"}]}}),
+            json!({"type":"user/message","time":1002,"data":{"source":{"kind":"runtime-context"},"content":[{"type":"text","text":"Private runtime snapshot"}]}}),
+            json!({"type":"assistant/message","time":1003,"data":{"message":{"id":"assistant-1","content":[{"type":"reasoning","text":"A hidden thought"},{"type":"text","text":"A searchable answer"}]}}}),
+            json!({"type":"session/title","time":1004,"data":{"title":"Native DSH title"}}),
+            json!({"type":"turn/end","time":1005,"data":{"turn":1,"reason":{"kind":"completed"}}}),
+        ];
+        for id in [FIRST, SECOND] {
+            let header =
+                json!({"type":"session","version":4,"id":id,"cwd":project,"createdAt":999});
+            let mut bytes = Vec::new();
+            for row in std::iter::once(&header).chain(&rows) {
+                let line = format!("{row}\n");
+                if id == FIRST {
+                    bytes.extend(zstd::encode_all(line.as_bytes(), 1).unwrap());
+                } else {
+                    bytes.extend_from_slice(line.as_bytes());
+                    if row["type"] == "user/message" {
+                        bytes.extend_from_slice(b"corrupt row\n");
+                    }
+                }
+            }
+            let path = log(id);
+            if id == FIRST {
+                let mut tail =
+                    zstd::encode_all(b"{\"type\":\"incomplete\"}\n".as_slice(), 1).unwrap();
+                tail.truncate(tail.len() - 4);
+                bytes.extend(tail);
+                fs::write(path, bytes).unwrap();
+            } else {
+                bytes.extend_from_slice(b"{\"type\":\"torn row");
+                fs::write(path.with_file_name("session.v4.jsonl"), bytes).unwrap();
+            }
+        }
+        fs::write(log(BROKEN), b"bad compressed frame").unwrap();
+        let set_archived = |ids: &[&str]| {
+            fs::write(
+                &workspace,
+                json!({"global":{"archivedSessionIds":ids}}).to_string(),
+            )
+            .unwrap();
+        };
+        set_archived(&[SECOND]);
+        let agent = Arc::new(InventoryAgent {
+            id: "deepseek",
+            auth: Mutex::new(None),
+            listing: Mutex::new(Ok(SessionPage {
+                sessions: [FIRST, SECOND, BROKEN]
+                    .into_iter()
+                    .map(|id| {
+                        let mut entry = record(id);
+                        entry.cwd = Some(project.clone());
+                        entry
+                    })
+                    .collect(),
+                ..SessionPage::default()
+            })),
+            initial_usage: None,
+        });
+        let registry = Registry::new([agent as Arc<dyn Agent>])
+            .unwrap()
+            .watch_history("deepseek", vec![dsh.clone()]);
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let core = Core::new(home, registry);
+        core.refresh_history().await;
+        let first = format!("deepseek:{FIRST}");
+        let second = format!("deepseek:{SECOND}");
+        let (snapshot, actor) = core.open(&first, None).await.unwrap();
+        assert_eq!(snapshot.thread.title, "Native DSH title");
+        assert_eq!(snapshot.thread.updated_at, 1005);
+        assert!(snapshot.thread.resumable);
+        assert_eq!(snapshot.items.len(), 5);
+        assert_eq!(snapshot.items[1].id, "message:thought:assistant-1");
+        assert_eq!(snapshot.items[2].id, "message:agent:assistant-1");
+        assert!(matches!(
+            snapshot.items[4].kind,
+            verre_proto::ItemKind::Notice { .. }
+        ));
+        let (plain, _) = core.open(&second, None).await.unwrap();
+        assert_eq!(plain.items[2].id, "message:agent:assistant-1");
+        assert!(matches!(
+            plain.items[4].kind,
+            verre_proto::ItemKind::Notice { .. }
+        ));
+        let search = |query: &str| {
+            core.search(SearchParams {
+                query: query.into(),
+                limit: None,
+                include_hidden: None,
+            })
+            .unwrap()
+            .hits
+        };
+        assert_eq!(search("searchable answer")[0].thread.id, first);
+        assert!(search("hidden thought").is_empty());
+        assert!(search("Private runtime snapshot").is_empty());
+        assert!(core.store.get(&second).unwrap().unwrap().archived);
+        assert!(core
+            .store
+            .get(&format!("deepseek:{BROKEN}"))
+            .unwrap()
+            .is_some());
+
+        let (broken, _) = core
+            .open(&format!("deepseek:{BROKEN}"), None)
+            .await
+            .unwrap();
+        assert!(matches!(
+            broken.items[0].kind,
+            verre_proto::ItemKind::Notice { .. }
+        ));
+        assert!(broken.thread.resumable);
+
+        fs::write(&workspace, b"invalid JSON").unwrap();
+        core.refresh_history().await;
+        assert!(core.store.get(&second).unwrap().unwrap().archived);
+
+        core.update_thread(verre_proto::rpc::ThreadUpdateParams {
+            thread_id: first.clone(),
+            title: Some("My title".into()),
+            archived: Some(false),
+            pinned: None,
+        })
+        .unwrap();
+        set_archived(&[FIRST]);
+        core.refresh_history().await;
+        let thread = core.store.get(&first).unwrap().unwrap();
+        assert!(thread.archived);
+        let effective = core.overlay(thread);
+        assert!(!effective.archived);
+        assert_eq!(effective.title, "My title");
+        assert!(!core.store.get(&second).unwrap().unwrap().archived);
+        assert_eq!(search("searchable answer").len(), 2);
+
+        actor
+            .send(
+                vec![ContentBlock::Text {
+                    text: "Continue".into(),
+                }],
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(actor.is_live());
+        let updated =
+            json!({"type":"session/title","time":1006,"data":{"title":"Refreshed DSH title"}});
+        let header = json!({"type":"session","version":4,"id":FIRST,"cwd":project,"createdAt":999});
+        let updated_rows = std::iter::once(&header)
+            .chain(&rows)
+            .chain(std::iter::once(&updated))
+            .map(|row| format!("{row}\n"))
+            .collect::<String>();
+        fs::write(
+            log(FIRST),
+            zstd::encode_all(updated_rows.as_bytes(), 1).unwrap(),
+        )
+        .unwrap();
+        core.refresh_history().await;
+        assert_eq!(
+            core.store.get(&first).unwrap().unwrap().title,
+            "Native DSH title"
+        );
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while actor.snapshot(None).thread.status == ThreadStatus::Running {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        actor.detach(true).await.unwrap();
+        core.refresh_history().await;
+        assert_eq!(
+            core.store.get(&first).unwrap().unwrap().title,
+            "Refreshed DSH title"
+        );
+
+        fs::write(
+            log(FIRST).with_file_name("session.v5.jsonl"),
+            b"unsupported version",
+        )
+        .unwrap();
+        core.refresh_history().await;
+        assert_eq!(
+            core.store.get(&first).unwrap().unwrap().title,
+            "Refreshed DSH title"
+        );
+        assert_eq!(search("searchable answer").len(), 2);
     }
 
     #[tokio::test]

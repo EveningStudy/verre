@@ -12,6 +12,9 @@ use verre_proto::ThreadSource;
 use super::{file_mark, modified_ms};
 use crate::internal;
 
+#[cfg(feature = "acp")]
+pub(super) mod deepseek;
+
 #[derive(Default)]
 pub(super) struct Inventory {
     pub authoritative: bool,
@@ -79,6 +82,8 @@ pub(super) fn inventory(agent: &str, roots: &[PathBuf]) -> Result<Inventory> {
             }
             inventory.antigravity_disk_scanned = !roots.is_empty();
         }
+        #[cfg(feature = "acp")]
+        "deepseek" if !roots.is_empty() => deepseek::inventory(&roots[0], &mut inventory),
         #[cfg(feature = "codex")]
         "codex" if !roots.is_empty() => inventory = codex::inventory(&roots[0])?,
         _ => {}
@@ -149,6 +154,10 @@ pub(super) fn file_record(
 ) -> Result<Option<SessionRecord>> {
     if agent == "claude" {
         return claude_record(&paths[0], id);
+    }
+    #[cfg(feature = "acp")]
+    if agent == "deepseek" {
+        return deepseek::record(&paths[0], &id).map(Some);
     }
     #[cfg(feature = "codex")]
     if agent == "codex" {

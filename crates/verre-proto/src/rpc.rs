@@ -275,7 +275,14 @@ pub struct ProjectsResult {
     pub projects: Vec<Project>,
 }
 
-/// Parameters for `projects.add` and `projects.remove`.
+#[derive(Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProjectArchiveResult {
+    pub archived_count: u32,
+}
+
+/// Parameters for `projects.add`, `projects.remove`, and `projects.archiveThreads`.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]

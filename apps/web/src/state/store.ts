@@ -1106,6 +1106,9 @@ export const actions = {
     }
   },
 
+  async archiveProjectThreads(path: string) {
+    return (await client().request("projects.archiveThreads", { path })).archivedCount;
+  },
   /** Resolves to false when the folder stays listed because sessions still point at it. */
   async removeProject(path: string) {
     await client().request("projects.remove", { path });

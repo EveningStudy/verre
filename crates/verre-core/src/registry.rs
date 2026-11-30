@@ -94,6 +94,10 @@ impl Registry {
                 ],
             );
         }
+        #[cfg(feature = "acp")]
+        if let Some(path) = agent_path(settings, "deepseek", "DSH_HOME", ".dsh") {
+            registry.history_paths.insert("deepseek".into(), vec![path]);
+        }
         Ok(registry)
     }
 
@@ -777,7 +781,7 @@ fn claude_projects(settings: &Settings) -> PathBuf {
         .join("projects")
 }
 
-#[cfg(any(feature = "claude", feature = "codex"))]
+#[cfg(any(feature = "claude", feature = "codex", feature = "acp"))]
 fn agent_path(settings: &Settings, id: &str, variable: &str, default: &str) -> Option<PathBuf> {
     settings
         .agents

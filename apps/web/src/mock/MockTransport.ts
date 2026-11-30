@@ -663,6 +663,15 @@ export class MockTransport implements Transport {
       this.emit({ event: "threads.upserted", data: { threads: [thread.summary] } });
       return { thread: thread.summary };
     },
+    "projects.archiveThreads": (params) => {
+      const threads = [...this.threads.values()].filter(({ summary }) =>
+        summary.cwd === params.path && !summary.live &&
+        (summary.status === "idle" || summary.status === "error") &&
+        !summary.archived && !summary.pinned && !summary.parent && !summary.internal,
+      );
+      for (const thread of threads) this.updateSummary(thread, { archived: true });
+      return { archivedCount: threads.length };
+    },
     "threads.detach": (params) => {
       this.updateSummary(this.thread(params.threadId), { live: false });
       return {};
@@ -743,8 +752,8 @@ export class MockTransport implements Transport {
     "app.notify": () => ({}),
     "app.setBadge": () => ({}),
     "app.checkUpdate": () => ({
-      currentVersion: "0.4.2",
-      latestVersion: "0.4.2",
+      currentVersion: "0.4.3",
+      latestVersion: "0.4.3",
       available: false,
       canAutoInstall: false,
       releaseUrl: "https://github.com/EveningStudy/verre/releases/latest",

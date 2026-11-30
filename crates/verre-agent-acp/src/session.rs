@@ -134,6 +134,17 @@ enum Role {
     Thought,
 }
 
+impl Role {
+    fn message_id(self, native_id: &str) -> String {
+        let role = match self {
+            Self::User => "user",
+            Self::Agent => "agent",
+            Self::Thought => "thought",
+        };
+        format!("message:{role}:{native_id}")
+    }
+}
+
 impl AcpSession {
     pub fn new(
         connection: Arc<Connection>,
@@ -1186,7 +1197,8 @@ impl State {
         if let Some(content) = turn.steering.queued.remove(id) {
             if injected {
                 self.end_message();
-                let draft = self.draft(format!("message:{id}"), ItemKind::UserMessage { content });
+                let draft =
+                    self.draft(Role::User.message_id(id), ItemKind::UserMessage { content });
                 self.upsert(draft);
             } else {
                 self.undelivered_steering(content);
@@ -1352,7 +1364,7 @@ impl State {
             let id = echoed_id.unwrap_or_else(|| {
                 native_id
                     .as_ref()
-                    .map(|id| format!("message:{id}"))
+                    .map(|id| role.message_id(id))
                     .unwrap_or_else(|| self.id("message"))
             });
             if role == Role::User && self.replay.is_some() && !self.ended_messages.contains_key(&id)
@@ -1639,6 +1651,43 @@ mod tests {
             drained.last(),
             Some(SessionEvent::Status(ThreadStatus::Idle))
         ));
+    }
+
+    #[test]
+    fn acp_shared_native_id_keeps_thought_and_answer_separate() {
+        let (mut state, mut events) = autonomous_state();
+        state.replay = Some(Replay::default());
+        for (role, text) in [
+            (Role::Thought, "Thinking"),
+            (Role::Agent, "First"),
+            (Role::Thought, " again"),
+            (Role::Agent, " answer"),
+        ] {
+            state.message(
+                role,
+                &json!({
+                    "messageId": "dsh-message",
+                    "content": {"type": "text", "text": text}
+                }),
+                "deepseek",
+            );
+        }
+        state.end_message();
+        let transcript = state.replay.take().unwrap().transcript;
+        assert_eq!(transcript.items.len(), 2);
+        let thought = &transcript.items[0];
+        let answer = &transcript.items[1];
+        assert_ne!(thought.id, answer.id);
+        assert!(
+            matches!(&thought.kind, ItemKind::Reasoning { text, streaming: false } if text == "Thinking again")
+        );
+        assert!(
+            matches!(&answer.kind, ItemKind::AgentMessage { text, streaming: false } if text == "First answer")
+        );
+        let emitted: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert!(emitted.iter().any(|event| matches!(event,
+            SessionEvent::Item(item) if item == answer
+        )));
     }
 
     #[test]

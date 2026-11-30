@@ -492,7 +492,9 @@ impl Thread {
         let mut state = self.state.lock().unwrap();
         let summary_changed = state.summary.parent != summary.parent
             || state.summary.child_count != summary.child_count
-            || state.summary.internal != summary.internal;
+            || state.summary.internal != summary.internal
+            || state.summary.archived != summary.archived;
+        state.summary.archived = summary.archived;
         state.summary.parent.clone_from(&summary.parent);
         state.summary.child_count = summary.child_count;
         state.summary.internal = summary.internal;
@@ -1588,6 +1590,29 @@ impl Timeline {
             }
             if let Some(existing) = self.by_id.get(&draft.id).map(|&index| &self.items[index]) {
                 draft.ts = draft.ts.or(existing.ts);
+                if self.summary.agent_id == "deepseek" {
+                    if let (ItemKind::ToolCall(stored), ItemKind::ToolCall(live)) =
+                        (&mut draft.kind, &existing.kind)
+                    {
+                        let mut merged = live.clone();
+                        if !matches!(
+                            live.status,
+                            verre_proto::ToolStatus::Completed | verre_proto::ToolStatus::Failed
+                        ) {
+                            merged.status = stored.status;
+                        }
+                        if merged.input.is_none() {
+                            merged.input = stored.input.take();
+                        }
+                        if merged.output.is_none() {
+                            merged.output = stored.output.take();
+                        }
+                        if merged.content.is_empty() {
+                            std::mem::swap(&mut merged.content, &mut stored.content);
+                        }
+                        *stored = merged;
+                    }
+                }
                 if let (
                     ItemKind::TurnEnd {
                         usage, duration_ms, ..
@@ -1615,6 +1640,25 @@ impl Timeline {
         events
     }
 
+    fn matches_deepseek_image_message(&self, stored: &ItemKind, live: &ItemKind) -> bool {
+        if self.summary.agent_id != "deepseek" {
+            return false;
+        }
+        let (ItemKind::UserMessage { content: stored }, ItemKind::UserMessage { content: live }) =
+            (stored, live)
+        else {
+            return false;
+        };
+        stored.len() == live.len()
+            && stored.iter().zip(live).all(|(stored, live)| {
+                stored == live
+                    || matches!((stored, live), (
+                ContentBlock::Image { mime_type: stored, data: None, uri: None },
+                ContentBlock::Image { mime_type: live, .. }
+            ) if stored == live)
+            })
+    }
+
     fn align_acp_replay(&self, drafts: &mut Vec<ItemDraft>) {
         let visible = |kind: &ItemKind| {
             matches!(
@@ -1631,7 +1675,8 @@ impl Timeline {
             .zip(self.items.iter().filter(|item| visible(&item.kind)))
         {
             if stored.id != live.id
-                && (stored.kind != live.kind
+                && ((stored.kind != live.kind
+                    && !self.matches_deepseek_image_message(&stored.kind, &live.kind))
                     || native_ids.contains(live.id.as_str())
                     || self.by_id.contains_key(&stored.id))
             {
@@ -1653,6 +1698,9 @@ impl Timeline {
             if let Some(live) = messages.get(&draft.id) {
                 draft.id.clone_from(&live.id);
                 draft.ts = draft.ts.or(live.ts);
+                if self.matches_deepseek_image_message(&draft.kind, &live.kind) {
+                    draft.kind = live.kind.clone();
+                }
             }
             if let Some(turn) = draft.turn_id.as_ref().and_then(|id| turns.get(id)) {
                 draft.turn_id = Some((*turn).clone());
@@ -1943,6 +1991,68 @@ mod tests {
             .iter()
             .filter(|item| matches!(item.kind, ItemKind::UserMessage { .. }))
             .count()
+    }
+
+    #[test]
+    fn deepseek_history_merge_keeps_live_tool_details_and_image_data() {
+        let mut state = Timeline::new(new_summary("deepseek", "dsh", "DSH".into(), None));
+        let image = |data| ContentBlock::Image {
+            mime_type: "image/png".into(),
+            data,
+            uri: None,
+        };
+        let request = |id: &str, turn: &str, data| ItemDraft {
+            id: id.into(),
+            ts: None,
+            turn_id: Some(turn.into()),
+            kind: ItemKind::UserMessage {
+                content: vec![image(data)],
+            },
+        };
+        state.item(request("local-image", "live", Some("live-image".into())));
+        let call = verre_proto::ToolCall {
+            call_id: "example".into(),
+            kind: verre_proto::ToolKind::Edit,
+            name: Some("edit".into()),
+            title: "Edit the test file".into(),
+            status: verre_proto::ToolStatus::Completed,
+            input: None,
+            output: None,
+            content: vec![verre_proto::ToolContent::Text {
+                text: "Live detail".into(),
+            }],
+            locations: vec![verre_proto::ToolLocation {
+                path: "test.txt".into(),
+                line: Some(1),
+            }],
+            child_thread_ids: Vec::new(),
+        };
+        let mut tool = ItemDraft {
+            id: "tool:example".into(),
+            ts: None,
+            turn_id: Some("live".into()),
+            kind: ItemKind::ToolCall(call.clone()),
+        };
+        state.item(tool.clone());
+        let ItemKind::ToolCall(stored) = &mut tool.kind else {
+            unreachable!()
+        };
+        stored.kind = verre_proto::ToolKind::Other;
+        stored.title = "edit".into();
+        stored.status = verre_proto::ToolStatus::Failed;
+        stored.locations.clear();
+        stored.content.clear();
+        tool.turn_id = Some("replay:dsh:1:1".into());
+        state.merge_history(vec![
+            request("message:user:1", "replay:dsh:1:1", None),
+            tool,
+        ]);
+        assert_eq!(state.items.len(), 2);
+        assert_eq!(
+            state.items[0].kind,
+            request("local-image", "live", Some("live-image".into())).kind
+        );
+        assert_eq!(state.items[1].kind, ItemKind::ToolCall(call));
     }
 
     #[test]

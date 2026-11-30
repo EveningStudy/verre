@@ -366,7 +366,7 @@ const ThreadRow = memo(function ThreadRow({
   );
 });
 
-function ProjectMenuItems({ project, onRemove }: { project: Pick<Project, "path" | "name" | "exists" | "pinned" | "hidden">; onRemove: () => void }) {
+function ProjectMenuItems({ project, onArchive, onRemove }: { project: Pick<Project, "path" | "name" | "exists" | "pinned" | "hidden">; onArchive: () => void; onRemove: () => void }) {
   const t = useT();
   const local = useIsLocalDesktop();
   return (
@@ -382,6 +382,10 @@ function ProjectMenuItems({ project, onRemove }: { project: Pick<Project, "path"
       <MenuItem onClick={() => void actions.updateProject(project.path, { hidden: !project.hidden })}>
         {project.hidden ? <EyeIcon /> : <EyeOffIcon />}
         {project.hidden ? t("sidebar.unhide") : t("sidebar.hide")}
+      </MenuItem>
+      <MenuItem onClick={onArchive}>
+        <ArchiveIcon />
+        {t("sidebar.archiveProjectThreads")}
       </MenuItem>
       {local && project.exists ? (
         <>
@@ -417,6 +421,20 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
   const t = useT();
   const { project, collapsed, count, attention, suffix } = row;
   const [refusal, setRefusal] = useState<string | null>(null);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+  const archive = async () => {
+    setArchiving(true);
+    try {
+      const count = await actions.archiveProjectThreads(project.path);
+      toast.success(count === 0 ? t("sidebar.archiveProjectEmpty") : t("sidebar.archiveProjectDone", { count }));
+      setArchiveOpen(false);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setArchiving(false);
+    }
+  };
   const real = project.path !== "";
   const remove = () =>
     actions
@@ -430,7 +448,7 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
       });
   return (
     <div className="group/project-folder relative pt-2">
-      <ContextMenu disabled={!real} content={() => <ProjectMenuItems project={project} onRemove={() => void remove()} />}>
+      <ContextMenu disabled={!real} content={() => <ProjectMenuItems project={project} onArchive={() => setArchiveOpen(true)} onRemove={() => void remove()} />}>
         <button
           type="button"
           aria-expanded={!collapsed}
@@ -462,7 +480,7 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
               <MoreHorizontalIcon />
             </MenuTrigger>
             <MenuPopup align="end">
-              <ProjectMenuItems project={project} onRemove={() => void remove()} />
+              <ProjectMenuItems project={project} onArchive={() => setArchiveOpen(true)} onRemove={() => void remove()} />
             </MenuPopup>
           </Menu>
           <Tip label={t("sidebar.newThreadIn", { name: project.name })}>
@@ -477,6 +495,25 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
           </Tip>
         </span>
       ) : null}
+      <Dialog open={archiveOpen} onOpenChange={(open) => !archiving && setArchiveOpen(open)}>
+        <DialogPopup className="max-w-md">
+          <div className="flex flex-col gap-4 p-5">
+            <div className="flex flex-col gap-1 pe-8">
+              <DialogTitle>{t("sidebar.archiveProjectTitle", { name: project.name })}</DialogTitle>
+              <DialogDescription>{t("sidebar.archiveProjectDescription")}</DialogDescription>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" disabled={archiving} onClick={() => setArchiveOpen(false)}>
+                {t("common.cancel")}
+              </Button>
+              <Button disabled={archiving} onClick={() => void archive()}>
+                <ArchiveIcon />
+                {t("thread.archive")}
+              </Button>
+            </div>
+          </div>
+        </DialogPopup>
+      </Dialog>
       <Dialog open={refusal !== null} onOpenChange={(open) => !open && setRefusal(null)}>
         <DialogPopup className="max-w-md">
           <div className="flex flex-col gap-4 p-5">
