@@ -743,8 +743,8 @@ export class MockTransport implements Transport {
     "app.notify": () => ({}),
     "app.setBadge": () => ({}),
     "app.checkUpdate": () => ({
-      currentVersion: "0.4.1",
-      latestVersion: "0.4.1",
+      currentVersion: "0.4.2",
+      latestVersion: "0.4.2",
       available: false,
       canAutoInstall: false,
       releaseUrl: "https://github.com/EveningStudy/verre/releases/latest",
