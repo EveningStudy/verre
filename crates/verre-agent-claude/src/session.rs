@@ -888,6 +888,7 @@ impl State {
     }
 
     fn result(&mut self, row: &Value, events: &mut Vec<SessionEvent>) {
+        let confirmed = !self.prompts.is_empty() && row["subtype"] == "success";
         self.timeline.finish_streams(events);
         self.cancel_permissions(events);
         let error = row["is_error"] == true
@@ -984,7 +985,11 @@ impl State {
             },
         );
         turn_end.turn_id = assistant_uuid.or_else(|| self.timeline.turn.clone());
+        let end_item_id = turn_end.id.clone();
         events.push(SessionEvent::Item(turn_end));
+        if confirmed {
+            events.push(SessionEvent::TurnConfirmed { end_item_id });
+        }
         self.prompts.pop_front();
         self.timeline.turn = self.prompts.front().cloned();
         events.push(SessionEvent::Status(

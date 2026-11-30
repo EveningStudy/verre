@@ -88,6 +88,7 @@ export const ko: Record<MessageKey, string> = {
   "thread.rename": "이름 바꾸기",
   "thread.archive": "보관",
   "thread.unarchive": "보관 해제",
+  "thread.acknowledgeFailure": "확인한 것으로 표시",
   "thread.rawLog": "원본 로그",
   "thread.from": "{source}에서",
   "drawer.child": "하위 세션",
@@ -199,6 +200,8 @@ export const ko: Record<MessageKey, string> = {
   "composer.contextShort": "컨텍스트",
   "composer.moreOptions": "추가 옵션",
   "composer.loadOptions": "옵션…",
+  "composer.modelUnavailable": "이전 모델을 사용할 수 없습니다. 옵션을 불러오거나 기본 모델을 사용하세요.",
+  "composer.useDefaultModel": "기본 모델 사용",
   "composer.resetDefault": "기본값으로 재설정",
 
   "new.title": "새 스레드",

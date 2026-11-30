@@ -723,6 +723,7 @@ mod tests {
             source: ThreadSource::Exec,
             origin: None,
             status: verre_proto::ThreadStatus::Idle,
+            unseen_failure_id: None,
             live: false,
             resumable: true,
             parent: None,

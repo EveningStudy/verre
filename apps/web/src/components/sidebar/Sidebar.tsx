@@ -31,13 +31,13 @@ import {
   XIcon,
 } from "lucide-react";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { Project, ThreadStatus, ThreadSummary } from "~/api/types";
+import type { Project, ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { relativeTime } from "~/lib/format";
 import { cn, copyText, isMac } from "~/lib/utils";
 import { RpcFailure } from "~/api/protocol";
 import { type SidebarScope, setSidebarGroupOpen, setSidebarScope, THREAD_SOURCES, usePrefs } from "~/state/prefs";
-import { actions, compareActive, isActiveRootThread, isCatalogStub, useIsLocalDesktop, useStore } from "~/state/store";
+import { actions, compareActive, hasUnseenFailure, isActiveRootThread, isCatalogStub, needsThreadAttention, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { FolderBrowser } from "../FolderBrowser";
@@ -108,7 +108,7 @@ function StatusLabel({ thread, iconOnly }: { thread: ThreadSummary; iconOnly?: b
       ? { Icon: LoaderCircleIcon, className: "text-info-foreground", spin: true }
       : thread.status === "awaiting_input"
         ? { Icon: MessageCircleQuestionIcon, className: "text-warning-foreground", spin: false }
-        : thread.status === "error"
+        : hasUnseenFailure(thread)
           ? { Icon: CircleAlertIcon, className: "text-error-foreground", spin: false }
           : null;
   if (!status || thread.status === "idle") return null;
@@ -137,7 +137,6 @@ type SidebarRow =
 
 type SectionGroup = "older" | "missing";
 
-const ACTIVE_STATUSES = new Set<ThreadStatus>(["running", "awaiting_input", "error"]);
 const DAY = 86_400_000;
 
 /** Throwaway checkouts and temp folders: kept out of the main list unless something is happening there. */
@@ -196,8 +195,15 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
   const rename = useContext(RenameContext);
   const cwd = thread.cwd?.trim() ? thread.cwd : null;
   const quick = isQuickChatPath(cwd, dataDir);
+  const failureId = hasUnseenFailure(thread) ? thread.unseenFailureId : null;
   return (
     <>
+      {failureId ? (
+        <MenuItem onClick={() => void actions.acknowledgeFailure(thread.id, failureId)}>
+          <EyeIcon />
+          {t("thread.acknowledgeFailure")}
+        </MenuItem>
+      ) : null}
       <MenuItem onClick={() => rename(thread)}>
         <PencilIcon />
         {t("thread.rename")}
@@ -276,7 +282,7 @@ const ThreadRow = memo(function ThreadRow({
   parentId?: string;
 }) {
   const t = useT();
-  const busy = thread.status !== "idle";
+  const busy = needsThreadAttention(thread);
   const unread = useStore((s) => !!s.unreadCompleted[thread.id]);
   const toggle = (event: React.SyntheticEvent) => {
     event.preventDefault();
@@ -982,7 +988,7 @@ export function SidebarContent() {
       const list = byProject.get(key) ?? [];
       const newest = list.reduce<number | null>((max, thread) => Math.max(max ?? 0, thread.updatedAt), null);
       const latest = newest ?? (project.threadCount === 0 ? project.lastActivityAt : project.lastRootActivityAt);
-      const busy = list.some((thread) => ACTIVE_STATUSES.has(thread.status));
+      const busy = list.some(needsThreadAttention);
       const containsActive = key === activeKey || list.some((thread) => thread.id === activeId);
       // Folders the user added (no sessions of their own yet) or pinned stay listed even when empty.
       const manual = project.pinned || (project.threadCount === 0 && !scoped);
@@ -1088,7 +1094,7 @@ export function SidebarContent() {
         ? null
         : list.some((thread) => thread.status === "awaiting_input")
           ? "bg-warning"
-          : list.some((thread) => thread.status === "error")
+          : list.some(hasUnseenFailure)
             ? "bg-destructive"
             : list.some((thread) => thread.status === "running")
               ? "bg-info"

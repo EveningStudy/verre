@@ -533,6 +533,14 @@ pub struct ThreadUpdateParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadAcknowledgeFailureParams {
+    pub thread_id: String,
+    pub failure_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 #[ts(export, optional_fields)]
 pub struct ThreadRawParams {
     pub thread_id: String,

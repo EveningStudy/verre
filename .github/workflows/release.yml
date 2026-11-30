@@ -1,8 +1,6 @@
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
@@ -10,7 +8,7 @@ on:
         required: true
 
 env:
-  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  RELEASE_TAG: ${{ inputs.tag }}
 
 permissions:
   contents: read
@@ -21,10 +19,9 @@ jobs:
     permissions:
       contents: read
     with:
-      revision: ${{ inputs.tag || github.ref_name }}
+      revision: ${{ inputs.tag }}
 
   build:
-    needs: verify
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     outputs:
@@ -82,6 +79,10 @@ jobs:
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            . -> apps/desktop/src-tauri/target/desktop
 
       - name: Install Tauri system dependencies (Ubuntu)
         if: runner.os == 'Linux'
@@ -354,10 +355,10 @@ jobs:
           overwrite: true
 
   draft:
-    needs: build
+    needs: [verify, build]
     runs-on: ubuntu-latest
     concurrency:
-      group: draft-release-${{ inputs.tag || github.ref_name }}
+      group: draft-release-${{ inputs.tag }}
       cancel-in-progress: false
     permissions:
       contents: write

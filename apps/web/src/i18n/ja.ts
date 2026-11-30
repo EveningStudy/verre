@@ -88,6 +88,7 @@ export const ja: Record<MessageKey, string> = {
   "thread.rename": "名前を変更",
   "thread.archive": "アーカイブ",
   "thread.unarchive": "アーカイブ解除",
+  "thread.acknowledgeFailure": "確認済みにする",
   "thread.rawLog": "生ログ",
   "thread.from": "{source} から",
   "drawer.child": "子セッション",
@@ -199,6 +200,8 @@ export const ja: Record<MessageKey, string> = {
   "composer.contextShort": "コンテキスト",
   "composer.moreOptions": "その他のオプション",
   "composer.loadOptions": "オプション…",
+  "composer.modelUnavailable": "前回のモデルは利用できません。オプションを読み込むか既定のモデルを使用してください。",
+  "composer.useDefaultModel": "既定のモデルを使用",
   "composer.resetDefault": "デフォルトに戻す",
 
   "new.title": "新しいスレッド",

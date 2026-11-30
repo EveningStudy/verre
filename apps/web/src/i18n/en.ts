@@ -86,6 +86,7 @@ export const en = {
   "thread.rename": "Rename",
   "thread.archive": "Archive",
   "thread.unarchive": "Unarchive",
+  "thread.acknowledgeFailure": "Mark as viewed",
   "thread.rawLog": "Raw log",
   "thread.from": "from {source}",
   "drawer.child": "Child session",
@@ -197,6 +198,8 @@ export const en = {
   "composer.contextShort": "Context",
   "composer.moreOptions": "More options",
   "composer.loadOptions": "Options…",
+  "composer.modelUnavailable": "The previous model is unavailable. Load options or choose the agent default.",
+  "composer.useDefaultModel": "Use default model",
   "composer.resetDefault": "Reset to default",
 
   "new.title": "New thread",

@@ -299,12 +299,20 @@ impl Live {
             "turn/completed" => {
                 let turn = &params["turn"];
                 let id = turn["id"].as_str();
+                if id.is_none() || id == state.last_completed.as_deref() {
+                    return;
+                }
+                let confirmed = state.active.as_deref() == id;
                 state.last_completed = id.map(str::to_owned);
                 let usage = (state.usage_turn.as_deref() == id)
                     .then(|| state.usage.last_turn.clone())
                     .flatten();
                 if let Some(end) = mapping::turn_end(turn, usage) {
+                    let end_item_id = end.id.clone();
                     self.emit(SessionEvent::Item(end));
+                    if confirmed {
+                        self.emit(SessionEvent::TurnConfirmed { end_item_id });
+                    }
                 }
                 state.revision += 1;
                 if state.active.as_deref() == id {

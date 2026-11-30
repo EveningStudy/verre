@@ -1612,6 +1612,23 @@ async fn suites() {
         .unwrap();
     assert!(pro.options.iter().any(|o| o.id == "effortLevel"));
 
+    let (sink, _events) = mpsc::unbounded_channel();
+    let rejected = dynamic
+        .start(
+            StartRequest {
+                cwd: env::current_dir().unwrap(),
+                content: vec![text("stale-model-must-not-send")],
+                options: BTreeMap::from([("model".into(), "retired".into())]),
+            },
+            sink,
+        )
+        .await;
+    assert!(matches!(rejected, Err(error) if error.code == ErrorCode::BadRequest));
+    let log = dynamic.wire_log().await.unwrap().snapshot();
+    assert!(!log
+        .iter()
+        .any(|entry| entry.text.contains("stale-model-must-not-send")));
+
     let (sink, mut events) = mpsc::unbounded_channel();
     let reset_session = dynamic
         .start(

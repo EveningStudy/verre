@@ -290,6 +290,8 @@ pub struct ThreadSummary {
     /// Hidden from the primary sidebar by default unless explicitly requested.
     #[serde(default)]
     pub internal: bool,
+    #[serde(default)]
+    pub unseen_failure_id: Option<String>,
 }
 
 // ---------------------------------------------------------------------------------------------

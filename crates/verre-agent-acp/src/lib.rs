@@ -655,7 +655,7 @@ impl Agent for AcpAgent {
         };
         let mut selected = selected.clone();
         selected.remove(KIRO_PERMISSIONS);
-        let applied = apply_options(&session, &selected, true, true).await;
+        let applied = apply_options(&session, &selected, true).await;
         let options = session.options();
         *runtime.prepared.lock().unwrap() = Some((Instant::now(), session));
         applied?;
@@ -748,25 +748,30 @@ impl Agent for AcpAgent {
         };
         session.capture_initial_options();
         self.remember(&session.id, &cwd);
-        let skipped = match apply_options(&session, &choices, reused, true).await {
-            Ok(skipped) => skipped,
+        let applied = apply_options(&session, &choices, reused)
+            .await
+            .and_then(|()| {
+                let current = session.options().options;
+                if let Some((id, value)) = choices.iter().find(|(id, value)| {
+                    !current
+                        .iter()
+                        .any(|option| option.id == **id && option.current_value == **value)
+                }) {
+                    return Err(AgentError::new(
+                        ErrorCode::BadRequest,
+                        format!("The agent did not apply {id}={value}. Load the available options and try again"),
+                    ));
+                }
+                Ok(())
+            });
+        match applied {
+            Ok(()) => {}
             Err(error) => {
                 // Prompt has not been sent yet; clean up the empty native session when supported.
                 let _lifecycle = runtime.connection.lifecycle.lock().await;
                 runtime.discard_prepared(session).await;
                 return Err(error);
             }
-        };
-        if !skipped.is_empty() {
-            let summary = skipped
-                .into_iter()
-                .map(|(name, value)| format!("{name}={value}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            session.emit_notice(
-                verre_proto::NoticeLevel::Info,
-                format!("Using agent default for unsupported options: {summary}"),
-            );
         }
         if let Err(error) = session.send(req.content).await {
             session.detach().await;
@@ -935,8 +940,7 @@ async fn apply_options(
     session: &AcpSession,
     desired: &BTreeMap<String, String>,
     reset_to_initial: bool,
-    skip_invalid: bool,
-) -> Result<Vec<(String, String)>> {
+) -> Result<()> {
     let mut target = BTreeMap::new();
     if reset_to_initial {
         if let Some(initial) = session.initial_options() {
@@ -949,10 +953,9 @@ async fn apply_options(
         target.insert(id.clone(), value.clone());
     }
     if target.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let mut applied = Vec::new();
-    let mut skipped = Vec::new();
     // Apply Model first so dependent options (e.g. thought_level) update before validation,
     // then Mode, then remaining options.
     for pass in 0..3 {
@@ -961,35 +964,18 @@ async fn apply_options(
             .iter()
             .filter(|(id, _)| !applied.contains(*id))
             .filter_map(|(id, value)| {
-                let option = current.iter().find(|option| option.id == *id);
-                let bucket = match option.map(|option| option.category) {
-                    Some(verre_proto::ConfigCategory::Model) => 0,
-                    Some(verre_proto::ConfigCategory::Mode) => 1,
+                let option = current.iter().find(|option| option.id == *id)?;
+                let bucket = match option.category {
+                    verre_proto::ConfigCategory::Model => 0,
+                    verre_proto::ConfigCategory::Mode => 1,
                     _ => 2,
                 };
-                if bucket != pass {
+                if bucket != pass || option.current_value == *value {
                     return None;
                 }
-                if option.is_some_and(|option| option.current_value == *value) {
-                    return None;
-                }
-                if let Some(option) = option {
-                    if skip_invalid
-                        && !option.choices.is_empty()
-                        && !option.choices.iter().any(|choice| choice.value == *value)
-                    {
-                        if desired.contains_key(id) {
-                            skipped.push((option.name.clone(), value.clone()));
-                        }
-                        return None;
-                    }
-                } else if skip_invalid {
-                    if desired.contains_key(id) {
-                        skipped.push((id.clone(), value.clone()));
-                    }
-                    return None;
-                }
-                Some((id.clone(), value.clone()))
+                (option.choices.is_empty()
+                    || option.choices.iter().any(|choice| choice.value == *value))
+                .then(|| (id.clone(), value.clone()))
             })
             .collect();
         for (id, value) in pending {
@@ -997,7 +983,7 @@ async fn apply_options(
             applied.push(id);
         }
     }
-    Ok(skipped)
+    Ok(())
 }
 
 fn standard_spec(program: &str) -> SpawnSpec {

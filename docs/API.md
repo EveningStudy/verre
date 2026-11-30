@@ -32,13 +32,13 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `agents.list` | `Empty` | `AgentsResult` | Cached detection. |
 | `agents.refresh` | `Empty` | `AgentsResult` | Re-detect binaries, versions and auth state, and refresh official rate limits where available. |
 | `agents.authenticate` | `AuthenticateParams` | `AuthenticateResult` | Runs the agent's own sign-in method. A result with a URL or code requires a follow-up step. The local client checks the agent's sign-in status when the window regains focus. |
-| `agents.options` | `AgentOptionsParams` | `AgentOptionsResult` | Options and slash commands for a new thread, from Verre's versioned cache of what the agent reported earlier. It never creates a native session by itself: when nothing is cached and the agent only reports options from a session, the result has `needsSession: true`, and a session is created only when the call carries `prepare: true` from an explicit user action; that session is then used for the thread the user starts next in that folder. |
+| `agents.options` | `AgentOptionsParams` | `AgentOptionsResult` | Options and slash commands for a new thread, from Verre's versioned cache of the native options. A response with `needsSession: true` may contain partial options. An explicit `prepare: true` refreshes the options and may prepare the session that the next start will use. |
 | `projects.list` | `Empty` | `ProjectsResult` | Includes hidden projects. Missing directories sort last. |
 | `projects.add` | `ProjectAddParams` | `Project` | Desktop client only. Adds a folder to Verre's list. |
 | `projects.remove` | `ProjectAddParams` | `Empty` | Desktop client only. Removes a manually added folder. Projects discovered from sessions can only be hidden. |
 | `projects.update` | `ProjectUpdateParams` | `Project` | Verre-local name, pin, hide. |
 | `threads.list` | `ThreadsListParams` | `ThreadsListResult` | Newest first, paged. Linked children appear when `includeChildren` is true or `parentId` is supplied. Automated/internal sessions (`internal: true`) are omitted unless `includeInternal` is true. |
-| `threads.active` | `{}` | `ThreadsListResult` | Running root threads and roots awaiting input, independent of history filters and pagination. |
+| `threads.active` | `{}` | `ThreadsListResult` | Running root threads, roots awaiting input, and attached roots with an unreviewed failure, independent of history filters and pagination. |
 | `threads.open` | `ThreadOpenParams` | `ThreadOpenResult` | Loads items and subscribes to `thread.event`. A detached thread also gets its cached options, commands and saved choices. |
 | `threads.close` | `ThreadIdParams` | `Empty` | Unsubscribes. Does not stop the agent. |
 | `threads.items` | `ThreadItemsParams` | `ThreadItemsResult` | Older page. |
@@ -50,6 +50,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `threads.respond` | `ThreadRespondParams` | `Empty` | Answers a permission request or question. |
 | `projects.archiveThreads` | `ProjectAddParams` | `ProjectArchiveResult` | Archives inactive, unpinned root threads in the specified project in one Verre-local state update. |
 | `threads.update` | `ThreadUpdateParams` | `ThreadResult` | Verre-local title, archive and pin flags. Never modifies the agent's own store. |
+| `threads.acknowledgeFailure` | `ThreadAcknowledgeFailureParams` | `ThreadResult` | Clears the reminder if the supplied failure ID still matches the thread. The runtime status and conversation are preserved. |
 | `threads.detach` | `ThreadDetachParams` | `Empty` | Detaches this native session and releases its runtime once no other live session or agent operation needs it. Fails with `background_work` while the runtime has live descendants that appeared after it began processing prompts, unless `force` is `true`. |
 | `threads.rollback` | `ThreadRollbackParams` | `ThreadOpenResult` | Requires a resumable, idle thread with `historyEdit.rollbackConversation` support and the last user message ID visible when confirming the edit. Excludes the specified native turn and all later turns from the conversation. Returns a fresh snapshot and subscribes the caller. Other views refresh on `app.resync`. |
 | `threads.sideQuestion` | `ThreadSideQuestionParams` | `ThreadSideQuestionResult` | Sends one question through the native side-question capability and returns its answer outside the main thread. Requires a resumable thread and `sideQuestion` support. |
@@ -82,7 +83,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 `ServerEvent` in `verre-proto`:
 
 - `thread.event`: for opened threads only; `seq` increases by one per thread. `ThreadEvent` is `item_added`, `item_updated`, `text_delta`, `summary`, `options`, `commands` or `usage`.
-- `thread.completed`: a live turn finished with a normal stop reason. Carries `{ thread: ThreadSummary }` and reaches all connections, including those without an open thread subscription.
+- `thread.completed`: the native runtime confirmed a live turn ended with a normal stop reason. Emitted once per turn and never inferred from history, idle status, or startup events. Carries `{ thread: ThreadSummary }` and reaches all connections.
 - `threads.upserted` / `threads.removed`: the thread list changed (new session, title, status, link, history refresh). Sent to every connection.
 - `agents.changed`: a single agent with a newly observed official rate-limit snapshot. The core also broadcasts the updated agent list via `agents.updated`.
 - `agents.updated`, `projects.updated`, `index.progress`, `remote.updated`, `app.navigate`, `voice.progress`, `update.progress`.

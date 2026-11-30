@@ -114,14 +114,36 @@ impl Agent for Fake {
         true
     }
 
+    async fn options_without_session(&self, _: Option<&Path>) -> Result<AgentOptions> {
+        Ok(AgentOptions {
+            options: vec![ConfigOption {
+                id: "permissionPreset".into(),
+                name: "Permissions".into(),
+                description: None,
+                category: ConfigCategory::Mode,
+                current_value: "review".into(),
+                choices: vec![ConfigChoice {
+                    value: "review".into(),
+                    name: "Review".into(),
+                    description: None,
+                    group: None,
+                    danger: false,
+                }],
+            }],
+            commands: Vec::new(),
+        })
+    }
+
     async fn options(
         &self,
         _: Option<&Path>,
-        _: &BTreeMap<String, String>,
+        selected: &BTreeMap<String, String>,
     ) -> Result<AgentOptions> {
         self.option_reads.fetch_add(1, Ordering::Relaxed);
         Ok(AgentOptions {
-            options: vec![model("native")],
+            options: vec![model(
+                selected.get("model").map_or("native", String::as_str),
+            )],
             commands: vec![SlashCommand {
                 name: "help".into(),
                 description: None,
@@ -418,9 +440,24 @@ impl Session for FakeSession {
         let permission = content.iter().any(
             |block| matches!(block, ContentBlock::Text { text } if text == "Request approval before stop"),
         );
+        let fail = content.iter().any(
+            |block| matches!(block, ContentBlock::Text { text } if text == "Show a reviewable failure"),
+        );
         self.input(content);
         if permission {
             self.request_permission();
+        }
+        if fail {
+            let attempt = self.prompts.lock().unwrap().len();
+            self.item(
+                &format!("error-{attempt}"),
+                ItemKind::Notice {
+                    level: verre_proto::NoticeLevel::Error,
+                    text: "Fake reviewable failure".into(),
+                    detail: None,
+                },
+            );
+            self.end(&format!("failed-{attempt}"), StopReason::Error);
         }
         Ok(())
     }
@@ -466,6 +503,11 @@ impl Session for FakeSession {
                 duration_ms: Some(4_000),
             },
         );
+        for _ in 0..2 {
+            self.event(SessionEvent::TurnConfirmed {
+                end_item_id: "end".into(),
+            });
+        }
         Ok(())
     }
 

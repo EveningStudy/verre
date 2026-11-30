@@ -33,6 +33,7 @@ import type { SearchResult } from "./bindings/SearchResult";
 import type { ServerEvent } from "./bindings/ServerEvent";
 import type { Settings } from "./bindings/Settings";
 import type { SettingsUpdateParams } from "./bindings/SettingsUpdateParams";
+import type { ThreadAcknowledgeFailureParams } from "./bindings/ThreadAcknowledgeFailureParams";
 import type { ThreadForkParams } from "./bindings/ThreadForkParams";
 import type { ThreadDetachParams } from "./bindings/ThreadDetachParams";
 import type { ThreadIdParams } from "./bindings/ThreadIdParams";
@@ -94,6 +95,7 @@ export interface Methods {
   "threads.setOption": [ThreadSetOptionParams, OptionsResult];
   "threads.respond": [ThreadRespondParams, Empty];
   "threads.update": [ThreadUpdateParams, ThreadResult];
+  "threads.acknowledgeFailure": [ThreadAcknowledgeFailureParams, ThreadResult];
   "threads.detach": [ThreadDetachParams, Empty];
   "threads.raw": [ThreadRawParams, ThreadRawResult];
   "threads.rollback": [ThreadRollbackParams, ThreadOpenResult];

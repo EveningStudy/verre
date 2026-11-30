@@ -245,8 +245,15 @@ function patchOpen(threadId: string, patch: (thread: OpenThread) => Partial<Open
 }
 
 const BUSY = new Set<ThreadSummary["status"]>(["running", "awaiting_input"]);
-const ACTIVE = new Set<ThreadStatus>(["awaiting_input", "error", "running"]);
 const ACTIVE_ORDER: Partial<Record<ThreadStatus, number>> = { awaiting_input: 0, error: 1, running: 2 };
+
+export function hasUnseenFailure(thread: ThreadSummary) {
+  return thread.status === "error" && !!thread.unseenFailureId;
+}
+
+export function needsThreadAttention(thread: ThreadSummary) {
+  return BUSY.has(thread.status) || hasUnseenFailure(thread);
+}
 
 function isThreadVisible(threadId: string) {
   const route = get().route;
@@ -284,12 +291,9 @@ function noticeTransitions(threads: ThreadSummary[]) {
     if (!before || before.status === thread.status || thread.parent) continue;
     const visible = isThreadVisible(thread.id);
     const shouldAlert = !notif.backgroundOnly || !visible;
-    // Native sessions observed through history only have summary updates.
-    if (thread.status === "idle" && BUSY.has(before.status) && !before.live && !thread.live) {
-      noticeCompletion(thread);
-    } else if (thread.status === "awaiting_input") {
+    if (thread.status === "awaiting_input") {
       if (notif.onInput && shouldAlert) alertThread(thread, "input", "notify.needsInput");
-    } else if (thread.status === "error") {
+    } else if (hasUnseenFailure(thread)) {
       if (notif.onError && shouldAlert) alertThread(thread, "error", "notify.failed");
     }
   }
@@ -421,7 +425,7 @@ async function loadThreads() {
   const map: Record<string, ThreadSummary> = {};
   const open = get().open;
   for (const thread of Object.values(get().threads)) if (thread.parent && open[thread.parent.threadId]) map[thread.id] = thread;
-  const inProgress = (thread: ThreadSummary) => !thread.parent && (ACTIVE.has(thread.status) || thread.live);
+  const inProgress = (thread: ThreadSummary) => !thread.parent && (needsThreadAttention(thread) || thread.live);
   for (const thread of Object.values(get().threads)) if (inProgress(thread)) map[thread.id] = thread;
   for (const { summary } of Object.values(open)) if (inProgress(summary)) map[summary.id] ??= summary;
   for (const thread of page.threads) if (!isExcludedCodexThread(thread)) map[thread.id] = thread;
@@ -448,7 +452,7 @@ export function isCatalogStub(thread: Pick<ThreadSummary, "origin">) {
 export function isActiveRootThread(thread: ThreadSummary, filters: Pick<Filters, "showArchived" | "showInternal">) {
   return (
     !thread.parent &&
-    ACTIVE.has(thread.status) &&
+    needsThreadAttention(thread) &&
     !isCatalogStub(thread) &&
     (BUSY.has(thread.status) || filters.showArchived || !thread.archived) &&
     (thread.live || !thread.internal || filters.showInternal)
@@ -651,7 +655,7 @@ function sidebarOrder() {
     .filter(
       (thread) =>
         !thread.parent &&
-        !ACTIVE.has(thread.status) &&
+        !needsThreadAttention(thread) &&
         (prefs.sidebarScope === "all" || thread.source === "verre") &&
         (filters.showArchived || !thread.archived) &&
         (filters.agentIds.length === 0 || filters.agentIds.includes(thread.agentId)) &&
@@ -993,6 +997,16 @@ export const actions = {
     try {
       const { thread } = await client().request("threads.update", { threadId, ...patch });
       mergeSummaries([thread]);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  },
+
+  async acknowledgeFailure(threadId: string, failureId: string) {
+    try {
+      const { thread } = await client().request("threads.acknowledgeFailure", { threadId, failureId });
+      const current = get().threads[threadId] ?? get().open[threadId]?.summary;
+      if (current?.unseenFailureId === failureId) mergeSummaries([thread]);
     } catch (error) {
       toast.error(errorMessage(error));
     }

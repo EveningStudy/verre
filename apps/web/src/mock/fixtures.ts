@@ -560,6 +560,7 @@ function mainThread(): MockThread {
       source: "desktop",
       origin: "Codex Desktop",
       status: "idle",
+      unseenFailureId: null,
       live: true,
       resumable: true,
       parent: null,
@@ -702,6 +703,7 @@ function childThreads(): { parent: MockThread; child: MockThread } {
       source: "cli",
       origin: "cli",
       status: "idle",
+      unseenFailureId: null,
       live: false,
       resumable: true,
       parent: null,
@@ -737,6 +739,7 @@ function childThreads(): { parent: MockThread; child: MockThread } {
       source: "exec",
       origin: "codex_exec",
       status: "idle",
+      unseenFailureId: null,
       live: false,
       resumable: true,
       parent: { threadId: parent.summary.id, callId: "toolu_01exec", confidence: "exact" },
@@ -796,6 +799,7 @@ function pendingThread(): MockThread {
       source: "verre",
       origin: "verre",
       status: "awaiting_input",
+      unseenFailureId: null,
       live: true,
       resumable: true,
       parent: null,
@@ -866,6 +870,7 @@ function questionThread(): MockThread {
       source: "verre",
       origin: "verre",
       status: "awaiting_input",
+      unseenFailureId: null,
       live: true,
       resumable: true,
       parent: null,
@@ -933,6 +938,7 @@ function longThread(): MockThread {
       source: "cli",
       origin: "codex_cli_rs",
       status: "idle",
+      unseenFailureId: null,
       live: false,
       resumable: true,
       parent: null,
@@ -951,7 +957,7 @@ function longThread(): MockThread {
 }
 
 function simpleThread(
-  summary: Omit<ThreadSummary, "status" | "live" | "parent" | "childCount" | "archived" | "createdAt" | "internal" | "pinned"> & Partial<ThreadSummary>,
+  summary: Omit<ThreadSummary, "status" | "unseenFailureId" | "live" | "parent" | "childCount" | "archived" | "createdAt" | "internal" | "pinned"> & Partial<ThreadSummary>,
   user: string,
   reply: string,
   extra?: (b: Builder) => void,
@@ -964,6 +970,7 @@ function simpleThread(
   return {
     summary: {
       status: "idle",
+      unseenFailureId: null,
       live: false,
       parent: null,
       childCount: 0,

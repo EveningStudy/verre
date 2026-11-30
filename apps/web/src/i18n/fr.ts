@@ -88,6 +88,7 @@ export const fr: Record<MessageKey, string> = {
   "thread.rename": "Renommer",
   "thread.archive": "Archiver",
   "thread.unarchive": "Désarchiver",
+  "thread.acknowledgeFailure": "Marquer comme vu",
   "thread.rawLog": "Journal brut",
   "thread.from": "depuis {source}",
   "drawer.child": "Sous-session",
@@ -199,6 +200,8 @@ export const fr: Record<MessageKey, string> = {
   "composer.contextShort": "Contexte",
   "composer.moreOptions": "Plus d’options",
   "composer.loadOptions": "Options…",
+  "composer.modelUnavailable": "Le modèle précédent est indisponible. Chargez les options ou utilisez le modèle par défaut.",
+  "composer.useDefaultModel": "Utiliser le modèle par défaut",
   "composer.resetDefault": "Réinitialiser",
 
   "new.title": "Nouveau fil",

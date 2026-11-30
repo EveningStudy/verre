@@ -32,4 +32,4 @@ pinned: boolean,
  * Automated or internal background session (e.g. Codex `subAgent*`, blank history projection, unlinked `exec`).
  * Hidden from the primary sidebar by default unless explicitly requested.
  */
-internal: boolean, };
+internal: boolean, unseenFailureId: string | null, };

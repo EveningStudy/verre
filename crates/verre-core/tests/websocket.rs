@@ -963,6 +963,48 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         first.request("threads.send", send.clone()).await["error"]["code"],
         "auth_required"
     );
+    let snapshot = second.call("threads.open", json!({"threadId": id})).await;
+    let failed = &snapshot["thread"];
+    let failure_id = failed["unseenFailureId"].as_str().unwrap();
+    assert_eq!(failed["status"], "error");
+    let active = second.call("threads.active", json!({})).await;
+    assert!(active["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|thread| thread["id"] == id));
+    let acknowledged = first
+        .call(
+            "threads.acknowledgeFailure",
+            json!({"threadId": id, "failureId": failure_id}),
+        )
+        .await;
+    assert_eq!(acknowledged["thread"]["status"], "error");
+    assert_eq!(acknowledged["thread"]["updatedAt"], failed["updatedAt"]);
+    assert_eq!(acknowledged["thread"]["archived"], failed["archived"]);
+    assert!(acknowledged["thread"]["unseenFailureId"].is_null());
+    let active = second.call("threads.active", json!({})).await;
+    assert!(active["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|thread| thread["id"] != id));
+    assert_eq!(
+        second.call("threads.open", json!({"threadId": id})).await["items"],
+        snapshot["items"]
+    );
+    assert_eq!(
+        first.request("threads.send", send.clone()).await["error"]["code"],
+        "auth_required"
+    );
+    let stale = first
+        .call(
+            "threads.acknowledgeFailure",
+            json!({"threadId": id, "failureId": failure_id}),
+        )
+        .await;
+    let new_failure = stale["thread"]["unseenFailureId"].as_str().unwrap();
+    assert_ne!(new_failure, failure_id);
     first.until_agent_auth("required").await;
     first
         .call(

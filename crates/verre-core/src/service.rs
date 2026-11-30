@@ -699,9 +699,12 @@ impl Core {
                 }
             }
         };
-        if let Some(mut cached) = self
-            .home
-            .read_state(|state| state.options.get(&key).cloned())
+        if let Some(mut cached) = (params.prepare != Some(true))
+            .then(|| {
+                self.home
+                    .read_state(|state| state.options.get(&key).cloned())
+            })
+            .flatten()
         {
             merge_independent(&mut cached);
             normalize_agent_options(agent.id(), &mut cached.options);
@@ -709,7 +712,7 @@ impl Core {
         }
         // Two-tier lookup: fall back to any cached (agent, version, *, selected) snapshot from
         // another directory so switching projects does not require clicking "Load options" again.
-        if params.prepare != Some(true) || !selected.is_empty() {
+        if params.prepare != Some(true) {
             let fallback = self.home.read_state(|state| {
                 state
                     .options
@@ -974,6 +977,19 @@ impl Core {
         Ok(thread)
     }
 
+    pub(crate) fn acknowledge_failure(
+        &self,
+        params: ThreadAcknowledgeFailureParams,
+    ) -> Result<ThreadSummary> {
+        if let Some(thread) = self.sessions.get(&params.thread_id) {
+            return Ok(thread.acknowledge_failure(&params.failure_id));
+        }
+        self.store
+            .get(&params.thread_id)?
+            .map(|thread| self.overlay_with_live(thread))
+            .ok_or_else(|| not_found("Unknown thread"))
+    }
+
     pub(crate) fn archive_project_threads(
         &self,
         params: ProjectAddParams,
@@ -1091,7 +1107,7 @@ impl Core {
                 matches!(
                     thread.status,
                     ThreadStatus::Running | ThreadStatus::AwaitingInput
-                )
+                ) || (thread.status == ThreadStatus::Error && thread.unseen_failure_id.is_some())
             })
             .collect();
         Ok(ThreadsListResult {
@@ -1385,6 +1401,7 @@ pub(crate) fn summary(agent_id: &str, record: SessionRecord) -> ThreadSummary {
         source: record.source,
         origin: record.origin,
         status: ThreadStatus::Idle,
+        unseen_failure_id: None,
         live: false,
         resumable: record.resumable,
         parent: None,

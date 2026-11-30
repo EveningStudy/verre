@@ -364,6 +364,9 @@ async fn call(
         "threads.update" => output(ThreadResult {
             thread: core.update_thread(parse(params)?)?,
         }),
+        "threads.acknowledgeFailure" => output(ThreadResult {
+            thread: core.acknowledge_failure(parse(params)?)?,
+        }),
         "threads.detach" => {
             let params: ThreadDetachParams = parse(params)?;
             core.thread(&params.thread_id)

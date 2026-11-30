@@ -226,6 +226,10 @@ impl From<AgentError> for RpcError {
 pub enum SessionEvent {
     /// Upsert by id. The core assigns ordinals.
     Item(ItemDraft),
+    /// The native runtime confirmed the end item for a live turn.
+    TurnConfirmed {
+        end_item_id: String,
+    },
     UserMessageAlias {
         item_id: String,
         native_id: String,

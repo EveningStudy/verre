@@ -223,23 +223,6 @@ impl AcpSession {
         });
     }
 
-    pub fn emit_notice(&self, level: NoticeLevel, text: String) {
-        let mut state = self.state.lock().unwrap();
-        if state.closed {
-            return;
-        }
-        let id = state.id("notice");
-        let draft = state.draft(
-            id,
-            ItemKind::Notice {
-                level,
-                text,
-                detail: None,
-            },
-        );
-        state.upsert(draft);
-    }
-
     async fn submit_prompt(
         self: &Arc<Self>,
         params: Value,
@@ -581,16 +564,30 @@ impl AcpSession {
                 state.upsert(draft);
             }
         }
-        Self::finish_prompt(&mut state, reason);
+        let confirmed = reply
+            .as_ref()
+            .ok()
+            .and_then(|value| value["stopReason"].as_str())
+            .is_some_and(|reason| {
+                matches!(
+                    reason,
+                    "end_turn" | "max_tokens" | "max_turn_requests" | "refusal"
+                )
+            });
+        let end_item_id = Self::finish_prompt(&mut state, reason);
+        if confirmed {
+            state.emit(SessionEvent::TurnConfirmed { end_item_id });
+        }
     }
 
-    fn finish_prompt(state: &mut State, reason: StopReason) {
+    fn finish_prompt(state: &mut State, reason: StopReason) -> String {
         state.flush_user();
         state.end_message();
         state.clear_steering();
         let turn = state.turn.as_ref().unwrap();
+        let end_item_id = format!("{}:end", turn.id);
         let draft = state.draft(
-            format!("{}:end", turn.id),
+            end_item_id.clone(),
             ItemKind::TurnEnd {
                 stop_reason: reason,
                 usage: turn.usage.clone(),
@@ -601,6 +598,7 @@ impl AcpSession {
         state.turn = None;
         state.ended_messages.clear();
         state.status_after_input(reason == StopReason::Error);
+        end_item_id
     }
 
     async fn steer(self: &Arc<Self>, turn_id: String, message: String) -> Result<()> {
@@ -1639,6 +1637,9 @@ mod tests {
         AcpSession::finish_prompt(&mut state, StopReason::EndTurn);
         assert!(state.turn.is_none());
         let drained: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        assert!(!drained
+            .iter()
+            .any(|event| matches!(event, SessionEvent::TurnConfirmed { .. })));
         assert!(drained.iter().any(|event| matches!(
             event,
             SessionEvent::Item(item) if matches!(&item.kind, ItemKind::AgentMessage { text, streaming: false } if text == "Final.")

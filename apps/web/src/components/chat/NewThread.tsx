@@ -43,6 +43,8 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const [defaults, setDefaults] = useState<Record<string, string>>({});
   const [needsSession, setNeedsSession] = useState(false);
   const [loadingOptions, setLoadingOptions] = useState(false);
+  const [optionsReadyFor, setOptionsReadyFor] = useState<string | null>(null);
+  const [defaultModelAcceptedFor, setDefaultModelAcceptedFor] = useState<string | null>(null);
   const [browsing, setBrowsing] = useState(false);
   const bypassMemoryScope = usePrefs((s) => s.bypassMemoryScope);
   const reqSeqRef = useRef(0);
@@ -70,6 +72,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     return [clean[index]!, ...clean.slice(0, index), ...clean.slice(index + 1)];
   }, [projects, dataDir, lastProject]);
   const effectiveCwd = cwd;
+  const optionContext = JSON.stringify([agent?.id, agent?.version, effectiveCwd]);
   const realProjectCwd = effectiveCwd && !isScratchOrTempPath(effectiveCwd) && !isQuickChatPath(effectiveCwd, dataDir) ? effectiveCwd : null;
   const worktreeCwd = effectiveCwd && !isQuickChatPath(effectiveCwd, dataDir) ? effectiveCwd : null;
   const worktrees = useStore((s) => {
@@ -89,6 +92,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     targetRealCwd: string | null,
     result: { options: ConfigOption[]; commands: SlashCommand[]; needsSession?: boolean },
     seq: number,
+    prepareModel = false,
   ) => {
     setBaseOptions(result.options);
     const baseDefaults = Object.fromEntries(result.options.map((option) => [option.id, option.currentValue]));
@@ -102,14 +106,38 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     const savedModel = modelOption ? saved[modelOption.id] : undefined;
     if (!modelOption || !savedModel || savedModel === modelOption.currentValue) return;
 
-    client()
+    return client()
       .request("agents.options", {
         agentId: targetAgentId,
         ...(targetCwd ? { cwd: targetCwd } : {}),
         selected: { [modelOption.id]: savedModel },
+        ...(prepareModel ? { prepare: true } : {}),
       })
       .then((modelResult) => {
-        if (reqSeqRef.current !== seq || modelResult.options.length === 0) return;
+        if (reqSeqRef.current !== seq) return;
+        if (modelResult.needsSession) {
+          setNeedsSession(true);
+          setBaseOptions((current) => {
+            const options = new Map(current.filter((option) => option.category !== "thought_level").map((option) => [option.id, option]));
+            for (const option of modelResult.options) {
+              if (option.category !== "model") options.set(option.id, option);
+            }
+            return [...options.values()];
+          });
+          return;
+        }
+        const selectedModel = modelResult.options.find((option) => option.category === "model");
+        if (selectedModel?.currentValue !== savedModel) {
+          setBaseOptions(modelResult.options);
+          setDefaults(Object.fromEntries(modelResult.options.map((option) => [option.id, option.currentValue])));
+          const available = resolveSavedAgentOptions(targetAgentId, targetRealCwd, modelResult.options, bypassMemoryScope);
+          if (selectedModel) delete available[selectedModel.id];
+          for (const option of modelResult.options) {
+            if (option.category === "thought_level") delete available[option.id];
+          }
+          setOverrides(available);
+          return;
+        }
         setBaseOptions(modelResult.options);
         setDefaults((current) => {
           const nextDefaults = { ...current };
@@ -119,9 +147,21 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           return nextDefaults;
         });
         const mergedSaved = resolveSavedAgentOptions(targetAgentId, targetRealCwd, modelResult.options, bypassMemoryScope);
-        setOverrides({ ...mergedSaved, [modelOption.id]: savedModel });
+        setOverrides((current) => {
+          const updated = { ...current };
+          for (const option of modelResult.options.filter((option) => option.category === "thought_level")) {
+            delete updated[option.id];
+            const value = mergedSaved[option.id];
+            if (value) updated[option.id] = value;
+          }
+          return updated;
+        });
       })
-      .catch(() => {});
+      .catch((error) => {
+        if (reqSeqRef.current !== seq) return;
+        setNeedsSession(true);
+        if (prepareModel) toast.error(errorMessage(error));
+      });
   };
 
   useEffect(() => {
@@ -135,20 +175,27 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
       return;
     }
     setLoadingOptions(true);
+    setBaseOptions([]);
+    setDefaults({});
+    setCommands([]);
+    setNeedsSession(false);
     setOverrides({});
     client()
       .request("agents.options", { agentId: agent.id, ...(effectiveCwd ? { cwd: effectiveCwd } : {}) })
       .then((result) => {
         if (reqSeqRef.current !== seq) return;
-        hydrateLoadedOptions(agent.id, effectiveCwd, realProjectCwd, result, seq);
+        return hydrateLoadedOptions(agent.id, effectiveCwd, realProjectCwd, result, seq);
       })
       .catch(() => {
-        if (reqSeqRef.current === seq) setBaseOptions([]);
+        if (reqSeqRef.current === seq) setNeedsSession(true);
       })
       .finally(() => {
-        if (reqSeqRef.current === seq) setLoadingOptions(false);
+        if (reqSeqRef.current === seq) {
+          setOptionsReadyFor(optionContext);
+          setLoadingOptions(false);
+        }
       });
-  }, [agent?.id, agent?.auth.state, effectiveCwd, realProjectCwd, bypassMemoryScope]);
+  }, [agent?.id, agent?.auth.state, agent?.version, effectiveCwd, realProjectCwd, bypassMemoryScope]);
 
   const options = useMemo(
     () =>
@@ -158,6 +205,10 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
       }),
     [baseOptions, overrides],
   );
+  const model = options.find((option) => option.category === "model");
+  const modelMemory = agent && getPrefs().agentOptions?.[agent.id];
+  const savedModel = modelMemory && (modelMemory.model ?? modelMemory.options?.[model?.id ?? "model"]);
+  const missingModel = !!savedModel && model?.currentValue !== savedModel && defaultModelAcceptedFor !== optionContext;
 
   const prepareOptions = () => {
     if (!agent) return;
@@ -167,7 +218,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
       .request("agents.options", { agentId: agent.id, ...(effectiveCwd ? { cwd: effectiveCwd } : {}), prepare: true })
       .then((result) => {
         if (reqSeqRef.current !== seq) return;
-        hydrateLoadedOptions(agent.id, effectiveCwd, realProjectCwd, result, seq);
+        return hydrateLoadedOptions(agent.id, effectiveCwd, realProjectCwd, result, seq, true);
       })
       .catch((error) => toast.error(errorMessage(error)))
       .finally(() => {
@@ -176,14 +227,13 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   };
 
   const changeOption = (optionId: string, value: string) => {
-    const next = { ...overrides, [optionId]: value };
-    setOverrides(next);
     const changed = baseOptions.find((option) => option.id === optionId);
     if (!agent || !changed) return;
-    const modelOption = options.find((option) => option.category === "model");
-    const activeModel = changed.category === "model" ? value : modelOption?.currentValue;
-    rememberAgentOption(agent.id, realProjectCwd, changed, value, defaults[optionId], activeModel, bypassMemoryScope);
-    if (changed.category !== "model") return;
+    if (changed.category !== "model") {
+      setOverrides((current) => ({ ...current, [optionId]: value }));
+      rememberAgentOption(agent.id, realProjectCwd, changed, value, defaults[optionId], model?.currentValue, bypassMemoryScope);
+      return;
+    }
     const seq = ++reqSeqRef.current;
     setLoadingOptions(true);
     client()
@@ -195,7 +245,13 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
       })
       .then((result) => {
         if (reqSeqRef.current !== seq) return;
+        const applied = result.options.find((option) => option.id === optionId);
+        if (result.needsSession || applied?.currentValue !== value) throw new Error(t("composer.modelUnavailable"));
+        setDefaultModelAcceptedFor(null);
+        rememberAgentOption(agent.id, realProjectCwd, changed, value, defaults[optionId], value, bypassMemoryScope);
         setBaseOptions(result.options);
+        setCommands(result.commands);
+        setNeedsSession(false);
         setDefaults((current) => {
           const nextDefaults = { ...current };
           for (const option of result.options) {
@@ -221,7 +277,9 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           return kept;
         });
       })
-      .catch((error) => toast.error(errorMessage(error)))
+      .catch((error) => {
+        if (reqSeqRef.current === seq) toast.error(errorMessage(error));
+      })
       .finally(() => {
         if (reqSeqRef.current === seq) setLoadingOptions(false);
       });
@@ -239,6 +297,10 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const needsSignIn = agent?.auth.state === "required";
   const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
   const unknownFolder = remoteClient && !!effectiveCwd && !projects.some((p) => p.path === effectiveCwd);
+  const sendBlocked = needsSignIn ? t("composer.needsSignIn")
+    : unknownFolder ? t("remote.knownProject")
+      : loadingOptions || optionsReadyFor !== optionContext ? t("common.loading")
+        : missingModel ? t("composer.modelUnavailable") : null;
   const agentName = agent?.name ?? "";
   const sidebarCollapsed = useSidebarCollapsed();
   const integratedTitleBar = useIntegratedTitleBar();
@@ -279,7 +341,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           imageInput={agent?.capabilities.imageInput ?? false}
           agent={agent}
           readOnly={!agent}
-          sendBlocked={needsSignIn ? t("composer.needsSignIn") : unknownFolder ? t("remote.knownProject") : null}
+          sendBlocked={sendBlocked}
           placeholder={t("composer.placeholderNew", { agent: agentName || t("composer.agent") })}
           autoFocus
           leading={
@@ -294,6 +356,16 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
                 >
                   <SlidersHorizontalIcon />
                   <span>{t("composer.loadOptions")}</span>
+                </button>
+              ) : null}
+              {missingModel && !loadingOptions && !needsSignIn ? (
+                <button
+                  type="button"
+                  title={t("composer.modelUnavailable")}
+                  onClick={() => setDefaultModelAcceptedFor(optionContext)}
+                  className={composerControlClass}
+                >
+                  {t("composer.useDefaultModel")}
                 </button>
               ) : null}
             </>

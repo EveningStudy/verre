@@ -94,6 +94,7 @@ export function sanitizeFilters(value: unknown): Filters {
 }
 
 export interface AgentOptionMemory {
+  model?: string;
   options?: Record<string, string>;
   byModel?: Record<string, Record<string, string>>;
   danger?: Record<string, string>;
@@ -539,7 +540,7 @@ export function resolveSavedAgentOptions(
   const modelOption = options.find((option) => option.category === "model");
   let activeModel = modelOption?.currentValue ?? "";
   if (modelOption) {
-    const savedModel = memory.options?.[modelOption.id];
+    const savedModel = memory.model ?? memory.options?.[modelOption.id];
     if (valid(modelOption, savedModel) && savedModel !== modelOption.currentValue) {
       out[modelOption.id] = savedModel!;
       activeModel = savedModel!;
@@ -578,12 +579,14 @@ export function rememberAgentOption(
   const all = { ...(data.agentOptions ?? {}) };
   const prev = all[agentId] ?? {};
   const next: AgentOptionMemory = {
+    model: prev.model,
     options: { ...(prev.options ?? {}) },
     byModel: { ...(prev.byModel ?? {}) },
     danger: { ...(prev.danger ?? {}) },
     dangerByProject: { ...(prev.dangerByProject ?? {}) },
   };
   const isDefault = value === defaultValue;
+  if (option.category === "model") next.model = isDefault ? undefined : value;
   const choice = option.choices.find((entry) => entry.value === value);
   const projectKey = normCwd(cwd);
 

@@ -79,6 +79,14 @@ The Linux release workflow builds on Ubuntu 24.04 and launches the resulting App
 APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a node .github/scripts/smoke-appimage.mjs path/to/Verre.AppImage
 ```
 
+## GitHub release
+
+After pushing a version tag, start the release workflow from `main` with
+`gh workflow run release.yml --ref main -f tag=<tag>`. It checks out that tag
+for verification and packaging. The platform jobs reuse dependency caches
+across releases. The workflow attaches the installers only after verification
+and every package job pass, then leaves the release as a draft for publication.
+
 ## Icons
 
 `apps/desktop/icon.svg` is the source. Regenerate the set after changing it:

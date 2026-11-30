@@ -88,6 +88,7 @@ export const zhHant: Record<MessageKey, string> = {
   "thread.rename": "重新命名",
   "thread.archive": "封存",
   "thread.unarchive": "取消封存",
+  "thread.acknowledgeFailure": "標為已查看",
   "thread.rawLog": "原始日誌",
   "thread.from": "來自 {source}",
   "drawer.child": "子工作階段",
@@ -199,6 +200,8 @@ export const zhHant: Record<MessageKey, string> = {
   "composer.contextShort": "上下文",
   "composer.moreOptions": "更多選項",
   "composer.loadOptions": "選項…",
+  "composer.modelUnavailable": "上次選擇的模型暫時無法使用。請載入選項，或使用代理預設模型。",
+  "composer.useDefaultModel": "使用預設模型",
   "composer.resetDefault": "重設為預設值",
 
   "new.title": "新增對話",

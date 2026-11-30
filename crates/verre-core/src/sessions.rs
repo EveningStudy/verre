@@ -1,7 +1,10 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::Path,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, Weak,
+    },
     time::{Duration, Instant},
 };
 
@@ -16,6 +19,7 @@ use crate::{bad_request, internal, links::Projection, not_found, now, page_limit
 const DORMANT_THREADS: usize = 64;
 const RETAINED_EVENTS: usize = 256;
 const RETAINED_SENDS: usize = 256;
+static NEXT_FAILURE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
 pub(crate) struct Sessions(Mutex<HashMap<String, Arc<Thread>>>);
@@ -48,6 +52,7 @@ struct Timeline {
     children: HashMap<String, Vec<String>>,
     native_children: HashMap<String, Vec<String>>,
     native_user_ids: HashMap<String, String>,
+    confirmed_turn_ends: HashSet<String>,
     index_dirty: bool,
     history_reload_needed: bool,
     side_questions: usize,
@@ -441,6 +446,9 @@ impl Thread {
         if state.session.is_some() || live.status != ThreadStatus::Idle {
             summary.live = live.live;
             summary.status = live.status;
+            summary
+                .unseen_failure_id
+                .clone_from(&live.unseen_failure_id);
             if live.model.is_some() {
                 summary.model.clone_from(&live.model);
             }
@@ -480,6 +488,7 @@ impl Thread {
         let old = state.summary.clone();
         let usage_before = state.usage.clone();
         state.status = summary.status;
+        summary.unseen_failure_id.clone_from(&old.unseen_failure_id);
         state.summary = summary;
         for event in state.merge_history(transcript.items) {
             state.emit(&core, event);
@@ -619,23 +628,19 @@ impl Thread {
         }
         state.last_activity = Instant::now();
         let before = state.summary.clone();
+        let status_before = state.status;
         let usage_before = state.usage.clone();
         let mut closed_session = None;
         let mut bump_updated = true;
-        let turn_completed = matches!(
-            before.status,
-            ThreadStatus::Running | ThreadStatus::AwaitingInput
-        ) && matches!(
-            &event,
-            SessionEvent::Item(ItemDraft {
-                kind: ItemKind::TurnEnd {
-                    stop_reason: StopReason::EndTurn | StopReason::MaxTokens | StopReason::Refusal,
-                    ..
-                },
-                ..
-            })
-        );
         let event = match event {
+            SessionEvent::TurnConfirmed { end_item_id } => {
+                if state.confirm_turn_end(end_item_id) {
+                    core.publish(ServerEvent::ThreadCompleted {
+                        thread: core.overlay(state.summary.clone()),
+                    });
+                }
+                return true;
+            }
             SessionEvent::Item(draft) => {
                 state.index_dirty |= matches!(
                     draft.kind,
@@ -743,18 +748,13 @@ impl Thread {
             let usage = state.usage.clone();
             state.emit(&core, ThreadEvent::Usage { usage });
         }
-        state.update_status();
+        state.update_live_status(status_before);
         if before != state.summary {
             if bump_updated {
                 state.changed(&core);
             } else {
                 state.changed_without_bump(&core);
             }
-        }
-        if turn_completed {
-            core.publish(ServerEvent::ThreadCompleted {
-                thread: core.overlay(state.summary.clone()),
-            });
         }
         let still_live = state.session.is_some();
         if let Some(session) = closed_session {
@@ -1005,12 +1005,13 @@ impl Thread {
             let agent_id = {
                 let mut state = self.state.lock().unwrap();
                 if generation == state.generation {
+                    let status_before = state.status;
                     if !was_active && state.status == ThreadStatus::Running {
                         state.status = ThreadStatus::Error;
                     }
                     let notice = state.notice(error.message.clone());
                     state.emit(core, notice);
-                    state.update_status();
+                    state.update_live_status(status_before);
                     state.changed(core);
                 }
                 state.summary.agent_id.clone()
@@ -1187,6 +1188,18 @@ impl Thread {
         thread
     }
 
+    pub(crate) fn acknowledge_failure(&self, failure_id: &str) -> ThreadSummary {
+        let core = self.core();
+        let mut state = self.state.lock().unwrap();
+        if state.summary.status == ThreadStatus::Error
+            && state.summary.unseen_failure_id.as_deref() == Some(failure_id)
+        {
+            state.summary.unseen_failure_id = None;
+            state.changed_without_bump(&core);
+        }
+        core.overlay(state.summary.clone())
+    }
+
     pub(crate) async fn detach(&self, force: bool) -> Result<()> {
         let _operation = self.operations.lock().await;
         let background = self.background_processes();
@@ -1302,6 +1315,7 @@ impl Thread {
             state.pending.clear();
             state.native_children.clear();
             state.native_user_ids.clear();
+            state.confirmed_turn_ends.clear();
             state.usage = ThreadUsage::default();
             state.status = ThreadStatus::Idle;
             let error = match transcript {
@@ -1520,6 +1534,18 @@ fn raw_prefix_len(entries: &[RawEntry]) -> usize {
 }
 
 impl Timeline {
+    fn confirm_turn_end(&mut self, id: String) -> bool {
+        self.by_id.get(&id).is_some_and(|&index| {
+            matches!(
+                self.items[index].kind,
+                ItemKind::TurnEnd {
+                    stop_reason: StopReason::EndTurn | StopReason::MaxTokens | StopReason::Refusal,
+                    ..
+                }
+            )
+        }) && self.confirmed_turn_ends.insert(id)
+    }
+
     fn settle_tool(
         &mut self,
         call_id: &str,
@@ -1574,6 +1600,7 @@ impl Timeline {
             children: HashMap::new(),
             native_children: HashMap::new(),
             native_user_ids: HashMap::new(),
+            confirmed_turn_ends: HashSet::new(),
             index_dirty: false,
             history_reload_needed: false,
             side_questions: 0,
@@ -1965,11 +1992,24 @@ impl Timeline {
     }
 
     fn update_status(&mut self) {
+        if self.status != ThreadStatus::Error {
+            self.summary.unseen_failure_id = None;
+        }
         self.summary.status = if self.pending.is_empty() {
             self.status
         } else {
             ThreadStatus::AwaitingInput
         };
+    }
+
+    fn update_live_status(&mut self, previous: ThreadStatus) {
+        if self.status == ThreadStatus::Error && previous != ThreadStatus::Error {
+            self.summary.unseen_failure_id = Some(crate::home::secret(16).unwrap_or_else(|_| {
+                let next = NEXT_FAILURE.fetch_add(1, Ordering::Relaxed);
+                format!("{}:{next}", now())
+            }));
+        }
+        self.update_status();
     }
 
     fn emit(&mut self, core: &Core, event: ThreadEvent) {
@@ -2048,6 +2088,7 @@ fn new_summary(
         source: ThreadSource::Verre,
         origin: None,
         status: ThreadStatus::Idle,
+        unseen_failure_id: None,
         live: false,
         resumable: true,
         parent: None,

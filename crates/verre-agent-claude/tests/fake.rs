@@ -281,6 +281,12 @@ async fn test() {
     );
     assert_eq!(
         next(&mut receiver).await,
+        SessionEvent::TurnConfirmed {
+            end_item_id: format!("turn:{ASSISTANT_ID}"),
+        }
+    );
+    assert_eq!(
+        next(&mut receiver).await,
         SessionEvent::Status(ThreadStatus::Idle)
     );
     assert_eq!(

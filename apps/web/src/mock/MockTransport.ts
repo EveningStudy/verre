@@ -404,6 +404,7 @@ export class MockTransport implements Transport {
         source: "verre",
         origin: "verre",
         status: "running",
+        unseenFailureId: null,
         live: true,
         resumable: true,
         parent: null,
@@ -585,7 +586,8 @@ export class MockTransport implements Transport {
     },
     "threads.active": () => ({
       threads: [...this.threads.values()].map((thread) => thread.summary).filter((thread) =>
-        !thread.parent && (thread.status === "running" || thread.status === "awaiting_input")),
+        !thread.parent && (thread.status === "running" || thread.status === "awaiting_input" ||
+          (thread.status === "error" && !!thread.unseenFailureId))),
       nextCursor: null,
     }),
     "threads.list": (params) => {
@@ -654,6 +656,14 @@ export class MockTransport implements Transport {
       return { options: thread.options };
     },
     "threads.respond": (params) => this.respond(params),
+    "threads.acknowledgeFailure": (params) => {
+      const thread = this.thread(params.threadId);
+      if (thread.summary.status === "error" && thread.summary.unseenFailureId === params.failureId) {
+        thread.summary = { ...thread.summary, unseenFailureId: null };
+        this.emit({ event: "threads.upserted", data: { threads: [thread.summary] } });
+      }
+      return { thread: thread.summary };
+    },
     "threads.update": (params) => {
       const thread = this.thread(params.threadId);
       if (params.title !== undefined) thread.summary.title = params.title;

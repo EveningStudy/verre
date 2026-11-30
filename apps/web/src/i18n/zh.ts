@@ -88,6 +88,7 @@ export const zh: Record<MessageKey, string> = {
   "thread.rename": "重命名",
   "thread.archive": "归档",
   "thread.unarchive": "取消归档",
+  "thread.acknowledgeFailure": "标为已查看",
   "thread.rawLog": "原始日志",
   "thread.from": "来自 {source}",
   "drawer.child": "子会话",
@@ -199,6 +200,8 @@ export const zh: Record<MessageKey, string> = {
   "composer.contextShort": "上下文",
   "composer.moreOptions": "更多选项",
   "composer.loadOptions": "选项…",
+  "composer.modelUnavailable": "上次选择的模型暂不可用。请加载选项，或者选用代理默认模型。",
+  "composer.useDefaultModel": "使用默认模型",
   "composer.resetDefault": "恢复默认",
 
   "new.title": "新建会话",

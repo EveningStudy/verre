@@ -233,7 +233,8 @@ impl Index {
                 "SELECT json_set(a.summary,'$.archived',json(iif(t.archived,'true','false'))), l.data, (SELECT count(*) FROM links WHERE parent=t.id), t.internal
                  FROM attached a CROSS JOIN threads t ON t.id=a.id LEFT JOIN links l ON l.child=t.id
                  WHERE l.parent IS NULL AND {VISIBLE_HISTORY}
-                   AND a.summary->>'status' IN ('running','awaiting_input')
+                   AND (a.summary->>'status' IN ('running','awaiting_input')
+                        OR (a.summary->>'status'='error' AND a.summary->>'unseenFailureId' IS NOT NULL))
                  ORDER BY t.updated DESC,t.id"
             ))
             .map_err(internal)?;
@@ -647,6 +648,7 @@ fn save(conn: &Connection, thread: &ThreadSummary, internal_flag: bool) -> Resul
     // Live/active/error states are ephemeral to the current run and live in the `attached` table.
     summary.live = false;
     summary.status = ThreadStatus::Idle;
+    summary.unseen_failure_id = None;
     summary.parent = None;
     summary.child_count = 0;
     conn.execute(
@@ -1094,6 +1096,7 @@ mod tests {
                 source: ThreadSource::Verre,
                 origin: None,
                 status: ThreadStatus::Error,
+                unseen_failure_id: None,
                 live: false,
                 resumable: true,
                 parent: None,
