@@ -608,6 +608,19 @@ impl Thread {
         let usage_before = state.usage.clone();
         let mut closed_session = None;
         let mut bump_updated = true;
+        let turn_completed = matches!(
+            before.status,
+            ThreadStatus::Running | ThreadStatus::AwaitingInput
+        ) && matches!(
+            &event,
+            SessionEvent::Item(ItemDraft {
+                kind: ItemKind::TurnEnd {
+                    stop_reason: StopReason::EndTurn | StopReason::MaxTokens | StopReason::Refusal,
+                    ..
+                },
+                ..
+            })
+        );
         let event = match event {
             SessionEvent::Item(draft) => {
                 state.index_dirty |= matches!(
@@ -714,6 +727,11 @@ impl Thread {
             } else {
                 state.changed_without_bump(&core);
             }
+        }
+        if turn_completed {
+            core.publish(ServerEvent::ThreadCompleted {
+                thread: core.overlay(state.summary.clone()),
+            });
         }
         let still_live = state.session.is_some();
         if let Some(session) = closed_session {

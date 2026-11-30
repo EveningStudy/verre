@@ -736,6 +736,8 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         "delivery_unknown"
     );
     assert_eq!(fake.starts.load(Ordering::Relaxed), 0);
+    let mut observer = Client::connect(addr, &session, &origin).await;
+    observer.call("app.hello", hello()).await;
     let (started, duplicate) = tokio::join!(
         first.call("threads.start", start.clone()),
         second.call("threads.start", start),
@@ -750,6 +752,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     assert_eq!(fake.starts.load(Ordering::Relaxed), 1);
     let mut seq = 0;
     let mut delta = String::new();
+    let mut start_statuses = Vec::new();
     loop {
         let (next_seq, event) = first.thread_event(id).await;
         assert_eq!(next_seq, seq + 1);
@@ -757,11 +760,30 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         if event["type"] == "text_delta" {
             delta.push_str(event["delta"].as_str().unwrap());
         }
-        if event["thread"]["status"] == "awaiting_input" {
-            break;
+        if let Some(status) = event["thread"]["status"].as_str() {
+            if start_statuses.last().is_none_or(|last| last != status) {
+                start_statuses.push(status.to_owned());
+            }
+            if status == "awaiting_input" {
+                break;
+            }
         }
     }
     assert_eq!(delta, "Fake stream");
+    assert_eq!(start_statuses, ["idle", "running", "awaiting_input"]);
+    loop {
+        let frame = observer.recv().await;
+        assert_ne!(frame["event"], "thread.completed");
+        if frame["event"] == "threads.upserted"
+            && frame["data"]["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|thread| thread["id"] == id && thread["status"] == "awaiting_input")
+        {
+            break;
+        }
+    }
     assert_eq!(
         serde_json::to_value(&fake.prompts.lock().unwrap()[0]).unwrap(),
         content
@@ -832,6 +854,13 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         }
     }
     assert!(resolved);
+    loop {
+        let frame = observer.recv().await;
+        if frame["event"] == "thread.completed" {
+            assert_eq!(frame["data"]["thread"]["id"], id);
+            break;
+        }
+    }
     second
         .call("threads.interrupt", json!({"threadId": id}))
         .await;
@@ -871,6 +900,19 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         .until_event(id, |event| event["thread"]["live"] == false)
         .await;
     assert_eq!(detached["thread"]["live"], false);
+    loop {
+        let frame = observer.recv().await;
+        assert_ne!(frame["event"], "thread.completed");
+        if frame["event"] == "threads.upserted"
+            && frame["data"]["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|thread| thread["id"] == id && thread["live"] == false)
+        {
+            break;
+        }
+    }
     let dormant = second.call("threads.open", json!({"threadId": id})).await;
     assert_eq!(dormant["options"][0]["currentValue"], "updated");
     assert!(fake.shutdowns.load(Ordering::Relaxed) > 0);

@@ -263,6 +263,7 @@ export class MockTransport implements Transport {
       thread.usage = { ...thread.usage, lastTurn: LIVE_USAGE };
       this.threadEvent(thread.summary.id, { type: "usage", usage: thread.usage });
       this.updateSummary(thread, { status: "idle" });
+      if (stopReason === "end_turn") this.emit({ event: "thread.completed", data: { thread: thread.summary } });
       this.runs.delete(thread.summary.id);
     };
 
@@ -456,6 +457,7 @@ export class MockTransport implements Transport {
     this.addItem(thread, { ...this.base(thread, turnId), type: "agent_message", text: reply, streaming: false });
     this.addItem(thread, { ...this.base(thread, turnId), type: "turn_end", stopReason: "end_turn", usage: null, durationMs: 4200 });
     this.updateSummary(thread, { status: "idle" });
+    this.emit({ event: "thread.completed", data: { thread: thread.summary } });
     return {};
   }
 

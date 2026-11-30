@@ -230,6 +230,7 @@ impl Agent for Fake {
             format!("live-{count}")
         };
         let session = self.session(&id, sink);
+        session.event(SessionEvent::Status(ThreadStatus::Idle));
         session.input(req.content);
         session.item(
             "message",

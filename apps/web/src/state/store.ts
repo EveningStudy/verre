@@ -248,30 +248,35 @@ function alertThread(thread: ThreadSummary, kind: NotificationKind, key: "notify
     .catch(() => undefined);
 }
 
-/** Status transitions of threads the user is not looking at: mark finished ones unread and alert
- * via sound or desktop notification according to notification settings. */
+function noticeCompletion(thread: ThreadSummary) {
+  if (!get().threadsLoaded || thread.parent || isExcludedCodexThread(thread)) return;
+  const notif = resolvedNotificationSettings(get().settings);
+  const visible = isThreadVisible(thread.id);
+  if (!visible && !get().unreadCompleted[thread.id]) {
+    set({ unreadCompleted: { ...get().unreadCompleted, [thread.id]: true } });
+  }
+  if (notif.onComplete && (!notif.backgroundOnly || !visible)) {
+    alertThread(thread, "complete", "notify.finished");
+  }
+}
+
 function noticeTransitions(threads: ThreadSummary[]) {
   if (!get().threadsLoaded) return;
   const notif = resolvedNotificationSettings(get().settings);
-  let unread: Record<string, boolean> | null = null;
   for (const thread of threads) {
     const before = get().threads[thread.id] ?? get().open[thread.id]?.summary;
     if (!before || before.status === thread.status || thread.parent) continue;
     const visible = isThreadVisible(thread.id);
     const shouldAlert = !notif.backgroundOnly || !visible;
-    if (thread.status === "idle" && BUSY.has(before.status)) {
-      if (!visible) {
-        unread ??= { ...get().unreadCompleted };
-        unread[thread.id] = true;
-      }
-      if (notif.onComplete && shouldAlert) alertThread(thread, "complete", "notify.finished");
+    // Native sessions observed through history only have summary updates.
+    if (thread.status === "idle" && BUSY.has(before.status) && !before.live && !thread.live) {
+      noticeCompletion(thread);
     } else if (thread.status === "awaiting_input") {
       if (notif.onInput && shouldAlert) alertThread(thread, "input", "notify.needsInput");
     } else if (thread.status === "error") {
       if (notif.onError && shouldAlert) alertThread(thread, "error", "notify.failed");
     }
   }
-  if (unread) set({ unreadCompleted: unread });
 }
 
 function clearUnread(threadId: string) {
@@ -340,6 +345,9 @@ function handleEvent(event: ServerEvent) {
     }
     case "threads.upserted":
       mergeSummaries(event.data.threads);
+      break;
+    case "thread.completed":
+      noticeCompletion(event.data.thread);
       break;
     case "threads.removed": {
       const threads = { ...get().threads };

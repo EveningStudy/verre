@@ -81,6 +81,8 @@ pub enum ServerEvent {
         seq: u64,
         event: ThreadEvent,
     },
+    #[serde(rename = "thread.completed")]
+    ThreadCompleted { thread: ThreadSummary },
     #[serde(rename = "threads.upserted")]
     ThreadsUpserted { threads: Vec<ThreadSummary> },
     #[serde(rename = "threads.removed")]
