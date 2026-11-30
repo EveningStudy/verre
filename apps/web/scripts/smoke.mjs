@@ -331,8 +331,23 @@ try {
     sessionId = localSession;
     await send("Page.bringToFront");
   }
+  await send("Page.navigate", { url: new URL("/settings/notifications?lang=en", endpoint).href });
+  const backgroundOnly = '[role="switch"][aria-label="Only when thread is in background"]';
+  await click(backgroundOnly);
+  await waitFor(() => evaluate(`document.querySelector(${JSON.stringify(backgroundOnly)})?.getAttribute("aria-checked") === "false"`),
+    "notifications enabled for the current thread");
+  await send("Page.navigate", { url: new URL("/new?agent=fake&lang=en", endpoint).href });
   await click("button", "Options…");
   assert.equal(await evaluate(`document.body.innerText.includes("Sign in required")`), false);
+  await evaluate(`(() => {
+    const transmit = WebSocket.prototype.send;
+    window.completionNotifications = 0;
+    WebSocket.prototype.send = function (message) {
+      const request = JSON.parse(message);
+      if (request.method === "app.notify" && request.params.body === "Finished") window.completionNotifications++;
+      return transmit.call(this, message);
+    };
+  })()`);
   await visiblePoint('button[aria-label="Model"]', "Native");
   const imagePath = join(profile, "attachment.png");
   writeFileSync(imagePath, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"));
@@ -349,6 +364,7 @@ try {
   await waitFor(() => evaluate(`document.querySelector('img[src^="data:image/png"]')?.naturalWidth === 1`), "attachment preview");
   await sendPrompt("Browser regression prompt");
   await textOnScreen("Confirm?");
+  assert.equal(await evaluate("window.completionNotifications"), 0, "startup idle status cannot send a completion notification");
   await visiblePoint('button[aria-label="Stop"]');
   await waitFor(() => evaluate(`Boolean(document.querySelector('[role="img"][aria-label*="5h"][aria-label*="7d"]'))`), "both short rate-limit labels");
   await waitFor(() => evaluate(`document.querySelector('img[alt="Image"]')?.naturalWidth === 1`), "sent attachment");
@@ -356,9 +372,12 @@ try {
   await sendPrompt("Follow-up while approval is pending");
   await textOnScreen("Queued");
   await click("button", "Allow once");
+  await waitFor(() => evaluate("window.completionNotifications === 1"), "one completion notification after the response");
   await textOnScreen("Follow-up while approval is pending");
   await waitFor(() => evaluate(`!document.body.innerText.includes("Queued")`), "the queued message to be delivered");
   await click('button[aria-label="Stop"]');
+  await waitFor(() => evaluate(`!document.querySelector('button[aria-label="Stop"]')`), "queued turn cancelled");
+  assert.equal(await evaluate("window.completionNotifications"), 1, "cancelling the queued turn cannot send a completion notification");
   await click('button[aria-label="Copy response"]');
   await waitFor(async () => (await evaluate("navigator.clipboard.readText()")) === "Fake stream", "copied response");
   const duration = await visiblePoint(".group\\/turn-footer span", "4s");
