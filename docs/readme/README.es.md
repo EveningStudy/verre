@@ -144,6 +144,7 @@ cargo test --workspace
 
 - [T3 Code](https://github.com/pingdotgg/t3code) — referencia de diseño UX/UI y componentes visuales bajo licencia MIT listados en [THIRD_PARTY_NOTICES.md](../../apps/web/THIRD_PARTY_NOTICES.md).
 - [Agent Client Protocol](https://agentclientprotocol.com) — protocolo cliente común sobre stdio para múltiples agentes.
+- [LINUX DO](https://linux.do/)
 
 ## Licencia
 

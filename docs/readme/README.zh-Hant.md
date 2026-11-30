@@ -144,6 +144,7 @@ cargo test --workspace
 
 - [T3 Code](https://github.com/pingdotgg/t3code) — 介面與互動設計基準；依其 MIT 授權移植之展示層元件清單列於 [THIRD_PARTY_NOTICES.md](../../apps/web/THIRD_PARTY_NOTICES.md)。
 - [Agent Client Protocol](https://agentclientprotocol.com) — 讓單一客戶端能一致連接各類程式設計代理。
+- [LINUX DO](https://linux.do/)
 
 ## 授權條款
 
