@@ -47,6 +47,8 @@ import type { ThreadRespondParams } from "./bindings/ThreadRespondParams";
 import type { ThreadResult } from "./bindings/ThreadResult";
 import type { ThreadRewindFilesParams } from "./bindings/ThreadRewindFilesParams";
 import type { ThreadRollbackParams } from "./bindings/ThreadRollbackParams";
+import type { ThreadSideQuestionParams } from "./bindings/ThreadSideQuestionParams";
+import type { ThreadSideQuestionResult } from "./bindings/ThreadSideQuestionResult";
 import type { ThreadSendParams } from "./bindings/ThreadSendParams";
 import type { ThreadSetOptionParams } from "./bindings/ThreadSetOptionParams";
 import type { ThreadStartParams } from "./bindings/ThreadStartParams";
@@ -96,6 +98,7 @@ export interface Methods {
   "threads.raw": [ThreadRawParams, ThreadRawResult];
   "threads.rollback": [ThreadRollbackParams, ThreadOpenResult];
   "threads.rewindFiles": [ThreadRewindFilesParams, RewindFilesResult];
+  "threads.sideQuestion": [ThreadSideQuestionParams, ThreadSideQuestionResult];
   "search.threads": [SearchParams, SearchResult];
   "fs.list": [FsListParams, FsListResult];
   "fs.find": [FsFindParams, FsFindResult];

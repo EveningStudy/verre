@@ -25,6 +25,8 @@ pub(crate) struct Fake {
     pub history_path: PathBuf,
     pub reads: AtomicUsize,
     pub option_reads: AtomicUsize,
+    pub items: Arc<Mutex<Vec<ItemDraft>>>,
+    pub rolled_back: AtomicBool,
 }
 
 #[async_trait]
@@ -67,6 +69,8 @@ impl Agent for Fake {
                 resume: true,
                 list_sessions: true,
                 image_input: true,
+                history_edit: self.history_edit_capabilities(),
+                side_question: true,
                 ..Default::default()
             },
             error: None,
@@ -171,6 +175,12 @@ impl Agent for Fake {
     }
 
     async fn read(&self, native_id: &str, cwd: Option<&Path>) -> Result<Transcript> {
+        if native_id.starts_with("live") && self.rolled_back.load(Ordering::Relaxed) {
+            return Ok(Transcript {
+                items: self.items.lock().unwrap().clone(),
+                ..Transcript::default()
+            });
+        }
         // Temp paths can differ in spelling (8.3 short names on Windows, symlinks on macOS).
         assert_eq!(
             cwd.map(|path| path.canonicalize().unwrap()),
@@ -278,6 +288,31 @@ impl Agent for Fake {
         Ok(Arc::new(self.session(id, sink)))
     }
 
+    fn history_edit_capabilities(&self) -> HistoryEditCapabilities {
+        HistoryEditCapabilities {
+            rollback_conversation: true,
+            ..Default::default()
+        }
+    }
+
+    async fn rollback_conversation(
+        &self,
+        native_id: &str,
+        _: Option<&Path>,
+        before_turn_id: &str,
+        _: &str,
+    ) -> Result<()> {
+        assert!(native_id.starts_with("live"));
+        let mut items = self.items.lock().unwrap();
+        let cut = items
+            .iter()
+            .position(|item| item.turn_id.as_deref() == Some(before_turn_id))
+            .ok_or_else(|| AgentError::new(ErrorCode::NotFound, "Unknown fake turn"))?;
+        items.truncate(cut);
+        self.rolled_back.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
     async fn shutdown(&self) {
         self.shutdowns.fetch_add(1, Ordering::Relaxed);
     }
@@ -289,6 +324,7 @@ impl Fake {
             id: id.into(),
             sink,
             prompts: self.prompts.clone(),
+            items: self.items.clone(),
             detaches: self.detaches.clone(),
             log: Arc::new(WireLog::default()),
             authenticated: self.authenticated.clone(),
@@ -301,6 +337,7 @@ struct FakeSession {
     id: String,
     sink: EventSink,
     prompts: Arc<Mutex<Vec<Vec<ContentBlock>>>>,
+    items: Arc<Mutex<Vec<ItemDraft>>>,
     detaches: Arc<AtomicUsize>,
     log: Arc<WireLog>,
     authenticated: Arc<AtomicBool>,
@@ -309,6 +346,13 @@ struct FakeSession {
 
 impl FakeSession {
     fn event(&self, event: SessionEvent) {
+        if let SessionEvent::Item(item) = &event {
+            let mut items = self.items.lock().unwrap();
+            match items.iter_mut().find(|known| known.id == item.id) {
+                Some(known) => known.clone_from(item),
+                None => items.push(item.clone()),
+            }
+        }
         self.sink.send(event).unwrap();
     }
 
@@ -338,12 +382,15 @@ impl FakeSession {
 
     fn input(&self, content: Vec<ContentBlock>) {
         let mut prompts = self.prompts.lock().unwrap();
-        self.item(
-            &format!("user-{}", prompts.len()),
-            ItemKind::UserMessage {
-                content: content.clone(),
-            },
-        );
+        self.event(SessionEvent::Item(ItemDraft {
+            turn_id: Some(format!("turn-{}", prompts.len())),
+            ..draft(
+                &format!("user-{}", prompts.len()),
+                ItemKind::UserMessage {
+                    content: content.clone(),
+                },
+            )
+        }));
         prompts.push(content);
         self.event(SessionEvent::Status(ThreadStatus::Running));
     }
@@ -395,6 +442,11 @@ impl Session for FakeSession {
                 option_id: "allow".into()
             }
         );
+        for item in self.items.lock().unwrap().iter_mut() {
+            if let ItemKind::Request(request) = &mut item.kind {
+                request.resolution = Some(resolution.clone());
+            }
+        }
         self.item(
             "message",
             ItemKind::AgentMessage {
@@ -415,6 +467,10 @@ impl Session for FakeSession {
             },
         );
         Ok(())
+    }
+
+    async fn side_question(&self, question: &str) -> Result<String> {
+        Ok(format!("Side answer: {question}"))
     }
 
     async fn detach(&self) {

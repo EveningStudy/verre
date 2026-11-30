@@ -99,6 +99,35 @@ impl ClaudeAgent {
         Ok(session)
     }
 
+    async fn resume(
+        &self,
+        native_id: &str,
+        cwd: Option<&Path>,
+        options: BTreeMap<String, String>,
+        sink: EventSink,
+    ) -> Result<Arc<ClaudeSession>> {
+        history::validate_id(native_id)?;
+        let root = self.projects.clone();
+        let id = native_id.to_owned();
+        let stored = disk(move || history::original_cwd(&root, &id)).await?;
+        let cwd = stored
+            .or_else(|| cwd.map(Path::to_path_buf))
+            .ok_or_else(|| {
+                AgentError::new(
+                    ErrorCode::NotResumable,
+                    "Claude session has no known working directory",
+                )
+            })?;
+        self.launch(
+            native_id.to_owned(),
+            Some(cwd),
+            LaunchMode::Resume,
+            options,
+            sink,
+        )
+        .await
+    }
+
     async fn probe(
         &self,
         cwd: Option<&Path>,
@@ -185,6 +214,7 @@ impl Agent for ClaudeAgent {
                     at_turn: true,
                 },
                 history_edit: self.history_edit_capabilities(),
+                side_question: true,
             },
             error: error.map(|error| error.message.clone()),
             rate_limits: Vec::new(),
@@ -194,9 +224,48 @@ impl Agent for ClaudeAgent {
 
     fn history_edit_capabilities(&self) -> verre_proto::HistoryEditCapabilities {
         verre_proto::HistoryEditCapabilities {
-            rollback_conversation: false,
+            rollback_conversation: true,
             rewind_files: true,
             preview_rewind_files: true,
+        }
+    }
+
+    async fn rollback_conversation(
+        &self,
+        native_id: &str,
+        cwd: Option<&Path>,
+        before_turn_id: &str,
+        last_seen_user_message_id: &str,
+    ) -> Result<()> {
+        history::validate_id(before_turn_id)
+            .map_err(|_| bad_request("Invalid Claude message ID"))?;
+        let (sink, _events) = tokio::sync::mpsc::unbounded_channel();
+        let session = self.resume(native_id, cwd, BTreeMap::new(), sink).await?;
+        let (root, id) = (self.projects.clone(), native_id.to_owned());
+        let rewound = match disk(move || history::latest_user_rows(&root, &id)).await {
+            Ok(newest)
+                if newest
+                    .first()
+                    .is_some_and(|id| id == last_seen_user_message_id) =>
+            {
+                session.rewind_conversation(before_turn_id, &newest).await
+            }
+            Ok(_) => Err(bad_request(
+                "The conversation changed. Reopen the message and try again",
+            )),
+            Err(error) => Err(error),
+        };
+        session.finish().await;
+        rewound?;
+        let (root, id) = (self.projects.clone(), native_id.to_owned());
+        let target = before_turn_id.to_owned();
+        if disk(move || history::was_rewound(&root, &id, &target)).await? {
+            Ok(())
+        } else {
+            Err(AgentError::new(
+                ErrorCode::Internal,
+                "Claude Code closed before it saved the change. The conversation is unchanged.",
+            ))
         }
     }
 
@@ -268,27 +337,7 @@ impl Agent for ClaudeAgent {
         options: BTreeMap<String, String>,
         sink: EventSink,
     ) -> Result<Arc<dyn Session>> {
-        history::validate_id(native_id)?;
-        let root = self.projects.clone();
-        let id = native_id.to_owned();
-        let stored = disk(move || history::original_cwd(&root, &id)).await?;
-        let cwd = stored
-            .or_else(|| cwd.map(Path::to_path_buf))
-            .ok_or_else(|| {
-                AgentError::new(
-                    ErrorCode::NotResumable,
-                    "Claude session has no known working directory",
-                )
-            })?;
-        Ok(self
-            .launch(
-                native_id.to_owned(),
-                Some(cwd),
-                LaunchMode::Resume,
-                options,
-                sink,
-            )
-            .await?)
+        Ok(self.resume(native_id, cwd, options, sink).await?)
     }
 
     async fn fork(

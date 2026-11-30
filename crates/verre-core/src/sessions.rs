@@ -47,8 +47,10 @@ struct Timeline {
     events: VecDeque<Arc<ServerEvent>>,
     children: HashMap<String, Vec<String>>,
     native_children: HashMap<String, Vec<String>>,
+    native_user_ids: HashMap<String, String>,
     index_dirty: bool,
     history_reload_needed: bool,
+    side_questions: usize,
 }
 
 impl Sessions {
@@ -393,6 +395,16 @@ impl Core {
     }
 }
 
+struct SideQuestion<'thread>(&'thread Thread);
+
+impl Drop for SideQuestion<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap();
+        state.side_questions -= 1;
+        state.last_activity = Instant::now();
+    }
+}
+
 impl Thread {
     pub(crate) fn events_after(&self, seq: u64) -> Option<Vec<Arc<ServerEvent>>> {
         let state = self.state.lock().unwrap();
@@ -649,10 +661,19 @@ impl Thread {
                 state.index_dirty = true;
                 state.delta(item_id, delta)
             }
+            SessionEvent::UserMessageAlias { item_id, native_id } => {
+                state.native_user_ids.insert(item_id, native_id);
+                None
+            }
             SessionEvent::Status(status) => {
                 state.status = status;
                 None
             }
+            SessionEvent::ToolOutcome {
+                call_id,
+                status,
+                exit_code,
+            } => state.settle_tool(&call_id, status, exit_code),
             SessionEvent::Title(title) => {
                 state.summary.title = title;
                 state.summary.internal = crate::storage::classified(&state.summary);
@@ -1186,7 +1207,11 @@ impl Thread {
         Ok(())
     }
 
-    pub(crate) async fn rollback(&self, before_turn_id: &str) -> Result<ThreadOpenResult> {
+    pub(crate) async fn rollback(
+        &self,
+        before_turn_id: &str,
+        last_seen_user_message_id: &str,
+    ) -> Result<ThreadOpenResult> {
         let _operation = self.operations.lock().await;
         let summary = self.state.lock().unwrap().editable_history()?;
         let core = self.core();
@@ -1198,12 +1223,36 @@ impl Thread {
         }
         let _history_guard = core.history_edits.write().await;
         self.release(false, Some(Duration::ZERO)).await?;
-        self.state.lock().unwrap().editable_history()?;
+        let last_seen_native_id = {
+            let state = self.state.lock().unwrap();
+            state.editable_history()?;
+            let latest = state
+                .items
+                .iter()
+                .rfind(|item| matches!(item.kind, ItemKind::UserMessage { .. }));
+            if !latest.is_some_and(|item| item.id == last_seen_user_message_id) {
+                return Err(bad_request(
+                    "The conversation changed. Reopen the message and try again",
+                ));
+            }
+            if state.session.is_some() {
+                return Err(AgentError::new(
+                    ErrorCode::Busy,
+                    "Wait for the agent to become idle before editing history",
+                ));
+            }
+            state
+                .native_user_ids
+                .get(last_seen_user_message_id)
+                .map_or(last_seen_user_message_id, String::as_str)
+                .to_owned()
+        };
         core.user_agent_call_on(&registry, &summary.agent_id, || {
             agent.rollback_conversation(
                 &summary.native_id,
                 summary.cwd.as_deref().map(Path::new),
                 before_turn_id,
+                &last_seen_native_id,
             )
         })
         .await?;
@@ -1252,6 +1301,7 @@ impl Thread {
             state.by_id.clear();
             state.pending.clear();
             state.native_children.clear();
+            state.native_user_ids.clear();
             state.usage = ThreadUsage::default();
             state.status = ThreadStatus::Idle;
             let error = match transcript {
@@ -1275,6 +1325,25 @@ impl Thread {
             return error.map_or(Ok(()), Err).map_err(rollback_reload_error);
         }
         transcript.map(|_| ()).map_err(rollback_reload_error)
+    }
+
+    /// Runs beside the conversation, so it holds no operation lock while the agent answers.
+    pub(crate) async fn side_question(self: &Arc<Self>, question: &str) -> Result<String> {
+        let core = self.core();
+        let agent_id = self.state.lock().unwrap().summary.agent_id.clone();
+        if !core.agent_info(&agent_id).await?.capabilities.side_question {
+            return Err(bad_request("Agent does not support side questions"));
+        }
+        let session = {
+            let _operation = self.operations.lock().await;
+            let session = self.attach(None).await?;
+            self.state.lock().unwrap().side_questions += 1;
+            session
+        };
+        let _pending = SideQuestion(self);
+        let registry = core.registry();
+        core.user_agent_call_on(&registry, &agent_id, || session.side_question(question))
+            .await
     }
 
     pub(crate) async fn rewind_files(
@@ -1451,6 +1520,37 @@ fn raw_prefix_len(entries: &[RawEntry]) -> usize {
 }
 
 impl Timeline {
+    fn settle_tool(
+        &mut self,
+        call_id: &str,
+        status: ToolStatus,
+        exit_code: Option<i32>,
+    ) -> Option<ThreadEvent> {
+        let item = self.items.iter().rfind(|item| {
+            matches!(&item.kind, ItemKind::ToolCall(tool)
+            if tool.call_id == call_id && tool.status == ToolStatus::InProgress)
+        })?;
+        let ItemKind::ToolCall(mut tool) = item.kind.clone() else {
+            return None;
+        };
+        tool.status = status;
+        if let Some(code) = exit_code {
+            for block in &mut tool.content {
+                if let ToolContent::Terminal { exit_code, .. } = block {
+                    *exit_code = Some(code);
+                }
+            }
+        }
+        let draft = ItemDraft {
+            id: item.id.clone(),
+            ts: item.ts,
+            turn_id: item.turn_id.clone(),
+            kind: ItemKind::ToolCall(tool),
+        };
+        self.index_dirty = true;
+        Some(self.item(draft))
+    }
+
     fn new(summary: ThreadSummary) -> Self {
         Self {
             status: summary.status,
@@ -1473,8 +1573,10 @@ impl Timeline {
             events: VecDeque::new(),
             children: HashMap::new(),
             native_children: HashMap::new(),
+            native_user_ids: HashMap::new(),
             index_dirty: false,
             history_reload_needed: false,
+            side_questions: 0,
         }
     }
 
@@ -1503,10 +1605,10 @@ impl Timeline {
     }
 
     fn editable_history(&self) -> Result<ThreadSummary> {
-        if self.active() || !self.queue.is_empty() {
+        if self.active() || !self.queue.is_empty() || self.side_questions > 0 {
             return Err(AgentError::new(
                 ErrorCode::Busy,
-                "Wait for the current turn and queued messages to finish before editing history",
+                "Wait for the current turn, queued messages and side questions to finish before editing history",
             ));
         }
         if !self.summary.resumable {
@@ -1519,7 +1621,10 @@ impl Timeline {
     }
 
     fn can_release_idle(&self, idle: Duration) -> bool {
-        !self.active() && self.queue.is_empty() && self.last_activity.elapsed() >= idle
+        !self.active()
+            && self.queue.is_empty()
+            && self.side_questions == 0
+            && self.last_activity.elapsed() >= idle
     }
 
     fn set_children(&mut self, children: Vec<(String, ThreadParent)>) {
@@ -1916,7 +2021,7 @@ fn remove_incompatible_option(thread_id: &str, options: &mut BTreeMap<String, St
 
 fn rollback_reload_error(error: AgentError) -> AgentError {
     AgentError::new(
-        error.code,
+        ErrorCode::DeliveryUnknown,
         format!(
             "Conversation was rolled back, but history reload failed: {}",
             error.message

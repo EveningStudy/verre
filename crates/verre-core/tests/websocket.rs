@@ -131,6 +131,8 @@ async fn browser_fixture(path: &Path, cwd: &Path) {
         history_path: path.join(".claude/fake-transcript"),
         reads: Default::default(),
         option_reads: Default::default(),
+        items: Default::default(),
+        rolled_back: Default::default(),
     });
     let authenticated = fake.authenticated.clone();
     let home = Home::open(path.join(".verre"), path.to_owned()).unwrap();
@@ -220,6 +222,8 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         history_path: path.join(".claude/fake-transcript"),
         reads: Default::default(),
         option_reads: Default::default(),
+        items: Default::default(),
+        rolled_back: Default::default(),
     });
     let home = Home::discover().unwrap();
     assert_eq!(home.root(), path.join(".verre"));

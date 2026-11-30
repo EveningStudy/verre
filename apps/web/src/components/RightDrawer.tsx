@@ -1,15 +1,16 @@
-import { ArrowLeftIcon, CircleAlertIcon, CircleCheckIcon, CornerDownRightIcon, ExternalLinkIcon, XIcon } from "lucide-react";
+import { ArrowLeftIcon, CornerDownRightIcon, ExternalLinkIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { relativeTime } from "~/lib/format";
 import { cn } from "~/lib/utils";
 import { DRAWER_MIN, clampDrawerWidth, setDrawerWidth, usePrefs } from "~/state/prefs";
 import { actions, useStore } from "~/state/store";
 import { AgentIcon } from "./AgentIcon";
+import { ChildOutcome, callOfChild } from "./chat/ChildOutcome";
 import { Timeline } from "./chat/Timeline";
 import { ChangesPanel } from "./drawer/ChangesPanel";
 import { PreviewPanel } from "./drawer/PreviewPanel";
+import { SidePanel } from "./drawer/SidePanel";
 import { useMediaQuery, useNow } from "./hooks";
 import { RawLogPanel } from "./RawLogPanel";
 import { Button } from "./ui/button";
@@ -88,18 +89,14 @@ export function RightDrawer({ threadId }: { threadId: string }) {
           <ChildSessionsList key={drawer.parentId} parentId={drawer.parentId} />
         ) : drawer.kind === "preview" ? (
           <PreviewPanel key={`${drawer.cwd}\n${drawer.path}`} cwd={drawer.cwd} path={drawer.path} line={drawer.line} />
+        ) : drawer.kind === "side" ? (
+          <SidePanel key={threadId} threadId={threadId} />
         ) : (
           <ChildSessionPeek key={drawer.threadId} threadId={drawer.threadId} fromParentId={drawer.fromParentId} />
         )}
       </aside>
     </>
   );
-}
-
-function ChildStatus({ thread }: { thread: ThreadSummary }) {
-  if (thread.status === "running" || thread.status === "awaiting_input") return <Spinner className="size-3.5 shrink-0 text-info-foreground" />;
-  if (thread.status === "error") return <CircleAlertIcon className="size-3.5 shrink-0 text-error" />;
-  return <CircleCheckIcon className="size-3.5 shrink-0 text-success" />;
 }
 
 function ChildSessionsList({ parentId }: { parentId: string }) {
@@ -109,11 +106,13 @@ function ChildSessionsList({ parentId }: { parentId: string }) {
   const now = useNow(30_000);
   const threads = useStore((s) => s.threads);
   const parent = useStore((s) => s.threads[parentId] ?? s.open[parentId]?.summary);
+  const items = useStore((s) => s.open[parentId]?.items);
   const [loading, setLoading] = useState(true);
   const children = useMemo(
     () => Object.values(threads).filter((thread) => thread.parent?.threadId === parentId).sort((a, b) => (a.createdAt ?? a.updatedAt) - (b.createdAt ?? b.updatedAt)),
     [threads, parentId],
   );
+  const calls = useMemo(() => new Map(children.map((child) => [child.id, callOfChild(items ?? [], child.id)])), [children, items]);
 
   useEffect(() => {
     setLoading(true);
@@ -151,7 +150,11 @@ function ChildSessionsList({ parentId }: { parentId: string }) {
             {child.parent?.callId === null ? (
               <span className="shrink-0 text-2xs text-muted-foreground/80">{t(`drawer.link.${child.parent.confidence}`)}</span>
             ) : null}
-            <ChildStatus thread={child} />
+            <ChildOutcome
+              child={child}
+              call={calls.get(child.id)}
+              callRunning={calls.get(child.id)?.status === "in_progress" && !!parent && (parent.live || parent.status !== "idle")}
+            />
             <span className="w-8 shrink-0 text-right text-xs tabular-nums text-muted-foreground">{relativeTime(child.updatedAt, t, now)}</span>
           </button>
         ))}

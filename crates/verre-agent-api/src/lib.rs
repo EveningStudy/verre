@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 use verre_proto::{
     rpc::{AuthenticateResult, ErrorCode, RewindFilesResult, RpcError},
     AgentInfo, ConfigCategory, ConfigOption, ContentBlock, HistoryEditCapabilities, ItemKind,
-    RequestResolution, SlashCommand, ThreadSource, ThreadStatus, ThreadUsage,
+    RequestResolution, SlashCommand, ThreadSource, ThreadStatus, ThreadUsage, ToolStatus,
 };
 
 pub use async_trait::async_trait;
@@ -226,11 +226,20 @@ impl From<AgentError> for RpcError {
 pub enum SessionEvent {
     /// Upsert by id. The core assigns ordinals.
     Item(ItemDraft),
+    UserMessageAlias {
+        item_id: String,
+        native_id: String,
+    },
     TextDelta {
         item_id: String,
         delta: String,
     },
     Status(ThreadStatus),
+    ToolOutcome {
+        call_id: String,
+        status: ToolStatus,
+        exit_code: Option<i32>,
+    },
     Title(String),
     Model(Option<String>),
     Options(Vec<ConfigOption>),
@@ -408,11 +417,14 @@ pub trait Agent: Send + Sync + 'static {
     fn history_edit_capabilities(&self) -> HistoryEditCapabilities {
         HistoryEditCapabilities::default()
     }
+    /// Removes the prompt that began `before_turn_id`, and everything after it, from the stored
+    /// conversation. Returns only once the agent has saved the change.
     async fn rollback_conversation(
         &self,
         _native_id: &str,
         _cwd: Option<&Path>,
         _before_turn_id: &str,
+        _last_seen_user_message_id: &str,
     ) -> Result<()> {
         Err(AgentError::new(
             ErrorCode::BadRequest,
@@ -446,6 +458,14 @@ pub trait Session: Send + Sync + 'static {
         Err(AgentError::new(
             ErrorCode::BadRequest,
             "Agent does not support file rewind",
+        ))
+    }
+    /// Answers from the session's context through the agent's own side-question call. The exchange
+    /// never enters the conversation, and a running turn continues.
+    async fn side_question(&self, _question: &str) -> Result<String> {
+        Err(AgentError::new(
+            ErrorCode::BadRequest,
+            "Agent does not support side questions",
         ))
     }
     async fn detach(&self);

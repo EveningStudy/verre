@@ -60,12 +60,28 @@ pub async fn exercise() {
     }
     assert_eq!(items[2]["type"], "user_message");
     assert_eq!(items[3]["type"], "turn_end");
+    let stale = client
+        .request(
+            "threads.rollback",
+            json!({
+                "threadId": THREAD_ID,
+                "beforeTurnId": "turn-1",
+                "lastSeenUserMessageId": items[0]["id"],
+            }),
+        )
+        .await;
+    assert_eq!(stale["error"]["code"], "bad_request");
+    assert_eq!(
+        observer.call("threads.open", thread.clone()).await["items"],
+        json!(items)
+    );
     let error = client
         .request(
             "threads.rollback",
             json!({
                 "threadId": THREAD_ID,
-                "beforeTurnId": "missing-turn"
+                "beforeTurnId": "missing-turn",
+                "lastSeenUserMessageId": items[2]["id"],
             }),
         )
         .await;
@@ -75,12 +91,39 @@ pub async fn exercise() {
         .unwrap()
         .contains("Codex thread/revert"));
 
+    client
+        .call(
+            "threads.send",
+            json!({"threadId": THREAD_ID, "content": [{"type":"text","text":"Message 3"}]}),
+        )
+        .await;
+    loop {
+        let frame = match client.events.pop_front() {
+            Some(frame) => frame,
+            None => client.recv().await,
+        };
+        if frame["event"] == "thread.completed" {
+            break;
+        }
+    }
+    let live = client.call("threads.open", thread.clone()).await;
+    let live_user_id = live["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|item| item["type"] == "user_message")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    assert!(live_user_id.starts_with("local-user:"));
+    client.call("threads.detach", thread.clone()).await;
     let rolled_back = client
         .call(
             "threads.rollback",
             json!({
                 "threadId": THREAD_ID,
-                "beforeTurnId": "turn-2"
+                "beforeTurnId": "turn-2",
+                "lastSeenUserMessageId": live_user_id,
             }),
         )
         .await;
@@ -105,7 +148,8 @@ pub async fn exercise() {
             "threads.rollback",
             json!({
                 "threadId": THREAD_ID,
-                "beforeTurnId": "turn-1"
+                "beforeTurnId": "turn-1",
+                "lastSeenUserMessageId": items[0]["id"],
             }),
         )
         .await;
@@ -166,7 +210,9 @@ pub fn fake() {
             "initialized" => continue,
             "account/read" => json!({"account": {"type": "chatgpt"}}),
             "account/rateLimits/read" | "configRequirements/read" | "config/read" => json!({}),
-            "thread/list" => json!({"data": []}),
+            "thread/list" | "model/list" | "collaborationMode/list" | "permissionProfile/list" => {
+                json!({"data": []})
+            }
             "thread/turns/list" => {
                 assert_eq!(params["threadId"], NATIVE_ID);
                 let turns = (1..=remaining)
@@ -190,6 +236,25 @@ pub fn fake() {
                 );
                 loaded = true;
                 json!({"thread": {"id": NATIVE_ID, "status": {"type": "idle"}}})
+            }
+            "turn/start" => {
+                assert!(loaded);
+                assert_eq!(params["threadId"], NATIVE_ID);
+                remaining += 1;
+                let turn = format!("turn-{remaining}");
+                fs::write(&saved, remaining.to_string()).unwrap();
+                send(
+                    json!({"method":"turn/started","params":{"threadId":NATIVE_ID,"turn":{"id":turn}}}),
+                );
+                send(
+                    json!({"method":"item/completed","params":{"threadId":NATIVE_ID,"turnId":turn,"item":{
+                        "type":"userMessage","id":format!("user-{remaining}"),"content":params["input"]
+                    }}}),
+                );
+                send(
+                    json!({"method":"turn/completed","params":{"threadId":NATIVE_ID,"turn":{"id":turn,"status":"completed"}}}),
+                );
+                json!({"turn":{"id":turn,"status":"completed"}})
             }
             "thread/revert" => {
                 assert!(loaded);

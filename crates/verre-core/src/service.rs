@@ -229,11 +229,28 @@ impl Core {
         let core = self.clone();
         tokio::spawn(async move {
             let thread = core.thread(&params.thread_id).await?;
-            let snapshot = thread.rollback(&params.before_turn_id).await?;
+            let snapshot = thread
+                .rollback(&params.before_turn_id, &params.last_seen_user_message_id)
+                .await?;
             Ok((snapshot, thread))
         })
         .await
         .map_err(internal)?
+    }
+
+    pub(crate) async fn side_question(
+        self: &Arc<Self>,
+        params: ThreadSideQuestionParams,
+    ) -> Result<ThreadSideQuestionResult> {
+        if params.question.trim().is_empty() {
+            return Err(bad_request("Side question is empty"));
+        }
+        let answer = self
+            .thread(&params.thread_id)
+            .await?
+            .side_question(&params.question)
+            .await?;
+        Ok(ThreadSideQuestionResult { answer })
     }
 
     pub(crate) async fn rewind_thread_files(

@@ -2,6 +2,7 @@ use std::{
     collections::BTreeMap,
     env, fs,
     io::{self, BufRead, Write},
+    path::Path,
     time::Duration,
 };
 
@@ -11,7 +12,7 @@ use verre_agent_api::{process::SpawnSpec, Agent, SessionEvent, StartRequest};
 use verre_agent_claude::ClaudeAgent;
 use verre_proto::{
     rpc::ErrorCode, ContentBlock, ItemKind, NoticeLevel, RawDirection, RequestResolution,
-    StopReason, ThreadSource, ThreadStatus, ToolKind, ToolStatus,
+    StopReason, ThreadSource, ThreadStatus, ToolContent, ToolKind, ToolStatus,
 };
 
 const PROMPT: &str = "  Original prompt: \"你好\"\r\n\n  ";
@@ -91,6 +92,8 @@ async fn test() {
     assert!(info.capabilities.mid_turn_input);
     assert!(info.capabilities.history_edit.rewind_files);
     assert!(info.capabilities.history_edit.preview_rewind_files);
+    assert!(info.capabilities.history_edit.rollback_conversation);
+    assert!(info.capabilities.side_question);
 
     let (sink, mut receiver) = unbounded_channel();
     let session = agent
@@ -117,6 +120,7 @@ async fn test() {
     let mut completed = false;
     let mut notified = false;
     let mut resolved = false;
+    let mut shell = Vec::new();
     for step in ["always", "questions", "plan"] {
         loop {
             match next(&mut receiver).await {
@@ -144,6 +148,23 @@ async fn test() {
                             "child text"
                         );
                         completed = true;
+                    }
+                    ItemKind::ToolCall(call) if call.call_id == "foreground" => {
+                        assert_ne!(call.status, ToolStatus::Failed);
+                    }
+                    ItemKind::ToolCall(call) if call.call_id == "shell" => {
+                        shell.push((call.status, call.content));
+                    }
+                    ItemKind::Notice {
+                        level: NoticeLevel::Warning,
+                        text,
+                        ..
+                    } => {
+                        assert_eq!(item.id, "task:shell-task:failed");
+                        assert_eq!(
+                            text,
+                            "Background task failed: Command failed with exit code 3"
+                        );
                     }
                     ItemKind::Notice {
                         level: NoticeLevel::Info,
@@ -177,6 +198,10 @@ async fn test() {
             },
         };
         if step == "always" {
+            assert_eq!(
+                session.side_question("What now?").await.unwrap(),
+                "Side answer"
+            );
             let checkpoint = prompt_id.as_deref().unwrap();
             assert_eq!(
                 session
@@ -240,6 +265,20 @@ async fn test() {
     );
     assert_eq!(limits, [75.0, 0.0, 100.0, 100.0]);
     assert!(completed && notified && resolved);
+    let terminal = |exit_code| ToolContent::Terminal {
+        command: Some("exit 3".into()),
+        cwd: None,
+        output: "Command running in background with ID: shell-task.".into(),
+        exit_code,
+    };
+    assert_eq!(
+        shell,
+        [
+            (ToolStatus::InProgress, Vec::new()),
+            (ToolStatus::InProgress, vec![terminal(None)]),
+            (ToolStatus::Failed, vec![terminal(Some(3))]),
+        ]
+    );
     assert_eq!(
         next(&mut receiver).await,
         SessionEvent::Status(ThreadStatus::Idle)
@@ -268,6 +307,14 @@ async fn test() {
     assert!(!unavailable.can_rewind && unavailable.dry_run);
     assert_eq!(unavailable.error.as_deref(), Some("No checkpoint"));
     assert!(unavailable.files_changed.is_empty());
+    assert_eq!(
+        session.side_question("And then?").await.unwrap(),
+        "Side answer"
+    );
+    assert_eq!(
+        session.side_question("no answer").await.unwrap_err().code,
+        ErrorCode::Internal
+    );
     assert!(session
         .set_option("model", "haiku")
         .await
@@ -289,6 +336,7 @@ async fn test() {
                 } = item.kind
                 {
                     assert_eq!(usage.unwrap().input, Some(8));
+                    assert!(item.id.starts_with("turn:") && item.turn_id.is_some());
                     break;
                 }
             }
@@ -447,10 +495,56 @@ async fn test() {
         assert_eq!(spawn["cwd"], json!(original));
         forked.detach().await;
     }
+    rollback(&agent, temp.path(), &project).await;
     agent.shutdown().await;
     println!(
-        "fake Claude passed: no injection, streaming, permissions, interrupt, history, resume, fork, rewind"
+        "fake Claude passed: no injection, streaming, permissions, interrupt, history, resume, fork, rewind, side questions"
     );
+}
+
+const ROLLBACK_ID: &str = "00c02626-cafe-4abc-baba-000010000030";
+const FIRST: &str = "00c02626-cafe-4abc-baba-000010000031";
+const SECOND: &str = "00c02626-cafe-4abc-baba-000010000032";
+const STOPPED: &str = "00c02626-cafe-4abc-baba-000010000033";
+const UNSAVED: &str = "00c02626-cafe-4abc-baba-000010000034";
+
+async fn rollback(agent: &ClaudeAgent, cwd: &Path, project: &Path) {
+    let log = project.join(format!("{ROLLBACK_ID}.jsonl"));
+    let rows = [
+        json!({"type":"user","uuid":FIRST,"parentUuid":null,"cwd":cwd,"message":{"content":"First"}}),
+        json!({"type":"assistant","uuid":"first-answer","parentUuid":FIRST,"message":{"content":[{"type":"text","text":"Answer"}]}}),
+        json!({"type":"user","uuid":SECOND,"parentUuid":"first-answer","message":{"content":"Second"}}),
+        json!({"type":"user","uuid":STOPPED,"parentUuid":SECOND,"message":{"content":"[Request interrupted by user]"}}),
+        json!({"type":"user","uuid":"tool-result","parentUuid":STOPPED,"message":{"content":[{"type":"tool_result","tool_use_id":"call"}]}}),
+    ];
+    let content: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    fs::write(&log, &content).unwrap();
+    for target in ["not-a-uuid", "00c02626-cafe-4abc-baba-00001000003f"] {
+        let error = agent
+            .rollback_conversation(ROLLBACK_ID, Some(cwd), target, SECOND)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::BadRequest, "{error}");
+    }
+    let error = agent
+        .rollback_conversation(ROLLBACK_ID, Some(cwd), UNSAVED, SECOND)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Internal, "{error}");
+    assert_eq!(fs::read_to_string(&log).unwrap(), content);
+    let error = agent
+        .rollback_conversation(ROLLBACK_ID, Some(cwd), FIRST, FIRST)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::BadRequest, "{error}");
+    assert_eq!(fs::read_to_string(&log).unwrap(), content);
+    agent
+        .rollback_conversation(ROLLBACK_ID, Some(cwd), SECOND, SECOND)
+        .await
+        .unwrap();
+    let transcript = agent.read(ROLLBACK_ID, None).await.unwrap();
+    assert_eq!(transcript.items.len(), 3, "{:?}", transcript.items);
+    assert_eq!(transcript.items[0].id, FIRST);
 }
 
 async fn next(receiver: &mut UnboundedReceiver<SessionEvent>) -> SessionEvent {
@@ -496,6 +590,7 @@ fn fake(args: &[String]) {
     let mut first = true;
     let mut folded = None;
     let mut checkpoint = Value::Null;
+    let mut marker = None;
     for line in io::stdin().lock().lines() {
         let row: Value = serde_json::from_str(&line.unwrap()).unwrap();
         match row["type"].as_str().unwrap() {
@@ -530,6 +625,34 @@ fn fake(args: &[String]) {
                         json!({})
                     }
                     "interrupt" => json!({}),
+                    "side_question" => {
+                        let expected =
+                            json!({"subtype":"side_question","question":req["question"]});
+                        assert_eq!(req, &expected);
+                        if req["question"] == "no answer" {
+                            json!({"response":null})
+                        } else {
+                            json!({"response":"Side answer","synthetic":false})
+                        }
+                    }
+                    "rewind_conversation" => {
+                        assert_eq!(args[PREFIX.len() + 1], ROLLBACK_ID);
+                        let target = req["target_message_uuid"].as_str().unwrap();
+                        let seen = &req["last_seen_user_message_uuid"];
+                        if target == UNSAVED {
+                            json!({"rewound":true,"prefillText":"Lost"})
+                        } else if target != SECOND {
+                            json!({"rewound":false,"error":"target not found","reason":"target_not_found"})
+                        } else if seen == SECOND {
+                            json!({"rewound":false,"error":"unseen later turn","reason":"unseen_later_turn"})
+                        } else {
+                            assert_eq!(seen, "tool-result");
+                            marker = Some(
+                                json!({"type":"last-prompt","leafUuid":"first-answer","explicit":true,"rewound":true,"cutUuid":SECOND}),
+                            );
+                            json!({"rewound":true,"prefillText":"Second"})
+                        }
+                    }
                     "rewind_files" => {
                         assert_eq!(
                             env::var("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING").as_deref(),
@@ -557,6 +680,10 @@ fn fake(args: &[String]) {
                     json!({"type":"control_response","response":{"subtype":"success","request_id":row["request_id"],"response":response}}),
                 );
                 if req["subtype"] == "interrupt" {
+                    emit(
+                        json!({"type":"user","uuid":"stop-marker","parent_tool_use_id":null,
+                        "message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}),
+                    );
                     emit(json!({
                         "type":"result","uuid":"interrupted","is_error":true,
                         "usage":{"input_tokens":8,"output_tokens":2},
@@ -627,6 +754,28 @@ fn fake(args: &[String]) {
                 emit(
                     json!({"type":"user","uuid":"output","tool_use_result":{"status":"async_launched"},"message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"done"}]}}),
                 );
+                assistant(
+                    "foreground",
+                    None,
+                    json!({"type":"tool_use","name":"Read","id":"foreground","input":{}}),
+                );
+                emit(
+                    json!({"type":"system","subtype":"task_notification","uuid":"foreground","task_id":"foreground","tool_use_id":"foreground","status":"failed","summary":"Not a background task"}),
+                );
+                emit(
+                    json!({"type":"user","uuid":"foreground-result","message":{"content":[{"type":"tool_result","tool_use_id":"foreground","content":"read"}]}}),
+                );
+                assistant(
+                    "shell",
+                    None,
+                    json!({"type":"tool_use","name":"Bash","id":"shell","input":{"command":"exit 3"}}),
+                );
+                emit(
+                    json!({"type":"user","uuid":"shell-output","tool_use_result":{"backgroundTaskId":"shell-task"},"message":{"content":[{"type":"tool_result","tool_use_id":"shell","content":"Command running in background with ID: shell-task.","is_error":false}]}}),
+                );
+                emit(
+                    json!({"type":"system","subtype":"task_notification","uuid":"shell-end","task_id":"shell-task","tool_use_id":"shell","status":"failed","output_file":"","summary":"Command failed with exit code 3"}),
+                );
                 emit(json!({"type":"user","message":{"role":"user","content":
                     "<task-notification><task-id>child</task-id><tool-use-id>call</tool-use-id><status>completed</status><summary>Child finished</summary></task-notification>"
                 }}));
@@ -696,6 +845,16 @@ fn fake(args: &[String]) {
             }
             _ => panic!("unexpected frame"),
         }
+    }
+    if let Some(marker) = marker {
+        // Claude saves the marker while it exits, after it has answered the request.
+        std::thread::sleep(Duration::from_millis(700));
+        let log = env::current_dir()
+            .unwrap()
+            .join("encoded-project")
+            .join(format!("{ROLLBACK_ID}.jsonl"));
+        let mut file = fs::OpenOptions::new().append(true).open(log).unwrap();
+        writeln!(file, "{marker}").unwrap();
     }
 }
 

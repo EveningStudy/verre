@@ -497,6 +497,19 @@ fn read_rollouts(parts: &[PathBuf], id: &str, include_items: bool) -> Result<Tra
                     }
                     continue;
                 }
+                Some("turn_aborted") if row["type"] == "event_msg" => {
+                    if let Some(turn) = payload["turn_id"].as_str() {
+                        let item = ItemDraft::turn_end(
+                            turn,
+                            StopReason::Cancelled,
+                            ts,
+                            payload["duration_ms"].as_u64(),
+                            turn_usage.take(),
+                        );
+                        upsert_rollout_item(&mut items, &mut positions, item);
+                    }
+                    continue;
+                }
                 Some("item_started" | "item_completed") if row["type"] == "event_msg" => {
                     if let Some(item) = rollout_item(payload, ts) {
                         upsert_rollout_item(&mut items, &mut positions, item);
@@ -960,6 +973,33 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(record.updated_at, modified_ms(&first));
+    }
+
+    #[test]
+    fn aborted_rollout_turns_end_as_cancelled() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = root.path().join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        let id = "01a07c95-7d45-7983-a759-ad414c92947e";
+        fs::write(
+            sessions.join(format!("rollout-2026-09-07T00-00-00-{id}.jsonl")),
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"Stop me"}}
+{"type":"event_msg","timestamp":"2026-09-07T00:00:05Z","payload":{"type":"turn_aborted","turn_id":"turn-one","reason":"interrupted"}}
+"#,
+        )
+        .unwrap();
+        let transcript = fallback(root.path(), id).unwrap().unwrap();
+        let [_, end] = transcript.items.as_slice() else {
+            panic!("expected a message and its end");
+        };
+        assert_eq!(end.turn_id.as_deref(), Some("turn-one"));
+        assert!(matches!(
+            end.kind,
+            ItemKind::TurnEnd {
+                stop_reason: StopReason::Cancelled,
+                ..
+            }
+        ));
     }
 
     #[test]

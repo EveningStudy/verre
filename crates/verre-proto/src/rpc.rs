@@ -452,6 +452,22 @@ pub struct ThreadForkParams {
 pub struct ThreadRollbackParams {
     pub thread_id: String,
     pub before_turn_id: String,
+    pub last_seen_user_message_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadSideQuestionParams {
+    pub thread_id: String,
+    pub question: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadSideQuestionResult {
+    pub answer: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

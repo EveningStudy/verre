@@ -16,13 +16,13 @@ import {
   HistoryIcon,
   InfoIcon,
   ListTodoIcon,
+  PencilIcon,
   PlugIcon,
   SearchIcon,
   ShieldQuestionIcon,
   SquareTerminalIcon,
   Trash2Icon,
   TriangleAlertIcon,
-  Undo2Icon,
   WrenchIcon,
   XIcon,
 } from "lucide-react";
@@ -36,7 +36,9 @@ import { AgentIcon } from "../AgentIcon";
 import { Button } from "../ui/button";
 import { Tip } from "../ui/overlay";
 import { Kbd, Spinner } from "../ui/primitives";
+import { ChildOutcome, exitCodeOf } from "./ChildOutcome";
 import { Markdown } from "./Markdown";
+import { useUnobservedBefore } from "./threadContext";
 import { DiffBlock, JsonBlock, TerminalBlock, TextBlock, diffStats } from "./ToolDetails";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 
@@ -112,11 +114,11 @@ function CollapsibleUserText({ text }: { text: string }) {
 
 export const UserMessage = memo(function UserMessage({
   item,
-  onRollback,
+  onEdit,
   onRewindFiles,
 }: {
   item: ItemOf<"user_message">;
-  onRollback?: () => void;
+  onEdit?: () => void;
   onRewindFiles?: () => void;
 }) {
   const t = useT();
@@ -180,10 +182,10 @@ export const UserMessage = memo(function UserMessage({
             </Button>
           </Tip>
         ) : null}
-        {onRollback ? (
+        {onEdit ? (
           <Tip label={t("history.rollback")}>
-            <Button size="icon-xs" variant="ghost-muted" className="size-5" aria-label={t("history.rollback")} onClick={onRollback}>
-              <Undo2Icon className="size-3" />
+            <Button size="icon-xs" variant="ghost-muted" className="size-5" aria-label={t("history.rollback")} onClick={onEdit}>
+              <PencilIcon className="size-3" />
             </Button>
           </Tip>
         ) : null}
@@ -270,8 +272,10 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
   const [open, setOpen] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
   const Icon = toolIcons[item.kind] ?? WrenchIcon;
-  const running = item.status === "in_progress";
+  const unobservedBefore = useUnobservedBefore();
+  const running = item.status === "in_progress" && item.ordinal > unobservedBefore;
   const failed = item.status === "failed";
+  const exitCode = failed ? exitCodeOf(item) : null;
   const expandable = item.content.length > 0 || item.input !== null || item.output !== null;
   return (
     <div>
@@ -288,6 +292,8 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
           <>
             {toolSummary(item)}
             {item.status === "pending" ? <span className="shrink-0 text-xs text-warning-foreground">{t("item.pending")}</span> : null}
+            {item.status === "cancelled" ? <span className="shrink-0 text-xs text-muted-foreground">{t("item.stop.cancelled")}</span> : null}
+            {exitCode !== null ? <span className="shrink-0 text-xs tabular-nums text-error-foreground">{t("item.exitCode", { code: exitCode })}</span> : null}
             {failed ? <XIcon className="size-3 shrink-0 text-error" aria-label={t("item.failed")} /> : null}
             <Timestamp ts={item.ts} />
           </>
@@ -323,19 +329,18 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
         ) : null}
       </WorkLogRow>
       {item.childThreadIds.map((childId) => (
-        <ChildSessionCapsule key={childId} threadId={childId} />
+        <ChildSessionCapsule key={childId} threadId={childId} call={item} callRunning={running} />
       ))}
     </div>
   );
 });
 
-function ChildSessionCapsule({ threadId }: { threadId: string }) {
+function ChildSessionCapsule({ threadId, call, callRunning }: { threadId: string; call: ItemOf<"tool_call">; callRunning: boolean }) {
   const t = useT();
   const summary = useStore((s) => s.threads[threadId] ?? s.open[threadId]?.summary);
   const agentId = summary?.agentId ?? threadId.split(":")[0]!;
   const agent = useStore((s) => s.agents.find((a) => a.id === agentId));
   const active = useStore((s) => s.rightDrawer?.kind === "child" && s.rightDrawer.threadId === threadId);
-  const running = summary?.status === "running" || summary?.status === "awaiting_input";
   return (
     <button
       type="button"
@@ -350,13 +355,7 @@ function ChildSessionCapsule({ threadId }: { threadId: string }) {
       <AgentIcon agentId={agentId} className="size-4 shrink-0" />
       <span className="shrink-0 font-medium">{t("item.delegatedTo", { agent: agent?.name ?? agentId })}</span>
       <span className="min-w-0 flex-1 truncate text-muted-foreground">{summary?.title}</span>
-      {running ? (
-        <Spinner className="size-3.5 shrink-0 text-info-foreground" />
-      ) : summary?.status === "error" ? (
-        <CircleAlertIcon className="size-3.5 shrink-0 text-error" />
-      ) : summary ? (
-        <CircleCheckIcon className="size-3.5 shrink-0 text-success" />
-      ) : null}
+      <ChildOutcome child={summary} call={call} callRunning={callRunning} />
       <span className="shrink-0 text-xs text-muted-foreground group-hover/capsule:text-foreground">{t("item.inspect")}</span>
     </button>
   );

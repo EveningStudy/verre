@@ -151,7 +151,7 @@ impl Live {
             let collaboration = mode
                 .map(|mode| self.catalog.collaboration(mode, &state.selected))
                 .transpose()?;
-            let user = self.emit_local_user(&mut state, content, None);
+            let user = self.emit_local_user(&mut state, content, None)?;
             (collaboration, user)
         };
         let mut params = extra;
@@ -207,13 +207,15 @@ impl Live {
         state: &mut State,
         content: Vec<ContentBlock>,
         turn: Option<&str>,
-    ) -> ItemDraft {
-        state.counter += 1;
-        let id = format!("local-user:{}", state.counter);
+    ) -> Result<ItemDraft> {
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce)
+            .map_err(|error| AgentError::new(ErrorCode::Internal, error.to_string()))?;
+        let id = format!("local-user:{:032x}", u128::from_le_bytes(nonce));
         let user = draft(&id, turn, ItemKind::UserMessage { content });
         state.pending_users.push_back(id);
         self.emit(SessionEvent::Item(user.clone()));
-        user
+        Ok(user)
     }
 
     fn emit(&self, event: SessionEvent) {
@@ -466,6 +468,10 @@ impl Live {
                 Some(existing)
             } else if let Some(local) = state.pending_users.pop_front() {
                 state.user_aliases.insert(item.id.clone(), local.clone());
+                self.emit(SessionEvent::UserMessageAlias {
+                    item_id: local.clone(),
+                    native_id: item.id.clone(),
+                });
                 Some(local)
             } else {
                 None
@@ -642,7 +648,7 @@ impl Session for Live {
             let local_user_id = {
                 let mut state = self.state.lock().unwrap();
                 check_open(&state)?;
-                self.emit_local_user(&mut state, content, Some(&turn)).id
+                self.emit_local_user(&mut state, content, Some(&turn))?.id
             };
             if let Err(error) = self
                 .app

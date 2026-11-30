@@ -287,6 +287,7 @@ async fn call(
             output(snapshot)
         }
         "threads.rewindFiles" => output(core.rewind_thread_files(parse(params)?).await?),
+        "threads.sideQuestion" => output(core.side_question(parse(params)?).await?),
         "threads.send" => {
             let params: ThreadSendParams = parse(params)?;
             let recover_only = params.recover_only.unwrap_or_default();

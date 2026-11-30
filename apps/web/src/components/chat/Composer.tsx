@@ -7,7 +7,7 @@ import { basename, formatTokens } from "~/lib/format";
 import { getDesktopChrome, listenFileDrops, pickSystemFiles } from "~/lib/desktopChrome";
 import { cn } from "~/lib/utils";
 import { usePrefs } from "~/state/prefs";
-import { type DraftAttachment, actions, emptyDraft, useStore } from "~/state/store";
+import { type DraftAttachment, actions, emptyDraft, nextAttachmentId, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { Menu, MenuItem, MenuItemHint, MenuPopup, MenuTrigger, Popover, PopoverPopup, PopoverTrigger, Tip } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
@@ -44,8 +44,6 @@ function readImage(file: File): Promise<Omit<DraftAttachment, "id">> {
     reader.readAsDataURL(file);
   });
 }
-
-let attachmentSeq = 0;
 
 /** Orders composer options into fixed canonical slots across every agent:
  * model -> thinking level -> primary mode -> approval policy -> active danger. Remaining options go to overflow. */
@@ -122,7 +120,7 @@ export function Composer(props: ComposerProps) {
   const setDraft = (text: string) => actions.updateDraft(props.draftKey, (current) => ({ ...current, text }));
   const appendAttachments = (images: Omit<DraftAttachment, "id">[]) => {
     if (!images.length) return;
-    const added = images.map((image) => ({ ...image, id: ++attachmentSeq }));
+    const added = images.map((image) => ({ ...image, id: nextAttachmentId() }));
     actions.updateDraft(props.draftKey, (current) => ({ ...current, attachments: [...current.attachments, ...added] }));
   };
 
@@ -498,6 +496,7 @@ export function Composer(props: ComposerProps) {
         ) : null}
         <textarea
           ref={textareaRef}
+          data-composer={props.draftKey}
           value={draft}
           rows={1}
           disabled={props.readOnly}

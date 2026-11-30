@@ -526,6 +526,7 @@ impl Agent for AcpAgent {
                         at_turn: false,
                     },
                     history_edit: self.history_edit_capabilities(),
+                    side_question: false,
                 };
                 info.auth.methods.clone_from(&runtime.methods);
                 if self.id != "devin"

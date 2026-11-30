@@ -23,6 +23,9 @@ pub(crate) struct Timeline {
     streams: HashMap<Option<String>, Stream>,
     message_indices: HashMap<String, usize>,
     users: HashSet<String>,
+    interrupted: bool,
+    /// Background task ids and the calls that started them.
+    tasks: HashMap<String, String>,
 }
 
 struct Call {
@@ -31,6 +34,15 @@ struct Call {
     output: Option<Value>,
     children: Vec<ItemDraft>,
     positions: HashMap<String, usize>,
+    background: bool,
+    /// A task outcome reported before the call's own result.
+    outcome: Option<Outcome>,
+}
+
+#[derive(Clone, Copy)]
+struct Outcome {
+    status: ToolStatus,
+    exit_code: Option<i32>,
 }
 
 #[derive(Default)]
@@ -57,15 +69,27 @@ impl Timeline {
         self.last_assistant_uuid.take()
     }
 
+    pub fn take_interrupted(&mut self) -> bool {
+        std::mem::take(&mut self.interrupted)
+    }
+
     pub fn finish_history_turn(&mut self, events: &mut Vec<SessionEvent>) {
         let ts = self.last_assistant_ts;
-        if let Some(uuid) = self.take_last_assistant_uuid() {
+        let interrupted = self.take_interrupted();
+        let uuid = self
+            .take_last_assistant_uuid()
+            .or_else(|| self.turn.clone().filter(|_| interrupted));
+        if let Some(uuid) = uuid {
             events.push(SessionEvent::Item(ItemDraft {
                 id: format!("turn:{uuid}"),
                 ts,
                 turn_id: Some(uuid),
                 kind: ItemKind::TurnEnd {
-                    stop_reason: StopReason::EndTurn,
+                    stop_reason: if interrupted {
+                        StopReason::Cancelled
+                    } else {
+                        StopReason::EndTurn
+                    },
                     usage: None,
                     duration_ms: None,
                 },
@@ -93,6 +117,9 @@ impl Timeline {
                 }
             }
             if synthetic_user(row) {
+                return;
+            }
+            if id.is_some_and(|id| self.users.contains(id)) || row["isReplay"] == true {
                 return;
             }
             let blocks = user_content(content);
@@ -170,6 +197,7 @@ impl Timeline {
                 self.finish_history_turn(events);
             } else {
                 self.take_last_assistant_uuid();
+                self.interrupted = false;
             }
             self.turn = Some(id.into());
         }
@@ -283,12 +311,12 @@ impl Timeline {
     fn injected_notice(
         &mut self,
         injected: InjectedUser,
-        id: Option<&str>,
+        row_id: Option<&str>,
         parent: Option<&str>,
         ts: Option<i64>,
         events: &mut Vec<SessionEvent>,
     ) {
-        let (text, detail) = match injected {
+        let (id, level, text, detail) = match injected {
             InjectedUser::Task(body) => {
                 let detail: Map<String, Value> =
                     ["task-id", "tool-use-id", "status", "summary", "output-file"]
@@ -300,46 +328,22 @@ impl Timeline {
                             (!field.is_empty()).then(|| (tag.into(), json!(field)))
                         })
                         .collect();
-                let status = detail.get("status").and_then(Value::as_str);
-                let (mut text, tool_status) = match status {
-                    Some("failed" | "error" | "killed") => {
-                        ("Background task failed".into(), Some(ToolStatus::Failed))
-                    }
-                    Some("completed" | "success") => (
-                        "Background task completed".into(),
-                        Some(ToolStatus::Completed),
-                    ),
-                    Some(status) => (format!("Background task ({status})"), None),
-                    None => ("Background task".into(), None),
-                };
-                if let Some((call_id, status)) = detail
-                    .get("tool-use-id")
-                    .and_then(Value::as_str)
-                    .zip(tool_status)
-                {
-                    if let Some(call) = self.calls.get_mut(call_id) {
-                        if let ItemKind::ToolCall(tool) = &mut call.draft.kind {
-                            if tool.status == ToolStatus::InProgress {
-                                tool.status = status;
-                                self.emit_call(call_id, events);
-                            }
-                        }
-                    }
-                }
-                if let Some(summary) = detail.get("summary").and_then(Value::as_str) {
-                    if status.is_some() {
-                        text.push_str(": ");
-                        text.push_str(summary);
-                    } else {
-                        text = summary.into();
-                    }
-                }
-                (text, Some(Value::Object(detail)))
+                let [call, status, summary] = ["tool-use-id", "status", "summary"]
+                    .map(|key| detail.get(key).and_then(Value::as_str));
+                let tasks = xml_values(&body, "task-id");
+                let (id, level, text) = self.task_outcome(&tasks, call, status, summary, events);
+                (id, level, text, Some(Value::Object(detail)))
             }
-            InjectedUser::Stdout(body) if !body.trim().is_empty() => (body, None),
+            InjectedUser::Stdout(body) if !body.trim().is_empty() => {
+                (None, NoticeLevel::Info, body, None)
+            }
+            InjectedUser::Interrupted => {
+                self.interrupted |= parent.is_none();
+                return;
+            }
             InjectedUser::Stdout(_) | InjectedUser::Silent => return,
         };
-        let id = id.map(str::to_owned).unwrap_or_else(|| {
+        let id = id.or_else(|| row_id.map(str::to_owned)).unwrap_or_else(|| {
             self.notice_sequence += 1;
             format!("claude-notice:{}", self.notice_sequence)
         });
@@ -348,7 +352,7 @@ impl Timeline {
                 id,
                 ts,
                 ItemKind::Notice {
-                    level: NoticeLevel::Info,
+                    level,
                     text,
                     detail,
                 },
@@ -358,11 +362,154 @@ impl Timeline {
         );
     }
 
+    /// Settles the call that started a background task and describes the outcome. The live stream
+    /// and the transcript report it in different rows, so the notice id comes from the task.
+    fn task_outcome(
+        &mut self,
+        tasks: &[&str],
+        call: Option<&str>,
+        status: Option<&str>,
+        summary: Option<&str>,
+        events: &mut Vec<SessionEvent>,
+    ) -> (Option<String>, NoticeLevel, String) {
+        let (label, settled) = match status {
+            Some("failed" | "error") => ("Background task failed", Some(ToolStatus::Failed)),
+            Some("killed" | "stopped") => ("Background task stopped", Some(ToolStatus::Cancelled)),
+            Some("completed" | "success") => {
+                ("Background task completed", Some(ToolStatus::Completed))
+            }
+            _ => ("Background task", None),
+        };
+        if let Some(status) = settled {
+            let calls: Vec<_> = match call {
+                Some(call) => vec![call.to_owned()],
+                None => tasks
+                    .iter()
+                    .filter_map(|task| self.tasks.get(*task).cloned())
+                    .collect(),
+            };
+            let exit_code = summary.and_then(trailing_exit_code);
+            for call in calls {
+                self.settle(&call, Outcome { status, exit_code }, events);
+            }
+        }
+        let mut text = label.to_owned();
+        if let Some(status) = status.filter(|_| settled.is_none()) {
+            text.push_str(&format!(" ({status})"));
+        }
+        match summary {
+            Some(summary) if status.is_none() => text = summary.to_owned(),
+            Some(summary) => {
+                text.push_str(": ");
+                text.push_str(summary);
+            }
+            None => {}
+        }
+        let level = if settled == Some(ToolStatus::Failed) {
+            NoticeLevel::Warning
+        } else {
+            NoticeLevel::Info
+        };
+        let id = tasks
+            .first()
+            .filter(|_| settled.is_some())
+            .map(|task| format!("task:{task}:{}", status.unwrap_or_default()));
+        (id, level, text)
+    }
+
+    /// Notifications that arrived during a turn are stored as queued prompts.
+    pub fn queued_notification(
+        &mut self,
+        row: &Value,
+        parent: Option<&str>,
+        events: &mut Vec<SessionEvent>,
+    ) {
+        let prompt = &row["attachment"]["prompt"];
+        if row["attachment"]["type"] != "queued_command" {
+            return;
+        }
+        if let Some(task @ InjectedUser::Task(_)) = injected_user(prompt, &user_content(prompt)) {
+            let (id, ts) = (string(row, "uuid"), timestamp(row));
+            self.injected_notice(task, id, parent, ts, events);
+        }
+    }
+
+    /// The stream also reports foreground agents here. Their own result already closes the call.
+    fn task_notification(
+        &mut self,
+        row: &Value,
+        parent: Option<&str>,
+        events: &mut Vec<SessionEvent>,
+    ) {
+        let fields = ["task_id", "tool_use_id", "status", "summary"].map(|key| string(row, key));
+        let [task, call, status, summary] = fields;
+        let tasks: Vec<_> = task.into_iter().collect();
+        let (id, level, text) = self.task_outcome(&tasks, call, status, summary, events);
+        let background = call
+            .and_then(|call| self.calls.get(call))
+            .is_some_and(|call| call.background);
+        let orphaned = status == Some("stopped")
+            && (string(row, "reason") == Some("worker_restart")
+                || summary.is_some_and(|summary| {
+                    summary.starts_with("Orphaned by a previous Claude Code process exit")
+                }));
+        let Some(id) = id.filter(|_| background || orphaned) else {
+            return;
+        };
+        let detail: Map<String, Value> =
+            ["task-id", "tool-use-id", "status", "summary", "output-file"]
+                .into_iter()
+                .zip(fields.into_iter().chain([string(row, "output_file")]))
+                .filter_map(|(key, value)| {
+                    let value = value?.trim();
+                    (!value.is_empty()).then(|| (key.into(), json!(value)))
+                })
+                .collect();
+        let draft = self.draft(
+            id,
+            timestamp(row),
+            ItemKind::Notice {
+                level,
+                text,
+                detail: Some(Value::Object(detail)),
+            },
+        );
+        self.emit(draft, parent, events);
+    }
+
+    fn settle(&mut self, id: &str, outcome: Outcome, events: &mut Vec<SessionEvent>) {
+        let Some(call) = self.calls.get_mut(id) else {
+            if !self.historical {
+                events.push(SessionEvent::ToolOutcome {
+                    call_id: id.into(),
+                    status: outcome.status,
+                    exit_code: outcome.exit_code,
+                });
+            }
+            return;
+        };
+        if !call.background {
+            call.outcome = Some(outcome);
+            return;
+        }
+        let ItemKind::ToolCall(tool) = &mut call.draft.kind else {
+            return;
+        };
+        if tool.status == ToolStatus::InProgress {
+            outcome.apply(tool);
+            self.emit_call(id, events);
+        }
+    }
+
     pub fn notice(&mut self, row: &Value, parent: Option<&str>, events: &mut Vec<SessionEvent>) {
         let Some(id) = string(row, "uuid") else {
             return;
         };
         let subtype = string(row, "subtype").unwrap_or_default();
+        if subtype == "task_notification" {
+            self.task_notification(row, parent, events);
+            return;
+        }
         let (text, detail) = match subtype {
             "hook_started" | "hook_progress" | "hook_response" => {
                 let name = string(row, "hook_name").unwrap_or("Hook");
@@ -487,6 +634,8 @@ impl Timeline {
             output: None,
             children: Vec::new(),
             positions: HashMap::new(),
+            background: false,
+            outcome: None,
         });
         if let (ItemKind::ToolCall(previous), ItemKind::ToolCall(mut current)) =
             (&call.draft.kind, draft.kind)
@@ -517,17 +666,44 @@ impl Timeline {
             .filter(|value| !value.is_null())
             .or_else(|| result.get("content"))
             .cloned();
-        tool.status = if result["is_error"] == true {
-            ToolStatus::Failed
-        } else if native.is_some_and(|native| {
+        let failed = result["is_error"] == true;
+        let launched = native.is_some_and(|native| {
             native["detachedToolCall"] == true || native["status"] == "async_launched"
-        }) {
+        });
+        let task = native.and_then(|native| {
+            string(native, "backgroundTaskId")
+                .or_else(|| string(native, "agentId").filter(|_| launched))
+        });
+        call.background = !failed && (launched || task.is_some());
+        tool.status = if failed {
+            ToolStatus::Failed
+        } else if call.background {
             ToolStatus::InProgress
         } else {
             ToolStatus::Completed
         };
         tool.content = tool_content(&result["content"]);
+        if let Some(command) = shell_command(tool) {
+            tool.content = terminal_content(command, std::mem::take(&mut tool.content), failed);
+        }
+        if let Some(outcome) = call.outcome.take().filter(|_| call.background) {
+            outcome.apply(tool);
+        }
+        let stopped = native
+            .filter(|_| !failed && tool.name.as_deref() == Some("TaskStop"))
+            .and_then(|native| string(native, "task_id"))
+            .and_then(|task| self.tasks.get(task).cloned());
+        if let Some(task) = task.filter(|_| call.background) {
+            self.tasks.insert(task.into(), id.into());
+        }
         self.emit_call(id, events);
+        if let Some(stopped) = stopped {
+            let outcome = Outcome {
+                status: ToolStatus::Cancelled,
+                exit_code: None,
+            };
+            self.settle(&stopped, outcome, events);
+        }
     }
 
     fn emit_call(&mut self, id: &str, events: &mut Vec<SessionEvent>) {
@@ -571,6 +747,7 @@ pub(crate) fn synthetic_user(row: &Value) -> bool {
 pub(crate) enum InjectedUser {
     Task(String),
     Stdout(String),
+    Interrupted,
     Silent,
 }
 
@@ -596,6 +773,12 @@ pub(crate) fn injected_user(content: &Value, blocks: &[ContentBlock]) -> Option<
         ),
     };
     let mut remaining = text.trim();
+    if matches!(
+        remaining,
+        "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
+    ) {
+        return Some(InjectedUser::Interrupted);
+    }
     if let Some((body, "")) = xml_element(remaining, "task-notification") {
         return Some(InjectedUser::Task(body.into()));
     }
@@ -625,6 +808,19 @@ fn xml_element<'a>(text: &'a str, tag: &str) -> Option<(&'a str, &'a str)> {
         .strip_prefix(tag)?
         .strip_prefix('>')?
         .split_once(&format!("</{tag}>"))
+}
+
+fn xml_values<'a>(mut text: &'a str, tag: &str) -> Vec<&'a str> {
+    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+    let mut values = Vec::new();
+    while let Some((_, rest)) = text.split_once(&open) {
+        let Some((value, rest)) = rest.split_once(&close) else {
+            break;
+        };
+        values.push(value.trim());
+        text = rest;
+    }
+    values
 }
 
 pub(crate) fn user_content(content: &Value) -> Vec<ContentBlock> {
@@ -696,6 +892,70 @@ fn tool_content(content: &Value) -> Vec<ToolContent> {
             _ => None,
         })
         .collect()
+}
+
+impl Outcome {
+    fn apply(self, tool: &mut ToolCall) {
+        tool.status = self.status;
+        for content in &mut tool.content {
+            if let ToolContent::Terminal { exit_code, .. } = content {
+                *exit_code = self.exit_code.or(*exit_code);
+            }
+        }
+    }
+}
+
+fn shell_command(tool: &ToolCall) -> Option<String> {
+    let input = tool.input.as_ref()?;
+    matches!(tool.name.as_deref(), Some("Bash" | "PowerShell"))
+        .then(|| string(input, "command").map(str::to_owned))
+        .flatten()
+}
+
+/// Claude returns a shell result as plain text that starts with `Exit code N` after a failure.
+fn terminal_content(command: String, content: Vec<ToolContent>, failed: bool) -> Vec<ToolContent> {
+    let mut text = String::new();
+    let mut rest = Vec::new();
+    for block in content {
+        match block {
+            ToolContent::Text { text: part } => {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&part);
+            }
+            block => rest.push(block),
+        }
+    }
+    let (exit_code, output) = match leading_exit_code(&text).filter(|_| failed) {
+        Some((code, output)) => (Some(code), output.to_owned()),
+        None => (None, text),
+    };
+    let terminal = ToolContent::Terminal {
+        command: Some(command),
+        cwd: None,
+        output,
+        exit_code,
+    };
+    std::iter::once(terminal).chain(rest).collect()
+}
+
+fn split_number(text: &str) -> Option<(i32, &str)> {
+    let end = text
+        .find(|character: char| !character.is_ascii_digit() && character != '-')
+        .unwrap_or(text.len());
+    Some((text[..end].parse().ok()?, &text[end..]))
+}
+
+fn leading_exit_code(text: &str) -> Option<(i32, &str)> {
+    let (code, rest) = split_number(text.strip_prefix("Exit code ")?)?;
+    let output = rest.trim_start_matches(['\r', '\n']);
+    (rest.is_empty() || output.len() < rest.len()).then_some((code, output))
+}
+
+fn trailing_exit_code(text: &str) -> Option<i32> {
+    let (_, rest) = text.rsplit_once("exit code ")?;
+    split_number(rest).map(|(code, _)| code)
 }
 
 pub(crate) fn timestamp(row: &Value) -> Option<i64> {

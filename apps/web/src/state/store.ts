@@ -79,6 +79,11 @@ interface StoredDraft extends Pick<Draft, "text" | "mentioned"> {
 
 export const emptyDraft: Draft = { text: "", attachments: [], mentioned: [] };
 
+let attachmentSeq = 0;
+export const nextAttachmentId = () => ++attachmentSeq;
+
+let sideQuestionSeq = 0;
+
 export type Route =
   | { view: "empty" }
   | { view: "thread"; threadId: string }
@@ -94,7 +99,16 @@ export type RightDrawer =
   | { kind: "changes" }
   | { kind: "children"; parentId: string }
   | { kind: "child"; threadId: string; fromParentId?: string }
-  | { kind: "preview"; cwd: string; path: string; line?: number };
+  | { kind: "preview"; cwd: string; path: string; line?: number }
+  | { kind: "side" };
+
+export interface SideQuestion {
+  id: number;
+  question: string;
+  /** Both stay null while the agent is answering. */
+  answer: string | null;
+  error: string | null;
+}
 
 interface State {
   connection: ConnectionStatus;
@@ -116,6 +130,7 @@ interface State {
   mobileSidebarOpen: boolean;
   drafts: Record<string, Draft>;
   unconfirmedDrafts: Record<string, boolean>;
+  sideQuestions: Record<string, SideQuestion[]>;
   authLost: boolean;
   /** Cursor of the newest-first list; null when everything is loaded. */
   threadsCursor: string | null;
@@ -191,6 +206,7 @@ export const useStore = create<State>(() => ({
   mobileSidebarOpen: new URLSearchParams(location.search).get("sidebar") === "1",
   drafts: {},
   unconfirmedDrafts: {},
+  sideQuestions: {},
   authLost: false,
   threadsCursor: null,
   projectCursors: {},
@@ -589,7 +605,7 @@ export function startSync() {
 
 function leavesChildDrawer(from: Route, to: Route) {
   const kind = get().rightDrawer?.kind;
-  if (kind !== "child" && kind !== "children") return false;
+  if (kind !== "child" && kind !== "children" && kind !== "side") return false;
   return from.view !== to.view || (from.view === "thread" && to.view === "thread" && from.threadId !== to.threadId);
 }
 
@@ -1012,17 +1028,49 @@ export const actions = {
     return promise;
   },
 
-  async rollbackThread(threadId: string, beforeTurnId: string): Promise<boolean> {
+  async rollbackThread(threadId: string, beforeTurnId: string, lastSeenUserMessageId: string, content: ContentBlock[]) {
+    const previous = get().drafts[threadId] ?? emptyDraft;
+    const restoredImages = actions.restoreDraft(threadId, content);
+    const preserved = get().drafts[threadId];
     try {
-      const result = await client().request("threads.rollback", { threadId, beforeTurnId });
+      const result = await client().request("threads.rollback", { threadId, beforeTurnId, lastSeenUserMessageId });
       applySnapshot(threadId, result);
       const cwd = result.thread.cwd;
       if (cwd) void actions.refreshGitStatus(cwd);
-      return true;
+      return { keepDraft: true, restoredImages };
     } catch (error) {
       toast.error(errorMessage(error));
-      return false;
+      const rejected = error instanceof RpcFailure && [
+        "bad_request", "busy", "background_work", "not_found", "not_resumable", "auth_required", "unauthorized",
+      ].includes(error.code);
+      if (rejected && get().drafts[threadId] === preserved) actions.updateDraft(threadId, () => previous);
+      return { keepDraft: !rejected, restoredImages };
     }
+  },
+
+  openSideDrawer() {
+    set({ rightDrawer: { kind: "side" } });
+  },
+
+  clearSide(threadId: string) {
+    const { [threadId]: _, ...sideQuestions } = get().sideQuestions;
+    set({ sideQuestions });
+  },
+
+  askSide(threadId: string, question: string) {
+    const earlier = get().sideQuestions[threadId] ?? [];
+    const id = ++sideQuestionSeq;
+    set({ sideQuestions: { ...get().sideQuestions, [threadId]: [...earlier, { id, question, answer: null, error: null }] } });
+    const settle = (patch: Partial<SideQuestion>) => {
+      const entries = get().sideQuestions[threadId];
+      if (!entries) return;
+      const settled = entries.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry));
+      set({ sideQuestions: { ...get().sideQuestions, [threadId]: settled } });
+    };
+    client()
+      .request("threads.sideQuestion", { threadId, question })
+      .then(({ answer }) => settle({ answer }))
+      .catch((error: unknown) => settle({ error: errorMessage(error) }));
   },
 
   async rewindFiles(threadId: string, userMessageId: string, dryRun: boolean): Promise<RewindFilesResult> {
@@ -1165,6 +1213,23 @@ export const actions = {
       set({ drafts });
     }
     persistPairedDrafts();
+  },
+
+  /** Puts a sent message back in the composer, above whatever is already there. Returns false when
+   * part of it has no data left to restore. */
+  restoreDraft(key: string, content: ContentBlock[]): boolean {
+    const text = content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+    const mentioned = content.flatMap((block) => (block.type === "file" ? [block.path] : []));
+    const images = content.filter((block) => block.type === "image");
+    const attachments = images.flatMap(({ mimeType, data }) =>
+      data ? [{ id: nextAttachmentId(), mimeType, data, url: `data:${mimeType};base64,${data}` }] : [],
+    );
+    actions.updateDraft(key, (current) => ({
+      text: [text, current.text].filter((part) => part.trim()).join("\n\n"),
+      attachments: [...attachments, ...current.attachments],
+      mentioned: [...new Set([...mentioned, ...current.mentioned])],
+    }));
+    return attachments.length === images.length;
   },
 
   dismissUnconfirmedDraft(key: string) {

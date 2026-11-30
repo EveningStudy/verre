@@ -680,12 +680,15 @@ export class MockTransport implements Transport {
     "threads.rollback": (params) => {
       const thread = this.thread(params.threadId);
       if (this.runs.has(params.threadId)) throw new RpcFailure("busy", "A turn is already running");
+      if (thread.items.findLast((item) => item.type === "user_message")?.id !== params.lastSeenUserMessageId)
+        throw new RpcFailure("bad_request", "The conversation changed. Reopen the message and try again");
       const index = thread.items.findIndex((item) => item.turnId === params.beforeTurnId);
       if (index < 0) throw new RpcFailure("not_found", "No such turn");
       thread.items = thread.items.slice(0, index);
       this.updateSummary(thread, {});
       return this.handlers["threads.open"]({ threadId: params.threadId, limit: 200 }) as Result<"threads.open">;
     },
+    "threads.sideQuestion": (params) => ({ answer: `Side answer to **${params.question}**.` }),
     "threads.rewindFiles": (params) => {
       const thread = this.thread(params.threadId);
       if (!thread.items.some((item) => item.id === params.userMessageId && item.type === "user_message"))

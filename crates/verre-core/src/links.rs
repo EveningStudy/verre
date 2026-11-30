@@ -123,12 +123,11 @@ impl Projection {
                         None
                     } else {
                         input["completedAtMs"].as_i64().or_else(|| {
-                            matches!(tool.status, ToolStatus::Completed | ToolStatus::Failed).then(
-                                || {
+                            (!matches!(tool.status, ToolStatus::Pending | ToolStatus::InProgress))
+                                .then(|| {
                                     next.filter(|(next_turn, _)| *next_turn == turn)
                                         .map_or(summary.updated_at, |(_, ts)| ts)
-                                },
-                            )
+                                })
                         })
                     };
                     let launch = tool.kind == ToolKind::Execute
@@ -260,12 +259,13 @@ fn shell_reference(tool: &ToolCall) -> Option<&str> {
 fn background_shell(tool: &ToolCall) -> Option<&str> {
     tool.output
         .as_ref()
-        .and_then(|output| string(output, &["shell_id", "shellId"]))
+        .and_then(|output| string(output, &["shell_id", "shellId", "backgroundTaskId"]))
+        .filter(|id| valid_handle(id))
         .or_else(|| {
             text_output(tool).find_map(|text| {
                 text.trim()
                     .strip_prefix("Command running in background with ID: ")
-                    .map(str::trim)
+                    .and_then(|suffix| suffix.trim_start().split(|ch| !id_character(ch)).next())
             })
         })
         .filter(|id| valid_handle(id))
@@ -731,6 +731,60 @@ mod tests {
             archived: false,
             pinned: false,
             internal: true,
+        }
+    }
+
+    #[test]
+    fn background_task_output_resolves_the_original_launch() {
+        let mut parent = child("claude");
+        parent.source = ThreadSource::Cli;
+        let projected = |status| {
+            let call = ItemKind::ToolCall(verre_proto::ToolCall {
+                call_id: "background".into(),
+                kind: ToolKind::Execute,
+                name: Some("Bash".into()),
+                title: "Build".into(),
+                status,
+                input: Some(serde_json::json!({"command":"make"})),
+                output: Some(serde_json::json!({"backgroundTaskId":"task"})),
+                content: Vec::new(),
+                locations: Vec::new(),
+                child_thread_ids: Vec::new(),
+            });
+            let output = ItemKind::ToolCall(verre_proto::ToolCall {
+                call_id: "output".into(),
+                kind: ToolKind::Execute,
+                name: Some("TaskOutput".into()),
+                title: "Read background task".into(),
+                status: ToolStatus::Completed,
+                input: Some(serde_json::json!({"task_id":"task"})),
+                output: Some(
+                    serde_json::json!({"session_id":"01a07c95-7d45-7983-a759-ad414c92947e"}),
+                ),
+                content: Vec::new(),
+                locations: Vec::new(),
+                child_thread_ids: Vec::new(),
+            });
+            let items = [(&call, Some(10), None), (&output, Some(20), None)];
+            Projection::from_items(&parent, items.into_iter(), None)
+        };
+        for status in [
+            ToolStatus::InProgress,
+            ToolStatus::Completed,
+            ToolStatus::Failed,
+            ToolStatus::Cancelled,
+        ] {
+            let projection = projected(status);
+            let call = projection
+                .calls
+                .iter()
+                .find(|call| call.id == "background")
+                .unwrap();
+            assert_eq!(
+                call.ids,
+                ["01a07c95-7d45-7983-a759-ad414c92947e"],
+                "{status:?}"
+            );
         }
     }
 

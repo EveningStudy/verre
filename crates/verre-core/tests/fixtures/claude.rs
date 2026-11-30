@@ -33,7 +33,7 @@ pub async fn exercise() {
                 "message":{"content":"Stored Claude turn"}
             }),
             json!({
-                "type":"assistant", "uuid":"historical-answer", "sessionId":NATIVE_ID,
+                "type":"assistant", "uuid":"historical-answer", "parentUuid":CHECKPOINT, "sessionId":NATIVE_ID,
                 "timestamp":"2026-11-23T00:00:01.000Z",
                 "message":{"id":"historical-message","model":"claude-opus-5-5",
                     "content":[{"type":"text","text":"Stored Claude answer"}],
@@ -173,7 +173,7 @@ pub async fn exercise() {
         state["threads"][THREAD_ID]["options"],
         json!({"effort":"low","model":"sonnet","mode":"bypassPermissions"})
     );
-    client.call("threads.detach", thread).await;
+    client.call("threads.detach", thread.clone()).await;
     let fork = client
         .call(
             "threads.fork",
@@ -231,10 +231,43 @@ pub async fn exercise() {
         reopened["items"][0]["content"][0]["text"],
         "Stored Claude fork"
     );
+
+    let side = json!({"threadId": THREAD_ID, "question": "What now?"});
+    let answered = client.call("threads.sideQuestion", side.clone()).await;
+    assert_eq!(answered, json!({"answer": "Side answer"}));
+    let mut empty = side.clone();
+    empty["question"] = json!("  ");
+    assert_eq!(
+        client.request("threads.sideQuestion", empty).await["error"]["code"],
+        "bad_request"
+    );
+    let opened = client.call("threads.open", thread.clone()).await;
+    assert_eq!(opened["thread"]["live"], true);
+    assert_eq!(opened["items"].as_array().unwrap().len(), 3);
+
+    let rollback = json!({"threadId": THREAD_ID, "beforeTurnId": CHECKPOINT, "lastSeenUserMessageId": CHECKPOINT});
+    let missing = json!({"threadId": THREAD_ID, "beforeTurnId": "00c02626-cafe-4abc-baba-000010000029", "lastSeenUserMessageId": CHECKPOINT});
+    assert_eq!(
+        client.request("threads.rollback", missing).await["error"]["code"],
+        "bad_request"
+    );
+    assert_eq!(
+        client.call("threads.open", thread.clone()).await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let rolled_back = client.call("threads.rollback", rollback).await;
+    assert_eq!(rolled_back["items"], json!([]));
+    assert_eq!(rolled_back["thread"]["live"], false);
+    let stored = fs::read_to_string(store.join(format!("{NATIVE_ID}.jsonl"))).unwrap();
+    assert!(stored.contains("Stored Claude turn"));
+    assert_eq!(stored.lines().count(), 3);
     drop(client);
     stop.send(()).unwrap();
     serving.await.unwrap().unwrap();
-    println!("Claude rewind and fork WebSocket fixture passed");
+    println!("Claude rewind, rollback, side question and fork WebSocket fixture passed");
 }
 
 async fn start_core(
@@ -330,6 +363,7 @@ pub fn fake() {
     }
     let mode = flag(&args, "--permission-mode").unwrap_or("default");
     let mut active = false;
+    let mut marker = None;
     for line in io::stdin().lock().lines() {
         let row: Value = serde_json::from_str(&line.unwrap()).unwrap();
         if row["type"] == "user" {
@@ -366,6 +400,22 @@ pub fn fake() {
                     }
                 }
             }
+            "side_question" => {
+                assert_eq!(
+                    request,
+                    &json!({"subtype":"side_question","question":"What now?"})
+                );
+                json!({"response": "Side answer", "synthetic": false})
+            }
+            "rewind_conversation" if request["target_message_uuid"] == CHECKPOINT => {
+                assert_eq!(request["last_seen_user_message_uuid"], CHECKPOINT);
+                marker = Some(json!({"type":"last-prompt","leafUuid":null,"explicit":true,
+                    "rewound":true,"cutUuid":CHECKPOINT}));
+                json!({"rewound": true, "prefillText": "Stored Claude turn"})
+            }
+            "rewind_conversation" => {
+                json!({"rewound": false, "error": "target not found", "reason": "target_not_found"})
+            }
             "apply_flag_settings" => {
                 assert!(!active);
                 emit(json!({"type":"control_response","response":{
@@ -387,6 +437,15 @@ pub fn fake() {
         if request["subtype"] == "interrupt" {
             emit(json!({"type":"result","uuid":"interrupted","is_error":true}));
         }
+    }
+    if let Some(marker) = marker {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let log = env::current_dir()
+            .unwrap()
+            .join("../projects/encoded-project")
+            .join(format!("{NATIVE_ID}.jsonl"));
+        let mut file = fs::OpenOptions::new().append(true).open(log).unwrap();
+        writeln!(file, "{marker}").unwrap();
     }
 }
 

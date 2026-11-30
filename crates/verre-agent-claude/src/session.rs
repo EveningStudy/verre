@@ -195,6 +195,56 @@ impl ClaudeSession {
         Ok(())
     }
 
+    /// Removes `target` and everything after it from the conversation. Claude refuses the request
+    /// unless it names the newest user row.
+    pub async fn rewind_conversation(&self, target: &str, newest: &[String]) -> Result<()> {
+        let _writes = self.writes.lock().await;
+        let mut refusal = "the message is not in the conversation".to_owned();
+        for seen in newest {
+            let reply = self
+                .control(
+                    json!({
+                        "subtype":"rewind_conversation",
+                        "target_message_uuid":target,
+                        "last_seen_user_message_uuid":seen,
+                    }),
+                    Duration::from_secs(30),
+                )
+                .await
+                .map_err(|error| {
+                    if error.message.starts_with("Unsupported control request") {
+                        bad_request(
+                            "This Claude Code version cannot edit earlier messages. Update Claude Code and try again.",
+                        )
+                    } else {
+                        error
+                    }
+                })?;
+            if reply["rewound"] == true {
+                return Ok(());
+            }
+            if let Some(error) = string(&reply, "error") {
+                error.clone_into(&mut refusal);
+            }
+            if !matches!(
+                string(&reply, "reason"),
+                Some("stale_target" | "unseen_later_turn")
+            ) {
+                break;
+            }
+        }
+        Err(bad_request(format!(
+            "Claude Code could not go back to this message: {refusal}"
+        )))
+    }
+
+    /// Lets Claude exit on its own so that it saves pending records first.
+    pub async fn finish(&self) {
+        self.process.close_stdin();
+        let _ = tokio::time::timeout(Duration::from_secs(10), self.process.wait()).await;
+        let _ = self.process.stop().await;
+    }
+
     pub fn metadata(&self, selected: &BTreeMap<String, String>) -> (Value, AgentOptions) {
         let state = self.state.lock().unwrap();
         (
@@ -590,6 +640,14 @@ impl Session for ClaudeSession {
         })
     }
 
+    async fn side_question(&self, question: &str) -> Result<String> {
+        let request = json!({"subtype":"side_question","question":question});
+        let reply = self.control(request, Duration::from_secs(12 * 60)).await?;
+        string(&reply, "response")
+            .map(str::to_owned)
+            .ok_or_else(|| AgentError::new(ErrorCode::Internal, "Claude Code gave no answer"))
+    }
+
     async fn detach(&self) {
         let _ = self.process.stop().await;
     }
@@ -834,7 +892,10 @@ impl State {
         self.cancel_permissions(events);
         let error = row["is_error"] == true
             || string(row, "subtype").is_some_and(|kind| kind.starts_with("error"));
-        let cancelled = std::mem::take(&mut self.interrupted) || row["stop_reason"] == "cancelled";
+        let interrupted = self.timeline.take_interrupted();
+        let cancelled = std::mem::take(&mut self.interrupted)
+            || interrupted
+            || row["stop_reason"] == "cancelled";
         let reason = if cancelled {
             StopReason::Cancelled
         } else {
@@ -909,8 +970,12 @@ impl State {
                 },
             )));
         }
+        let turn = assistant_uuid
+            .as_deref()
+            .or_else(|| self.timeline.turn.as_deref().filter(|_| cancelled))
+            .unwrap_or(id);
         let mut turn_end = self.timeline.draft(
-            format!("turn:{}", assistant_uuid.as_deref().unwrap_or(id)),
+            format!("turn:{turn}"),
             None,
             ItemKind::TurnEnd {
                 stop_reason: reason,

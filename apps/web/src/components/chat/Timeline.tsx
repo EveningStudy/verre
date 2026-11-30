@@ -1,6 +1,6 @@
 import { ArrowDownIcon, LayersIcon } from "lucide-react";
 import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Item, ItemOf, RewindFilesResult } from "~/api/types";
+import type { ContentBlock, Item, ItemOf, RewindFilesResult } from "~/api/types";
 import { type MessageKey, type Translate, useT } from "~/i18n";
 import { formatDuration } from "~/lib/format";
 import { actions, isCatalogStub, useStore } from "~/state/store";
@@ -9,7 +9,7 @@ import { useNow } from "../hooks";
 import { Button } from "../ui/button";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
-import { ThreadCwdContext } from "./threadContext";
+import { ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
 import { AgentMessage, AnswerFooter, NoticeRow, PlanCard, Reasoning, RequestItem, ToolCallRow, TurnEnd, UserMessage } from "./Items";
 import { diffStats } from "./ToolDetails";
 import { WorkLogRow } from "./WorkLog";
@@ -170,7 +170,7 @@ function ItemView({
   isLastTurn,
   onFork,
   forkLabel,
-  onRollback,
+  onEdit,
   onRewindFiles,
 }: {
   item: Item;
@@ -179,12 +179,12 @@ function ItemView({
   isLastTurn?: boolean;
   onFork?: () => void;
   forkLabel?: string;
-  onRollback?: () => void;
+  onEdit?: () => void;
   onRewindFiles?: () => void;
 }) {
   switch (item.type) {
     case "user_message":
-      return <UserMessage item={item} onRollback={onRollback} onRewindFiles={onRewindFiles} />;
+      return <UserMessage item={item} onEdit={onEdit} onRewindFiles={onRewindFiles} />;
     case "agent_message":
       return <AgentMessage item={item} />;
     case "reasoning":
@@ -342,10 +342,15 @@ function TimelineRows({ items, threadId, dockRequests }: { items: Item[]; thread
     const edit = s.agents.find((agent) => agent.id === summary.agentId)?.capabilities.historyEdit;
     return (edit?.rollbackConversation ? 1 : 0) | (edit?.rewindFiles ? 2 : 0) | (edit?.previewRewindFiles ? 4 : 0);
   });
-  const canRollback = (historyCaps & 1) !== 0;
+  const canEdit = (historyCaps & 1) !== 0;
   const canRewind = (historyCaps & 2) !== 0;
   const canPreviewRewind = (historyCaps & 4) !== 0;
   const [historyEdit, setHistoryEdit] = useState<HistoryEditTarget | null>(null);
+  const loaded = useStore((s) => s.open[threadId]?.items) ?? items;
+  const hasMore = useStore((s) => !!s.open[threadId]?.hasMore);
+  const editable = useMemo(() => (canEdit ? turnOpeners(loaded, hasMore) : new Set<string>()), [canEdit, loaded, hasMore]);
+  const lastUserMessageId = loaded.findLast((item) => item.type === "user_message")?.id;
+  const observed = useStore((s) => !!(s.threads[threadId] ?? s.open[threadId]?.summary)?.live) || running;
   const segments = useMemo(
     () =>
       segment(
@@ -377,6 +382,11 @@ function TimelineRows({ items, threadId, dockRequests }: { items: Item[]; thread
     return {};
   };
 
+  const unobservedBefore = useMemo(
+    () => (observed ? -1 : (items.findLast((item) => item.type === "turn_end")?.ordinal ?? -1)),
+    [observed, items],
+  );
+
   const { turnKey, seedTs, hasVisibleLive } = useMemo(() => {
     let lastEndIdx = -1;
     for (let index = items.length - 1; index >= 0; index -= 1) {
@@ -398,42 +408,46 @@ function TimelineRows({ items, threadId, dockRequests }: { items: Item[]; thread
 
   return (
     <ThreadCwdContext value={cwd}>
-      {segments.map((current, index) => {
-        if (current.kind !== "item") {
+      <UnobservedCallsContext value={unobservedBefore}>
+        {segments.map((current, index) => {
+          if (current.kind !== "item") {
+            return (
+              <div key={`group:${current.id}`} className={spacing(segments[index - 1], current)}>
+                <WorkGroup items={current.items} live={current.live} threadId={threadId} />
+              </div>
+            );
+          }
+          const isLastTurn = current.item.type === "turn_end" && current.item.id === lastTurnEndId;
+          const fork = forkFor(current.item, isLastTurn);
+          const item = current.item;
+          const { turnId } = item;
+          const isUser = item.type === "user_message";
           return (
-            <div key={`group:${current.id}`} className={spacing(segments[index - 1], current)}>
-              <WorkGroup items={current.items} live={current.live} threadId={threadId} />
+            <div key={item.id} data-item-id={item.id} className={spacing(segments[index - 1], current)}>
+              <ItemView
+                item={item}
+                threadId={threadId}
+                answerText={item.type === "turn_end" ? answers.ends.get(item.id) : undefined}
+                isLastTurn={isLastTurn}
+                onFork={fork.onFork}
+                forkLabel={fork.forkLabel}
+                onEdit={isUser && turnId && lastUserMessageId && editable.has(item.id)
+                  ? () => setHistoryEdit({ kind: "edit", turnId, lastUserMessageId, content: item.content })
+                  : undefined}
+                onRewindFiles={isUser && canRewind ? () => setHistoryEdit({ kind: "rewind", userMessageId: item.id }) : undefined}
+              />
+              {item.type === "agent_message" && answers.fallbacks.has(item.id) ? (
+                <div className="mt-1.5">
+                  <AnswerFooter answerText={answers.fallbacks.get(item.id)!} />
+                </div>
+              ) : null}
             </div>
           );
-        }
-        const isLastTurn = current.item.type === "turn_end" && current.item.id === lastTurnEndId;
-        const fork = forkFor(current.item, isLastTurn);
-        const item = current.item;
-        const turnId = item.turnId;
-        const isUser = item.type === "user_message";
-        return (
-          <div key={item.id} data-item-id={item.id} className={spacing(segments[index - 1], current)}>
-            <ItemView
-              item={item}
-              threadId={threadId}
-              answerText={item.type === "turn_end" ? answers.ends.get(item.id) : undefined}
-              isLastTurn={isLastTurn}
-              onFork={fork.onFork}
-              forkLabel={fork.forkLabel}
-              onRollback={isUser && canRollback && turnId ? () => setHistoryEdit({ kind: "rollback", turnId }) : undefined}
-              onRewindFiles={isUser && canRewind ? () => setHistoryEdit({ kind: "rewind", userMessageId: item.id }) : undefined}
-            />
-            {item.type === "agent_message" && answers.fallbacks.has(item.id) ? (
-              <div className="mt-1.5">
-                <AnswerFooter answerText={answers.fallbacks.get(item.id)!} />
-              </div>
-            ) : null}
-          </div>
-        );
-      })}
+        })}
+      </UnobservedCallsContext>
       {showWorkingRow ? <WorkingRow key={`${threadId}:${turnKey}`} threadId={threadId} turnKey={turnKey} seedTs={seedTs} /> : null}
-      {historyEdit?.kind === "rollback" ? (
-        <RollbackDialog threadId={threadId} turnId={historyEdit.turnId} onClose={() => setHistoryEdit(null)} />
+      {historyEdit?.kind === "edit" ? (
+        <EditDialog threadId={threadId} edit={historyEdit} onClose={() => setHistoryEdit(null)} />
       ) : historyEdit?.kind === "rewind" ? (
         <RewindFilesDialog
           threadId={threadId}
@@ -446,16 +460,34 @@ function TimelineRows({ items, threadId, dockRequests }: { items: Item[]; thread
   );
 }
 
-type HistoryEditTarget = { kind: "rollback"; turnId: string } | { kind: "rewind"; userMessageId: string };
+type EditTarget = { kind: "edit"; turnId: string; lastUserMessageId: string; content: ContentBlock[] };
+type HistoryEditTarget = EditTarget | { kind: "rewind"; userMessageId: string };
 
-function RollbackDialog({ threadId, turnId, onClose }: { threadId: string; turnId: string; onClose: () => void }) {
+/** A message that joined a running turn cannot be taken back alone, so only the one that opened the
+ * turn can be edited. The oldest loaded turn may open on a page that is not loaded yet. */
+function turnOpeners(items: Item[], hasMore: boolean) {
+  const opened = new Set<string>();
+  if (hasMore && items[0]?.turnId) opened.add(items[0].turnId);
+  const openers = new Set<string>();
+  for (const item of items) {
+    if (item.type !== "user_message" || !item.turnId || opened.has(item.turnId)) continue;
+    opened.add(item.turnId);
+    openers.add(item.id);
+  }
+  return openers;
+}
+
+function EditDialog({ threadId, edit, onClose }: { threadId: string; edit: EditTarget; onClose: () => void }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const confirm = () => {
     setBusy(true);
-    void actions.rollbackThread(threadId, turnId).then((ok) => {
+    void actions.rollbackThread(threadId, edit.turnId, edit.lastUserMessageId, edit.content).then(({ keepDraft, restoredImages }) => {
       setBusy(false);
-      if (ok) onClose();
+      if (!keepDraft) return;
+      if (!restoredImages) toast.info(t("history.imagesNotRestored"));
+      onClose();
+      requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${CSS.escape(threadId)}"]`)?.focus());
     });
   };
   return (
@@ -470,7 +502,7 @@ function RollbackDialog({ threadId, turnId, onClose }: { threadId: string; turnI
             <Button variant="ghost" disabled={busy} onClick={onClose}>
               {t("common.cancel")}
             </Button>
-            <Button variant="destructive" disabled={busy} onClick={confirm}>
+            <Button disabled={busy} onClick={confirm}>
               {busy ? <Spinner className="size-3.5" /> : null}
               {t("history.rollbackConfirm")}
             </Button>

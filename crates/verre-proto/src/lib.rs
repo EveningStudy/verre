@@ -101,6 +101,8 @@ pub struct AgentCapabilities {
     pub fork: ForkCapabilities,
     #[serde(default)]
     pub history_edit: HistoryEditCapabilities,
+    #[serde(default)]
+    pub side_question: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -344,6 +346,8 @@ pub enum ToolStatus {
     InProgress,
     Completed,
     Failed,
+    /// Stopped before it finished.
+    Cancelled,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

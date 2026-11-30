@@ -26,7 +26,7 @@ use verre_agent_api::{
 use verre_proto::{
     rpc::{AuthenticateResult, ErrorCode},
     AgentAuth, AgentCapabilities, AgentInfo, AgentKind, AuthMethod, AuthState,
-    HistoryEditCapabilities, RateLimit,
+    HistoryEditCapabilities, ItemKind, RateLimit,
 };
 
 pub use binary::resolve_binary;
@@ -133,6 +133,7 @@ impl Agent for CodexAgent {
                     at_turn: true,
                 },
                 history_edit: self.history_edit_capabilities(),
+                side_question: false,
             },
             error: None,
             rate_limits: Vec::new(),
@@ -336,6 +337,7 @@ impl Agent for CodexAgent {
         native_id: &str,
         _cwd: Option<&Path>,
         before_turn_id: &str,
+        last_seen_user_message_id: &str,
     ) -> Result<()> {
         if before_turn_id.trim().is_empty() {
             return Err(bad_request("Codex rollback requires a turn ID"));
@@ -348,12 +350,24 @@ impl Agent for CodexAgent {
             ));
         }
         app.resume(native_id).await?;
-        let result = app
-            .call(
+        let result = async {
+            let transcript = app.transcript(native_id).await?;
+            let latest = transcript
+                .items
+                .iter()
+                .rfind(|item| matches!(item.kind, ItemKind::UserMessage { .. }));
+            if !latest.is_some_and(|item| item.id == last_seen_user_message_id) {
+                return Err(bad_request(
+                    "The conversation changed. Reopen the message and try again",
+                ));
+            }
+            app.call(
                 "thread/revert",
                 json!({"threadId": native_id, "beforeTurnId": before_turn_id}),
             )
-            .await;
+            .await
+        }
+        .await;
         let _ = app
             .call("thread/unsubscribe", json!({"threadId": native_id}))
             .await;

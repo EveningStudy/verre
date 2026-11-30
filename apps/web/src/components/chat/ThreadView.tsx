@@ -22,7 +22,7 @@ import {
   UnplugIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ThreadSummary } from "~/api/types";
+import type { ContentBlock, ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { basename, tildePath } from "~/lib/format";
 import { cn, copyText, isMac } from "~/lib/utils";
@@ -493,6 +493,11 @@ function ThreadComposer({ thread }: { thread: OpenThread }) {
   const agentName = agent?.name ?? summary.agentId;
   const running = summary.status === "running" || summary.status === "awaiting_input";
   const [signIn, setSignIn] = useState(false);
+  const sideQuestion = !!agent?.capabilities.sideQuestion && summary.resumable && !thread.commands.some((command) => command.name === "btw");
+  const commands = useMemo(
+    () => (sideQuestion ? [...thread.commands, { name: "btw", description: t("side.command"), inputHint: null }] : thread.commands),
+    [sideQuestion, thread.commands, t],
+  );
   const needsSignIn = agent && (signIn || agent.auth.state === "required") && agent.auth.methods.length > 0;
   const realProjectCwd =
     summary.cwd && !isScratchOrTempPath(summary.cwd) && !isQuickChatPath(summary.cwd, dataDir) ? summary.cwd : null;
@@ -504,7 +509,7 @@ function ThreadComposer({ thread }: { thread: OpenThread }) {
       agentName={agentName}
       cwd={summary.cwd}
       options={thread.options}
-      commands={thread.commands}
+      commands={commands}
       queue={thread.queue}
       onCancelQueued={(queueId) => void actions.cancelQueued(summary.id, queueId)}
       onOptionChange={(optionId, value) => {
@@ -516,12 +521,19 @@ function ThreadComposer({ thread }: { thread: OpenThread }) {
           rememberAgentOption(summary.agentId, realProjectCwd, option, value, undefined, activeModel, bypassMemoryScope);
         });
       }}
-      onSubmit={(content) =>
-        actions.send(summary.id, content).catch((error: unknown) => {
+      onSubmit={async (content) => {
+        const question = sideQuestion ? sideQuestionOf(content) : null;
+        if (question !== null) {
+          if (content.some((block) => block.type === "image")) throw new Error(t("side.textOnly"));
+          actions.openSideDrawer();
+          if (question) actions.askSide(summary.id, question);
+          return;
+        }
+        await actions.send(summary.id, content).catch((error: unknown) => {
           if (needsAuth(error)) setSignIn(true);
           throw error;
-        })
-      }
+        });
+      }}
       onStop={() => void actions.interrupt(summary.id)}
       running={running}
       midTurnInput={agent?.capabilities.midTurnInput}
@@ -534,6 +546,12 @@ function ThreadComposer({ thread }: { thread: OpenThread }) {
     />
     </>
   );
+}
+
+/** The question behind `/btw`, or null for any other message. */
+function sideQuestionOf(content: ContentBlock[]) {
+  const text = content.find((block) => block.type === "text")?.text ?? "";
+  return /^\/btw(?=\s|$)\s*([\s\S]*)$/.exec(text.trim())?.[1] ?? null;
 }
 
 function needsAuth(error: unknown) {
