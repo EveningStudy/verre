@@ -154,8 +154,12 @@ export function Composer(props: ComposerProps) {
   useLayoutEffect(() => {
     const area = textareaRef.current;
     if (!area) return;
+    const parent = area.parentElement;
+    const prevMin = parent?.style.minHeight ?? "";
+    if (parent && parent.offsetHeight > 0) parent.style.minHeight = `${parent.offsetHeight}px`;
     area.style.height = "0px";
     area.style.height = `${area.scrollHeight}px`;
+    if (parent) parent.style.minHeight = prevMin;
   }, [draft]);
 
   useEffect(() => {

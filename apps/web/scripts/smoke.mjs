@@ -499,6 +499,26 @@ try {
   assert.equal(await evaluate(`document.body.innerText.split("Browser regression prompt").length - 1`), 1);
   await sendPrompt("Keep an active thread visible through filters");
   await waitFor(() => evaluate(`Boolean(document.querySelector('button[aria-label="Stop"]'))`), "running turn");
+  // Switching away and back into an overflowing running thread must land pinned to the bottom.
+  await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 360, deviceScaleFactor: 1, mobile: false });
+  await click('button[aria-label="Settings"]');
+  await waitFor(() => evaluate(`location.pathname.startsWith("/settings")`), "settings before returning to running thread");
+  await click('button[class*="group/sidebar-row"]', "Agent title");
+  await textOnScreen("Keep an active thread visible through filters");
+  await waitFor(
+    () =>
+      evaluate(`(() => {
+        const el = [...document.querySelectorAll("div")].find((d) =>
+          d.className.includes("overflow-y-auto") && d.className.includes("overscroll-contain") && d.className.includes("flex-1"));
+        if (!el) return false;
+        const maxTop = el.scrollHeight - el.clientHeight;
+        const dist = maxTop - el.scrollTop;
+        const jump = [...document.querySelectorAll("button")].some((b) => b.innerText.includes("Jump to latest"));
+        return maxTop > 80 && dist <= 2 && !jump;
+      })()`),
+    "overflowing running thread pinned to bottom after switching back",
+  );
+  await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await click('button[aria-label="More actions"]');
   await click('[role="menuitem"]', "Archive");
   await waitFor(() => evaluate(`!document.querySelector('[role="menu"]')`), "closed More actions menu");

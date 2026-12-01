@@ -95,7 +95,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
           </div>
         ) : (
           <>
-            <Timeline threadId={threadId} dockRequests />
+            <Timeline threadId={threadId} dockRequests isPrimary />
             <div className="shrink-0 px-(--workspace-gutter) pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
               {thread ? (
                 <>
