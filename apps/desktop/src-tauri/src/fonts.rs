@@ -144,7 +144,7 @@ fn platform_family_names() -> Result<Vec<String>, String> {
         let _ = tx.send(buf);
     });
 
-    let kill_group = || {
+    fn kill_group(child: &mut std::process::Child, pid: u32) {
         if let Ok(pgid) = i32::try_from(pid) {
             unsafe {
                 libc::kill(-pgid, libc::SIGKILL);
@@ -152,19 +152,19 @@ fn platform_family_names() -> Result<Vec<String>, String> {
         }
         let _ = child.kill();
         let _ = child.wait();
-    };
+    }
 
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match child.try_wait().map_err(|error| error.to_string())? {
             Some(status) => {
                 if !status.success() {
-                    kill_group();
+                    kill_group(&mut child, pid);
                     return Err(format!("fc-list exited with {status}"));
                 }
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 let Ok(output) = rx.recv_timeout(remaining) else {
-                    kill_group();
+                    kill_group(&mut child, pid);
                     return Err("fc-list output timed out".into());
                 };
                 return Ok(String::from_utf8_lossy(&output)
@@ -173,7 +173,7 @@ fn platform_family_names() -> Result<Vec<String>, String> {
                     .collect());
             }
             None if Instant::now() >= deadline => {
-                kill_group();
+                kill_group(&mut child, pid);
                 return Err("fc-list timed out".into());
             }
             None => std::thread::sleep(Duration::from_millis(25)),
