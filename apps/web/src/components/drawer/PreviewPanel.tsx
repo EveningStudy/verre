@@ -71,7 +71,7 @@ function SourceView({ text, language, line }: { text: string; language: string |
 
   const gutter = `${String(plain.length).length + 1}ch`;
   return (
-    <div className="min-w-max py-2 font-mono text-xs leading-5">
+    <div className="code-wrap-block min-w-max py-2 font-mono text-xs leading-5">
       {plain.map((source, index) => {
         const number = index + 1;
         const target = number === line;
@@ -86,9 +86,9 @@ function SourceView({ text, language, line }: { text: string; language: string |
               {number}
             </span>
             {lineHtml !== undefined ? (
-              <span className="whitespace-pre pe-4" dangerouslySetInnerHTML={{ __html: lineHtml || " " }} />
+              <span className="code-wrap-line min-w-0 whitespace-pre pe-4" dangerouslySetInnerHTML={{ __html: lineHtml || " " }} />
             ) : (
-              <span className="whitespace-pre pe-4">{source || " "}</span>
+              <span className="code-wrap-line min-w-0 whitespace-pre pe-4">{source || " "}</span>
             )}
           </div>
         );

@@ -344,6 +344,10 @@ pub struct StartRequest {
 #[async_trait]
 pub trait Agent: Send + Sync + 'static {
     fn id(&self) -> &str;
+    /// Fast non-spawning binary check used to seed UI state before `info()` probes finish.
+    fn snapshot(&self) -> Option<AgentInfo> {
+        None
+    }
     async fn info(&self) -> AgentInfo;
     async fn authenticate(&self, method_id: &str) -> Result<AuthenticateResult>;
     fn process_auth(&self) -> Option<verre_proto::AuthState> {

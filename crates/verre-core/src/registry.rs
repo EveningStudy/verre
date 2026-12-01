@@ -136,6 +136,50 @@ impl Registry {
         Ok((next, retired))
     }
 
+    pub(crate) fn refresh_missing(&self, settings: &Settings) -> Result<Option<(Self, Self)>> {
+        let missing: Vec<String> = self
+            .agents
+            .iter()
+            .filter(|(_, entry)| {
+                !entry.activity.lock().unwrap().in_use
+                    && entry.agent.snapshot().is_some_and(|info| !info.installed)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if missing.is_empty() {
+            return Ok(None);
+        }
+        let fresh = Self::from_settings(settings)?;
+        let mut next = Self::default();
+        next.history_paths.clone_from(&self.history_paths);
+        let mut retired = Self::default();
+        let mut replaced = false;
+        for (id, entry) in &self.agents {
+            if missing.contains(id) {
+                if let Some(fresh_entry) = fresh.agents.get(id) {
+                    if fresh_entry
+                        .agent
+                        .snapshot()
+                        .is_some_and(|info| info.installed)
+                    {
+                        next.agents.insert(id.clone(), fresh_entry.clone());
+                        retired.agents.insert(id.clone(), entry.clone());
+                        replaced = true;
+                        continue;
+                    }
+                }
+            }
+            next.agents.insert(id.clone(), entry.clone());
+        }
+        if !replaced {
+            return Ok(None);
+        }
+        for (id, paths) in fresh.history_paths {
+            next.history_paths.entry(id).or_insert(paths);
+        }
+        Ok(Some((next, retired)))
+    }
+
     pub fn get(&self, id: &str) -> Result<Arc<dyn Agent>> {
         self.agents
             .get(id)
@@ -432,6 +476,10 @@ fn built_ins(_settings: &Settings) -> Vec<Arc<dyn Agent>> {
     {
         let config = _settings.agents.get("claude");
         let binary = match binary_override(config) {
+            Some(path) if path.components().count() == 1 => {
+                detection::on_path_or_claude(&path.to_string_lossy())
+                    .or_else(|| Some(path.to_owned()))
+            }
             Some(path) => Some(path.to_owned()),
             None => detection::claude(),
         };

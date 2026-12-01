@@ -166,6 +166,52 @@ impl Agent for ClaudeAgent {
         "claude"
     }
 
+    fn snapshot(&self) -> Option<AgentInfo> {
+        let key = "ANTHROPIC_BASE_URL";
+        let base_url = self
+            .spec
+            .as_ref()
+            .and_then(|spec| {
+                spec.env.iter().find_map(|(name, value)| {
+                    (name == OsStr::new(key)
+                        || (cfg!(windows) && name.to_string_lossy().eq_ignore_ascii_case(key)))
+                    .then(|| value.clone())
+                })
+            })
+            .or_else(|| env::var_os(key));
+        let installed = self
+            .spec
+            .as_ref()
+            .is_some_and(|spec| spec.program.is_file());
+        Some(AgentInfo {
+            id: self.id().into(),
+            name: "Claude Code".into(),
+            kind: AgentKind::Claude,
+            installed,
+            path: self
+                .spec
+                .as_ref()
+                .map(|spec| spec.program.display().to_string()),
+            version: None,
+            auth: account_info(None, base_url.as_deref().and_then(OsStr::to_str), false),
+            capabilities: AgentCapabilities {
+                image_input: true,
+                mid_turn_input: true,
+                resume: true,
+                list_sessions: true,
+                fork: verre_proto::ForkCapabilities {
+                    whole: true,
+                    at_turn: true,
+                },
+                history_edit: self.history_edit_capabilities(),
+                side_question: true,
+            },
+            error: (!installed).then(|| "Claude Code executable not found".into()),
+            rate_limits: Vec::new(),
+            rate_limits_updated_at: None,
+        })
+    }
+
     async fn info(&self) -> AgentInfo {
         let probe = self
             .probe(None, &BTreeMap::new())
@@ -174,6 +220,7 @@ impl Agent for ClaudeAgent {
         let reply = probe.as_ref().ok();
         let account = reply.and_then(|reply| reply.get("account"));
         let error = probe.as_ref().err();
+        let auth_required = error.is_some_and(|error| error.code == ErrorCode::AuthRequired);
         let key = "ANTHROPIC_BASE_URL";
         let base_url = self
             .spec
@@ -202,7 +249,7 @@ impl Agent for ClaudeAgent {
             auth: account_info(
                 account,
                 base_url.as_deref().and_then(OsStr::to_str),
-                error.is_some_and(|error| error.code == ErrorCode::AuthRequired),
+                auth_required,
             ),
             capabilities: AgentCapabilities {
                 image_input: true,
@@ -216,7 +263,9 @@ impl Agent for ClaudeAgent {
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
             },
-            error: error.map(|error| error.message.clone()),
+            error: error
+                .filter(|_| !auth_required)
+                .map(|error| error.message.clone()),
             rate_limits: Vec::new(),
             rate_limits_updated_at: None,
         }

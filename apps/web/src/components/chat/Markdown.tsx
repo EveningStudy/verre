@@ -1,5 +1,5 @@
 import { CheckIcon, CodeIcon, CopyIcon, EyeIcon, FolderOpenIcon } from "lucide-react";
-import { type Token, type Tokens, Lexer } from "marked";
+import { type Token, type Tokens } from "marked";
 import { Fragment, memo, type ReactNode, useMemo, useState } from "react";
 import { useT } from "~/i18n";
 import { cn, copyText } from "~/lib/utils";
@@ -7,6 +7,7 @@ import { actions, useIsLocalDesktop, useStore } from "~/state/store";
 import { toast } from "~/state/toast";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/overlay";
 import { useHighlighter } from "./highlight";
+import { isClosedFence, isMathCodeLang, lexMarkdown, type MathRenderFn, type MathToken, tokensContainMath, useMathRenderer } from "./math";
 import { useThreadCwd } from "./threadContext";
 
 function CodeBlock({ code, lang }: { code: string; lang?: string }) {
@@ -232,23 +233,40 @@ function LocalLink({ href, text, children }: { href: string; text: string; child
   );
 }
 
-function inline(tokens: Token[] | undefined, keyPrefix = "", plain = false): ReactNode {
+function MathView({ tex, raw, display, renderMath }: { tex: string; raw: string; display: boolean; renderMath: MathRenderFn | null }) {
+  const html = useMemo(() => (renderMath ? renderMath(tex, display) : null), [renderMath, tex, display]);
+  if (!html) {
+    return display ? <pre className="chat-math-fallback">{raw}</pre> : <span>{raw}</span>;
+  }
+  return (
+    <span className={display ? "chat-math-block" : "chat-math-inline"}>
+      <span className="chat-math-source">{raw}</span>
+      <span className="chat-math-render" aria-hidden="true" dangerouslySetInnerHTML={{ __html: html }} />
+    </span>
+  );
+}
+
+function inline(tokens: Token[] | undefined, renderMath: MathRenderFn | null, keyPrefix = "", plain = false): ReactNode {
   if (!tokens) return null;
   return tokens.map((token, index) => {
     const key = `${keyPrefix}${index}`;
     switch (token.type) {
       case "text":
-        return "tokens" in token && token.tokens ? <Fragment key={key}>{inline(token.tokens, `${key}.`, plain)}</Fragment> : <Fragment key={key}>{decode(token.text)}</Fragment>;
+        return "tokens" in token && token.tokens ? <Fragment key={key}>{inline(token.tokens, renderMath, `${key}.`, plain)}</Fragment> : <Fragment key={key}>{decode(token.text)}</Fragment>;
       case "escape":
         return <Fragment key={key}>{decode(token.text)}</Fragment>;
       case "strong":
-        return <strong key={key}>{inline((token as Tokens.Strong).tokens, `${key}.`, plain)}</strong>;
+        return <strong key={key}>{inline((token as Tokens.Strong).tokens, renderMath, `${key}.`, plain)}</strong>;
       case "em":
-        return <em key={key}>{inline((token as Tokens.Em).tokens, `${key}.`, plain)}</em>;
+        return <em key={key}>{inline((token as Tokens.Em).tokens, renderMath, `${key}.`, plain)}</em>;
       case "del":
-        return <del key={key}>{inline((token as Tokens.Del).tokens, `${key}.`, plain)}</del>;
+        return <del key={key}>{inline((token as Tokens.Del).tokens, renderMath, `${key}.`, plain)}</del>;
       case "codespan":
         return plain ? <code key={key}>{decode(token.text)}</code> : <InlineCode key={key} text={decode(token.text)} />;
+      case "math": {
+        const math = token as MathToken;
+        return <MathView key={key} tex={math.text} raw={math.raw} display={math.display} renderMath={renderMath} />;
+      }
       case "br":
         return <br key={key} />;
       case "link": {
@@ -257,14 +275,14 @@ function inline(tokens: Token[] | undefined, keyPrefix = "", plain = false): Rea
         if (href) {
           return (
             <a key={key} href={href} target="_blank" rel="noreferrer noopener">
-              {inline(link.tokens, `${key}.`, true)}
+              {inline(link.tokens, renderMath, `${key}.`, true)}
             </a>
           );
         }
         if (plain) return <code key={key}>{link.text}</code>;
         return (
           <LocalLink key={key} href={link.href} text={link.text}>
-            {inline(link.tokens, `${key}.`, true)}
+            {inline(link.tokens, renderMath, `${key}.`, true)}
           </LocalLink>
         );
       }
@@ -285,25 +303,41 @@ function decode(text: string) {
   return text.replace(/&(amp|lt|gt|quot|#39);/g, (match) => entities[match] ?? match);
 }
 
-function blocks(tokens: Token[], keyPrefix = ""): ReactNode {
+function blocks(tokens: Token[], renderMath: MathRenderFn | null, keyPrefix = ""): ReactNode {
   return tokens.map((token, index) => {
     const key = `${keyPrefix}${index}`;
     switch (token.type) {
       case "space":
         return null;
       case "paragraph":
-        return <p key={key}>{inline((token as Tokens.Paragraph).tokens, `${key}.`)}</p>;
+        return <p key={key}>{inline((token as Tokens.Paragraph).tokens, renderMath, `${key}.`)}</p>;
       case "heading": {
         const heading = token as Tokens.Heading;
         const Tag = `h${Math.min(6, heading.depth + 1)}` as "h2";
-        return <Tag key={key}>{inline(heading.tokens, `${key}.`)}</Tag>;
+        return <Tag key={key}>{inline(heading.tokens, renderMath, `${key}.`)}</Tag>;
+      }
+      case "math": {
+        const math = token as MathToken;
+        return (
+          <div key={key} className="my-2.5">
+            <MathView tex={math.text} raw={math.raw.trim()} display renderMath={renderMath} />
+          </div>
+        );
       }
       case "code": {
         const code = token as Tokens.Code;
-        return <CodeBlock key={key} code={code.text} lang={code.lang?.split(/\s/)[0]} />;
+        const lang = code.lang?.trim().split(/\s/)[0];
+        if (isMathCodeLang(code.lang) && isClosedFence(token.raw)) {
+          return (
+            <div key={key} className="my-2.5">
+              <MathView tex={code.text.trim()} raw={token.raw.replace(/\r?\n$/, "")} display renderMath={renderMath} />
+            </div>
+          );
+        }
+        return <CodeBlock key={key} code={code.text} lang={lang} />;
       }
       case "blockquote":
-        return <blockquote key={key}>{blocks((token as Tokens.Blockquote).tokens, `${key}.`)}</blockquote>;
+        return <blockquote key={key}>{blocks((token as Tokens.Blockquote).tokens, renderMath, `${key}.`)}</blockquote>;
       case "hr":
         return <hr key={key} />;
       case "list": {
@@ -311,7 +345,7 @@ function blocks(tokens: Token[], keyPrefix = ""): ReactNode {
         const items = list.items.map((item, itemIndex) => (
           <li key={itemIndex} className={item.task ? "task-list-item" : undefined}>
             {item.task ? <input type="checkbox" checked={!!item.checked} readOnly /> : null}
-            {item.loose ? blocks(item.tokens, `${key}.${itemIndex}.`) : listItemInline(item.tokens, `${key}.${itemIndex}.`)}
+            {item.loose ? blocks(item.tokens, renderMath, `${key}.${itemIndex}.`) : listItemInline(item.tokens, renderMath, `${key}.${itemIndex}.`)}
           </li>
         ));
         return list.ordered ? (
@@ -331,7 +365,7 @@ function blocks(tokens: Token[], keyPrefix = ""): ReactNode {
                 <tr>
                   {table.header.map((cell, cellIndex) => (
                     <th key={cellIndex} style={{ textAlign: cell.align ?? undefined }}>
-                      {inline(cell.tokens)}
+                      {inline(cell.tokens, renderMath)}
                     </th>
                   ))}
                 </tr>
@@ -341,7 +375,7 @@ function blocks(tokens: Token[], keyPrefix = ""): ReactNode {
                   <tr key={rowIndex}>
                     {row.map((cell, cellIndex) => (
                       <td key={cellIndex} style={{ textAlign: cell.align ?? undefined }}>
-                        {inline(cell.tokens)}
+                        {inline(cell.tokens, renderMath)}
                       </td>
                     ))}
                   </tr>
@@ -355,7 +389,7 @@ function blocks(tokens: Token[], keyPrefix = ""): ReactNode {
         return <p key={key}>{token.raw}</p>;
       case "text": {
         const text = token as Tokens.Text;
-        return <p key={key}>{text.tokens ? inline(text.tokens, `${key}.`) : decode(text.text)}</p>;
+        return <p key={key}>{text.tokens ? inline(text.tokens, renderMath, `${key}.`) : decode(text.text)}</p>;
       }
       default:
         return <p key={key}>{token.raw}</p>;
@@ -363,17 +397,19 @@ function blocks(tokens: Token[], keyPrefix = ""): ReactNode {
   });
 }
 
-function listItemInline(tokens: Token[], keyPrefix: string): ReactNode {
+function listItemInline(tokens: Token[], renderMath: MathRenderFn | null, keyPrefix: string): ReactNode {
   return tokens.map((token, index) => {
     if (token.type === "text") {
       const text = token as Tokens.Text;
-      return <Fragment key={index}>{text.tokens ? inline(text.tokens, `${keyPrefix}${index}.`) : decode(text.text)}</Fragment>;
+      return <Fragment key={index}>{text.tokens ? inline(text.tokens, renderMath, `${keyPrefix}${index}.`) : decode(text.text)}</Fragment>;
     }
-    return <Fragment key={index}>{blocks([token], `${keyPrefix}${index}.`)}</Fragment>;
+    return <Fragment key={index}>{blocks([token], renderMath, `${keyPrefix}${index}.`)}</Fragment>;
   });
 }
 
 export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
-  const tokens = useMemo(() => Lexer.lex(text, { gfm: true, breaks: true }), [text]);
-  return <div className={cn("chat-markdown", className)}>{blocks(tokens)}</div>;
+  const tokens = useMemo(() => lexMarkdown(text), [text]);
+  const hasMath = useMemo(() => tokensContainMath(tokens), [tokens]);
+  const renderMath = useMathRenderer(hasMath);
+  return <div className={cn("chat-markdown", className)}>{blocks(tokens, renderMath)}</div>;
 });

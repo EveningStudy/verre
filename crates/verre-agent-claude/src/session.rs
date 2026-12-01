@@ -51,6 +51,7 @@ struct State {
     prompts: VecDeque<String>,
     interrupted: bool,
     closed: bool,
+    close_error: Option<String>,
     controls: HashMap<String, oneshot::Sender<Result<Value>>>,
     permissions: HashMap<String, Permission>,
     initialize: Value,
@@ -275,10 +276,11 @@ impl ClaudeSession {
         {
             let mut state = self.state.lock().unwrap();
             if state.closed {
-                return Err(AgentError::new(
-                    ErrorCode::AgentUnavailable,
-                    "Claude process closed",
-                ));
+                let message = state
+                    .close_error
+                    .clone()
+                    .unwrap_or_else(|| "Claude process closed".into());
+                return Err(AgentError::new(ErrorCode::AgentUnavailable, message));
             }
             state.controls.insert(id.clone(), sender);
         }
@@ -287,7 +289,14 @@ impl ClaudeSession {
             self.write(json!({"type":"control_request","request_id":pending.id,"request":request}))
                 .await?;
             receiver.await.map_err(|_| {
-                AgentError::new(ErrorCode::AgentUnavailable, "Claude process closed")
+                let detail = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .close_error
+                    .clone()
+                    .unwrap_or_else(|| "Claude process closed".into());
+                AgentError::new(ErrorCode::AgentUnavailable, detail)
             })?
         };
         tokio::time::timeout(deadline, operation)
@@ -320,18 +329,37 @@ impl ClaudeSession {
         }
         if let Some(session) = weak.upgrade() {
             if failure.is_none() {
-                failure = match session.process.stop().await {
-                    Ok(status) if status.success() => None,
-                    Ok(status) => Some(format!("Claude Code exited with {status}")),
-                    Err(error) => Some(error.to_string()),
-                };
+                let detail = session.process.exit_detail().await;
+                if !detail.is_empty() {
+                    failure = Some(format!("Claude process closed{detail}"));
+                } else {
+                    failure = match session.process.stop().await {
+                        Ok(status) if status.success() => None,
+                        Ok(status) => Some(format!("Claude Code exited with {status}")),
+                        Err(error) => Some(error.to_string()),
+                    };
+                }
+            }
+            let pending_controls = {
+                let mut state = session.state.lock().unwrap();
+                state.closed = true;
+                state.close_error.clone_from(&failure);
+                std::mem::take(&mut state.controls)
+            };
+            let close_message = failure
+                .clone()
+                .unwrap_or_else(|| "Claude process closed".into());
+            for (_, sender) in pending_controls {
+                let _ = sender.send(Err(AgentError::new(
+                    ErrorCode::AgentUnavailable,
+                    close_message.clone(),
+                )));
             }
             let mut state = session.state.lock().unwrap();
-            state.closed = true;
-            state.controls.clear();
             let mut events = Vec::new();
             state.timeline.finish_streams(&mut events);
             state.cancel_permissions(&mut events);
+            drop(state);
             for event in events {
                 session.emit(event);
             }

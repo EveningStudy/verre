@@ -180,7 +180,7 @@ impl Process {
         let mut result = format!(" ({status})");
         for entry in entries {
             result.push('\n');
-            result.push_str(&entry.text);
+            result.push_str(&redact_stderr_line(&entry.text));
         }
         result
     }
@@ -331,6 +331,43 @@ async fn read_stderr(reader: impl AsyncRead + Unpin, log: Arc<WireLog>, tail: Ar
         }
     };
     tokio::join!(read, collect);
+}
+
+fn redact_stderr_line(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    for token in line.split_inclusive(char::is_whitespace) {
+        let trimmed = token.trim_end();
+        let ws = &token[trimmed.len()..];
+        if let Some((prefix, rest)) = trimmed.split_once("://") {
+            if let Some((_, host_part)) = rest.split_once('@') {
+                out.push_str(prefix);
+                out.push_str("://[redacted]@");
+                out.push_str(host_part);
+                out.push_str(ws);
+                continue;
+            }
+        }
+        if let Some((key, _)) = trimmed.split_once('=') {
+            let upper = key.trim_start_matches('-').to_ascii_uppercase();
+            if upper.contains("KEY")
+                || upper.contains("TOKEN")
+                || upper.contains("SECRET")
+                || upper.contains("PASSWORD")
+            {
+                out.push_str(key);
+                out.push_str("=[redacted]");
+                out.push_str(ws);
+                continue;
+            }
+        }
+        if trimmed.starts_with("sk-") && trimmed.len() > 12 {
+            out.push_str("sk-[redacted]");
+            out.push_str(ws);
+            continue;
+        }
+        out.push_str(token);
+    }
+    out
 }
 
 #[cfg(all(test, windows))]

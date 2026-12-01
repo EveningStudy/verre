@@ -680,7 +680,7 @@ export class MockTransport implements Transport {
         !summary.archived && !summary.pinned && !summary.parent && !summary.internal,
       );
       for (const thread of threads) this.updateSummary(thread, { archived: true });
-      return { archivedCount: threads.length };
+      return { archivedCount: threads.length, archivedThreadIds: threads.map(({ summary }) => summary.id) };
     },
     "threads.detach": (params) => {
       this.updateSummary(this.thread(params.threadId), { live: false });

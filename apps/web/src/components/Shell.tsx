@@ -1,9 +1,10 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { CircleAlertIcon, CircleCheckIcon, InfoIcon, PanelLeftIcon, PanelLeftOpenIcon, WifiOffIcon, XIcon } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useT } from "~/i18n";
+import { getDesktopChrome } from "~/lib/desktopChrome";
 import { cn, isMac } from "~/lib/utils";
-import { usePrefs } from "~/state/prefs";
+import { clampSidebarWidth, SIDEBAR_DEFAULT, SIDEBAR_MIN, setSidebarCollapsed, setSidebarWidth, setUiZoom, usePrefs } from "~/state/prefs";
 import { actions, useStore } from "~/state/store";
 import { dismiss, toast, useToasts } from "~/state/toast";
 import { CommandPalette } from "./CommandPalette";
@@ -113,9 +114,21 @@ function Toasts() {
       {toasts.map((toast) => {
         const Icon = toast.kind === "error" ? CircleAlertIcon : toast.kind === "success" ? CircleCheckIcon : InfoIcon;
         return (
-          <div key={toast.id} className="dropdown-glass pointer-events-auto flex max-w-sm items-start gap-2 rounded-xl px-3 py-2.5 text-sm shadow-lg">
-            <Icon className={cn("mt-0.5 size-4 shrink-0", toast.kind === "error" ? "text-error" : toast.kind === "success" ? "text-success" : "text-info")} />
+          <div key={toast.id} className="dropdown-glass pointer-events-auto flex max-w-sm items-center gap-2 rounded-xl px-3 py-2.5 text-sm shadow-lg">
+            <Icon className={cn("size-4 shrink-0", toast.kind === "error" ? "text-error" : toast.kind === "success" ? "text-success" : "text-info")} />
             <span className="min-w-0 flex-1">{toast.text}</span>
+            {toast.action ? (
+              <button
+                type="button"
+                onClick={() => {
+                  toast.action?.onClick();
+                  dismiss(toast.id);
+                }}
+                className="shrink-0 rounded-md px-2 py-0.5 text-xs font-medium text-primary hover:bg-accent"
+              >
+                {toast.action.label}
+              </button>
+            ) : null}
             <button type="button" onClick={() => dismiss(toast.id)} className="shrink-0 text-muted-foreground hover:text-foreground">
               <XIcon className="size-3.5" />
             </button>
@@ -131,8 +144,13 @@ function overlayOpen() {
 }
 
 export function Shell() {
+  const t = useT();
   const route = useStore((s) => s.route);
   const collapsed = useSidebarCollapsed();
+  const savedWidth = usePrefs((s) => s.sidebarWidth);
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const [previewCollapse, setPreviewCollapse] = useState(false);
+  const dragRef = useRef<{ x: number; width: number } | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -188,6 +206,23 @@ export function Shell() {
           else actions.toggleRawDrawer();
           return;
         }
+        if (getDesktopChrome().chrome !== "web") {
+          if (event.key === "=" || event.key === "+") {
+            event.preventDefault();
+            setUiZoom(usePrefs.getState().uiZoom + 0.1);
+            return;
+          }
+          if (event.key === "-" || event.key === "_") {
+            event.preventDefault();
+            setUiZoom(usePrefs.getState().uiZoom - 0.1);
+            return;
+          }
+          if (!event.shiftKey && event.key === "0") {
+            event.preventDefault();
+            setUiZoom(1);
+            return;
+          }
+        }
         return;
       }
       if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && !overlayOpen() && !(event.target instanceof HTMLSelectElement)) {
@@ -211,23 +246,79 @@ export function Shell() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const effectiveCollapsed = collapsed || previewCollapse;
+  const sidebarWidth = dragWidth ?? savedWidth;
+  const onSidebarPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || collapsed) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragRef.current = { x: event.clientX, width: sidebarWidth };
+    setDragWidth(sidebarWidth);
+    setPreviewCollapse(false);
+  };
+  const onSidebarPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const start = dragRef.current;
+    if (!start) return;
+    const raw = start.width + (event.clientX - start.x);
+    if (raw < SIDEBAR_MIN - 48) {
+      setPreviewCollapse(true);
+    } else {
+      setPreviewCollapse(false);
+      setDragWidth(clampSidebarWidth(raw));
+    }
+  };
+  const onSidebarPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    event.currentTarget.releasePointerCapture(event.pointerId);
+    if (previewCollapse) {
+      setPreviewCollapse(false);
+      setDragWidth(null);
+      setSidebarCollapsed(true);
+      return;
+    }
+    if (dragWidth !== null) setSidebarWidth(dragWidth);
+    setDragWidth(null);
+  };
+
   return (
     <div
       ref={shellRef}
-      className="relative top-[var(--verre-viewport-top,0px)] flex h-[calc(var(--verre-viewport-height,100dvh)-env(safe-area-inset-top))] min-h-0 w-full"
+      className={cn(
+        "relative top-[var(--verre-viewport-top,0px)] flex h-[calc(var(--verre-viewport-height,100dvh)-env(safe-area-inset-top))] min-h-0 w-full",
+        dragWidth !== null && "select-none",
+      )}
     >
       <aside
         data-app-sidebar
-        data-collapsed={collapsed || undefined}
-        inert={collapsed}
+        data-collapsed={effectiveCollapsed || undefined}
+        inert={effectiveCollapsed}
+        style={effectiveCollapsed ? undefined : { width: sidebarWidth }}
         className={cn(
-          "hidden h-full shrink-0 overflow-hidden border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width,border-color] duration-200 ease-out md:block",
-          collapsed ? "w-0 border-r-0" : "w-64 border-r",
+          "relative hidden h-full shrink-0 overflow-hidden border-sidebar-border bg-sidebar text-sidebar-foreground md:block",
+          dragWidth === null && "transition-[width,border-color] duration-200 ease-out",
+          effectiveCollapsed ? "w-0 border-r-0" : "border-r",
         )}
       >
-        <div className="h-full w-64">
+        <div className="h-full" style={{ width: sidebarWidth }}>
           <SidebarContent />
         </div>
+        {!collapsed ? (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t("drawer.resize")}
+            onPointerDown={onSidebarPointerDown}
+            onPointerMove={onSidebarPointerMove}
+            onPointerUp={onSidebarPointerUp}
+            onPointerCancel={onSidebarPointerUp}
+            onDoubleClick={() => setSidebarWidth(SIDEBAR_DEFAULT)}
+            className={cn(
+              "absolute inset-y-0 -right-0.5 z-20 hidden w-1.5 cursor-col-resize transition-colors hover:bg-ring/40 md:block",
+              dragWidth !== null && "bg-ring/50",
+            )}
+          />
+        ) : null}
       </aside>
       <MobileSidebar />
       <main className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">

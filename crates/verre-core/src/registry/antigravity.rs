@@ -125,6 +125,12 @@ impl Agent for Antigravity {
         self.acp.id()
     }
 
+    fn snapshot(&self) -> Option<AgentInfo> {
+        let mut info = self.acp.snapshot()?;
+        info.capabilities.list_sessions |= self.roots.iter().any(|path| path.is_dir());
+        Some(info)
+    }
+
     async fn info(&self) -> AgentInfo {
         let mut info = self.acp.info().await;
         info.capabilities.list_sessions |= self.roots.iter().any(|path| path.is_dir());

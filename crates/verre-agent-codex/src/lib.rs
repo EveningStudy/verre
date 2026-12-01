@@ -102,15 +102,16 @@ impl Agent for CodexAgent {
         "codex"
     }
 
-    async fn info(&self) -> AgentInfo {
-        let mut info = AgentInfo {
+    fn snapshot(&self) -> Option<AgentInfo> {
+        let installed = self
+            .spec
+            .as_ref()
+            .is_some_and(|spec| spec.program.is_file());
+        Some(AgentInfo {
             id: self.id().into(),
             name: "Codex".into(),
             kind: AgentKind::Codex,
-            installed: self
-                .spec
-                .as_ref()
-                .is_some_and(|spec| spec.program.is_file()),
+            installed,
             path: self
                 .spec
                 .as_ref()
@@ -135,10 +136,15 @@ impl Agent for CodexAgent {
                 history_edit: self.history_edit_capabilities(),
                 side_question: false,
             },
-            error: None,
+            error: (!installed).then(|| "Codex executable not found".into()),
             rate_limits: Vec::new(),
             rate_limits_updated_at: None,
-        };
+        })
+    }
+
+    async fn info(&self) -> AgentInfo {
+        let mut info = self.snapshot().unwrap();
+        info.error = None;
         match self.app().await {
             Ok(app) => {
                 info.version = app.version.get().cloned();
@@ -155,8 +161,15 @@ impl Agent for CodexAgent {
                 info.auth = account_info(account.as_ref().ok(), config.as_ref());
                 match account {
                     Ok(_) => info.auth.methods = auth_methods(&app.requirements().await),
+                    Err(error) if error.code == ErrorCode::AuthRequired => {
+                        info.auth.state = AuthState::Required;
+                        info.auth.methods = auth_methods(&app.requirements().await);
+                    }
                     Err(error) => info.error = Some(error.message),
                 }
+            }
+            Err(error) if error.code == ErrorCode::AuthRequired => {
+                info.auth.state = AuthState::Required;
             }
             Err(error) => info.error = Some(error.message),
         }

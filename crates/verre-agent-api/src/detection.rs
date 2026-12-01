@@ -17,6 +17,8 @@ pub fn search_directories() -> Vec<PathBuf> {
             home.join(".npm-global/bin"),
             home.join(".bun/bin"),
             home.join(".cargo/bin"),
+            home.join(".local/share/pnpm"),
+            home.join("Library/pnpm"),
         ]);
         for (variable, default, suffix) in [
             ("NVM_BIN", "", ""),
@@ -24,12 +26,17 @@ pub fn search_directories() -> Vec<PathBuf> {
             ("BUN_INSTALL", ".bun", "bin"),
             ("CARGO_HOME", ".cargo", "bin"),
             ("NPM_CONFIG_PREFIX", ".npm-global", "bin"),
+            ("PNPM_HOME", "", ""),
         ] {
             if let Some(root) = env::var_os(variable)
                 .map(PathBuf::from)
                 .or_else(|| (!default.is_empty()).then(|| home.join(default)))
             {
-                dirs.push(root.join(suffix));
+                dirs.push(if suffix.is_empty() {
+                    root
+                } else {
+                    root.join(suffix)
+                });
             }
         }
         let nvm = env_path("NVM_DIR")
@@ -54,7 +61,75 @@ pub fn search_directories() -> Vec<PathBuf> {
         dirs.push(volta.join("bin"));
         dirs.extend(volta_default_bin(&volta));
     }
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = env::var_os("APPDATA").map(PathBuf::from) {
+            dirs.push(appdata.join("npm"));
+        }
+        if let Some(local) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            dirs.push(local.join("pnpm"));
+        }
+        dirs.extend(windows_registry_path_dirs());
+    }
     dirs.into_iter().filter(|path| path.is_absolute()).collect()
+}
+
+#[cfg(windows)]
+pub fn windows_registry_path_dirs() -> Vec<PathBuf> {
+    use winreg::{enums::*, RegKey};
+
+    let mut dirs = Vec::new();
+    for (hive, subkey) in [
+        (HKEY_CURRENT_USER, r"Environment"),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ),
+    ] {
+        let Ok(key) = RegKey::predef(hive).open_subkey_with_flags(subkey, KEY_READ) else {
+            continue;
+        };
+        let Ok(raw) = key.get_value::<String, _>("Path") else {
+            continue;
+        };
+        for entry in raw.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            let expanded = expand_windows_env(entry);
+            let path = PathBuf::from(expanded);
+            if path.is_absolute() {
+                dirs.push(path);
+            }
+        }
+    }
+    dirs
+}
+
+#[cfg(windows)]
+fn expand_windows_env(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('%') {
+            let name = &after[..end];
+            if !name.is_empty() {
+                if let Ok(value) = env::var(name) {
+                    out.push_str(&value);
+                } else {
+                    out.push('%');
+                    out.push_str(name);
+                    out.push('%');
+                }
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push('%');
+            rest = after;
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn env_path(key: &str) -> Option<PathBuf> {

@@ -280,6 +280,8 @@ pub struct ProjectsResult {
 #[ts(export)]
 pub struct ProjectArchiveResult {
     pub archived_count: u32,
+    #[serde(default)]
+    pub archived_thread_ids: Vec<String>,
 }
 
 /// Parameters for `projects.add`, `projects.remove`, and `projects.archiveThreads`.

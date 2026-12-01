@@ -305,7 +305,7 @@ async fn call(
                 };
             }
             let thread = core.thread(&params.thread_id).await?;
-            if let Some(key) = key {
+            let sent = if let Some(key) = key {
                 let mut stopping = state.stopping.clone();
                 tokio::spawn(async move {
                     tokio::select! {
@@ -317,9 +317,12 @@ async fn call(
                     }
                 })
                 .await
-                .map_err(internal)??;
+                .map_err(internal)??
             } else {
-                thread.send(params.content, None).await?;
+                thread.send(params.content, None).await?
+            };
+            if sent {
+                core.wake_archived_thread(&params.thread_id);
             }
             empty()
         }

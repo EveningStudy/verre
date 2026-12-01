@@ -12,6 +12,7 @@ import {
   MoonIcon,
   PaletteIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
   SlidersHorizontalIcon,
   SmartphoneIcon,
   SunIcon,
@@ -32,6 +33,7 @@ import type {
 import type { RemoteSetParams } from "~/api/bindings/RemoteSetParams";
 import { htmlLangTag, LOCALE_LABELS, LOCALES, useT } from "~/i18n";
 import { useDesktopChrome } from "~/lib/desktopChrome";
+import { isFontFamilyAvailable, isMonospaceFamily } from "~/lib/fonts";
 import { relativeTime, shortVersion } from "~/lib/format";
 import {
   hasPopup,
@@ -52,8 +54,11 @@ import {
   type UsageDisplay,
   setBypassMemoryScope,
   setChatWidth,
+  setCodeWrap,
   setComposerShowContext,
   setComposerShowLimits,
+  setFontMono,
+  setFontSans,
   setFontScale,
   setFontStyle,
   setHideDisabledAgentHistory,
@@ -234,9 +239,8 @@ function AgentsSection() {
             disabled={refreshing}
             onClick={() => {
               setRefreshing(true);
-              client()
-                .request("agents.refresh", {})
-                .then((result) => useStore.setState({ agents: result.agents }))
+              actions
+                .refreshAgents()
                 .catch((error) => toast.error(errorMessage(error)))
                 .finally(() => setRefreshing(false));
             }}
@@ -354,6 +358,7 @@ function AgentCard({
             <span className="text-sm font-medium">{agent.name}</span>
             {agent.version ? <span className="text-xs tabular-nums text-muted-foreground" title={agent.version}>{shortVersion(agent.version)}</span> : null}
             {custom ? <Badge variant="outline">{t("settings.customAgent")}</Badge> : null}
+            {!current.enabled ? <Badge variant="secondary">{t("settings.disabled")}</Badge> : null}
             {agent.installed ? authBadge : <Badge variant="error">{t("settings.notInstalled")}</Badge>}
           </div>
           {provider ? (
@@ -371,7 +376,7 @@ function AgentCard({
         <Switch checked={current.enabled} disabled={readOnly} aria-label={t("settings.enabled")} onCheckedChange={(enabled) => void onSave({ agents: { [agent.id]: { ...current, enabled } } })} />
       </div>
       {agent.installed && agent.rateLimits && agent.rateLimits.length > 0 ? <AgentRateLimits agent={agent} /> : null}
-      {agent.installed && agent.auth.state !== "ok" && agent.auth.methods.length > 0 ? (
+      {agent.installed && (agent.auth.state === "required" || (agent.auth.state !== "ok" && agent.auth.methods.length > 0)) ? (
         <div className={cn("flex flex-col gap-2 px-4 py-2.5", agent.auth.state === "required" && "bg-warning-surface/50")}>
           <span className="text-xs text-muted-foreground">{t(agent.auth.state === "required" ? "composer.signInHint" : "settings.signInOptional", { agent: agent.name })}</span>
           <SignInMethods agent={agent} size="xs" />
@@ -1076,11 +1081,99 @@ function ThreadsSection() {
   );
 }
 
+function FontFamilyInput({
+  label,
+  hint,
+  placeholder,
+  value,
+  requireMonospace,
+  onChange,
+}: {
+  label: string;
+  hint: string;
+  placeholder: string;
+  value: string;
+  requireMonospace?: boolean;
+  onChange: (next: string) => void;
+}) {
+  const t = useT();
+  const [draft, setDraft] = useState(value);
+  const [invalid, setInvalid] = useState(false);
+
+  useEffect(() => {
+    setDraft(value);
+    setInvalid(false);
+  }, [value]);
+
+  const commit = (raw: string) => {
+    const next = raw.trim();
+    if (!next) {
+      setInvalid(false);
+      if (value !== "") onChange("");
+      return;
+    }
+    const ok = isFontFamilyAvailable(next) && (!requireMonospace || isMonospaceFamily(next));
+    setInvalid(!ok);
+    if (ok && next !== value) onChange(next);
+  };
+
+  return (
+    <Row
+      label={label}
+      hint={invalid ? <span className="text-warning-foreground">{t(requireMonospace ? "settings.fontInvalidMono" : "settings.fontInvalid")}</span> : hint}
+    >
+      <div className="flex items-center gap-1.5">
+        <Input
+          value={draft}
+          placeholder={placeholder}
+          aria-label={label}
+          aria-invalid={invalid || undefined}
+          spellCheck={false}
+          maxLength={200}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            if (invalid) setInvalid(false);
+          }}
+          onBlur={() => commit(draft)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") commit(draft);
+            if (event.key === "Escape" && draft !== value) {
+              event.preventDefault();
+              event.stopPropagation();
+              setDraft(value);
+              setInvalid(false);
+            }
+          }}
+          className="h-8 w-44 text-xs sm:w-48"
+        />
+        {value ? (
+          <Button
+            size="icon-xs"
+            variant="ghost-muted"
+            aria-label={t("composer.resetDefault")}
+            title={t("composer.resetDefault")}
+            onClick={() => {
+              setDraft("");
+              setInvalid(false);
+              onChange("");
+            }}
+          >
+            <RotateCcwIcon className="size-3.5" />
+          </Button>
+        ) : null}
+      </div>
+    </Row>
+  );
+}
+
 function AppearanceSection() {
   const t = useT();
   const theme = usePrefs((s) => s.theme);
   const fontStyle = usePrefs((s) => s.fontStyle);
   const fontScale = usePrefs((s) => s.fontScale);
+  const fontSans = usePrefs((s) => s.fontSans);
+  const fontMono = usePrefs((s) => s.fontMono);
+  const codeWrap = usePrefs((s) => s.codeWrap);
   const chatWidth = usePrefs((s) => s.chatWidth);
   const paperGrain = usePrefs((s) => s.paperGrain);
   return (
@@ -1100,6 +1193,11 @@ function AppearanceSection() {
         </Row>
       </Group>
       <ThemeGallery />
+      <Group className="mt-3">
+        <Row label={t("settings.paperGrain")} hint={t("settings.paperGrainHint")}>
+          <Switch checked={paperGrain} aria-label={t("settings.paperGrain")} onCheckedChange={setPaperGrain} />
+        </Row>
+      </Group>
       <SubTitle>{t("settings.readingLayout")}</SubTitle>
       <Group>
         <Row label={t("settings.fontStyle")} hint={t("settings.fontStyleHint")}>
@@ -1121,6 +1219,7 @@ function AppearanceSection() {
               { value: "compact", label: t("settings.fontScale.compact") },
               { value: "default", label: t("settings.fontScale.default") },
               { value: "large", label: t("settings.fontScale.large") },
+              { value: "xlarge", label: t("settings.fontScale.xlarge") },
             ]}
           />
         </Row>
@@ -1135,8 +1234,26 @@ function AppearanceSection() {
             ]}
           />
         </Row>
-        <Row label={t("settings.paperGrain")} hint={t("settings.paperGrainHint")}>
-          <Switch checked={paperGrain} aria-label={t("settings.paperGrain")} onCheckedChange={setPaperGrain} />
+      </Group>
+      <SubTitle>{t("settings.typographyCode")}</SubTitle>
+      <Group>
+        <FontFamilyInput
+          label={t("settings.interfaceFont")}
+          hint={t("settings.interfaceFontHint")}
+          placeholder="Inter, Segoe UI, SF Pro"
+          value={fontSans}
+          onChange={setFontSans}
+        />
+        <FontFamilyInput
+          label={t("settings.codeFont")}
+          hint={t("settings.codeFontHint")}
+          placeholder="JetBrains Mono, Cascadia Mono"
+          value={fontMono}
+          requireMonospace
+          onChange={setFontMono}
+        />
+        <Row label={t("settings.codeWrap")} hint={t("settings.codeWrapHint")}>
+          <Switch checked={codeWrap} aria-label={t("settings.codeWrap")} onCheckedChange={setCodeWrap} />
         </Row>
       </Group>
     </section>

@@ -95,6 +95,33 @@ async fn test() {
     assert!(info.capabilities.history_edit.rollback_conversation);
     assert!(info.capabilities.side_question);
 
+    let mut unauthed = SpawnSpec::new(env::current_exe().unwrap());
+    unauthed
+        .env
+        .insert("FAKE_CLAUDE_MODE".into(), "auth_required".into());
+    let unauthed_info = ClaudeAgent::from_spec(Some(unauthed), temp.path())
+        .info()
+        .await;
+    assert_eq!(unauthed_info.auth.state, verre_proto::AuthState::Required);
+    assert!(unauthed_info.installed);
+    assert_eq!(unauthed_info.error, None);
+
+    let mut crashing = SpawnSpec::new(env::current_exe().unwrap());
+    crashing
+        .env
+        .insert("FAKE_CLAUDE_MODE".into(), "crash_stderr".into());
+    let crashing_info = ClaudeAgent::from_spec(Some(crashing), temp.path())
+        .info()
+        .await;
+    assert!(
+        crashing_info
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("unknown option --bad-flag")),
+        "expected stderr in error, got {:?}",
+        crashing_info.error
+    );
+
     let (sink, mut receiver) = unbounded_channel();
     let session = agent
         .start(
@@ -597,6 +624,26 @@ fn fake(args: &[String]) {
     let mut folded = None;
     let mut checkpoint = Value::Null;
     let mut marker = None;
+    match env::var("FAKE_CLAUDE_MODE").as_deref() {
+        Ok("crash_stderr") => {
+            eprintln!("error: unknown option --bad-flag");
+            std::process::exit(1);
+        }
+        Ok("auth_required") => {
+            let line = io::stdin().lock().lines().next().unwrap().unwrap();
+            let row: Value = serde_json::from_str(&line).unwrap();
+            emit(json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "error",
+                    "request_id": row["request_id"],
+                    "error": "Not logged in · Please run /login"
+                }
+            }));
+            return;
+        }
+        _ => {}
+    }
     for line in io::stdin().lock().lines() {
         let row: Value = serde_json::from_str(&line.unwrap()).unwrap();
         match row["type"].as_str().unwrap() {

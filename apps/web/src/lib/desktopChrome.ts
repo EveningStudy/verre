@@ -79,6 +79,18 @@ export const minimizeWindow = () => invokeWindow("minimize");
 export const toggleMaximizeWindow = () => invokeWindow("toggle_maximize");
 export const closeWindow = () => invokeWindow("close");
 
+export async function setDesktopZoom(factor: number): Promise<boolean> {
+  if (state.chrome === "web") return false;
+  const invoke = window.__TAURI_INTERNALS__?.invoke;
+  if (!invoke) return false;
+  try {
+    await invoke("plugin:webview|set_webview_zoom", { label: "main", value: factor });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function pickSystemFolder(defaultPath?: string): Promise<string | null> {
   if (state.chrome === "web") return null;
   const invoke = window.__TAURI_INTERNALS__?.invoke;

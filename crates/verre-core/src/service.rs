@@ -399,10 +399,26 @@ impl Core {
                 return self.current_auth(agents.clone());
             }
         }
-        let _refresh = self.detection_refresh.lock().await;
+        let guard = self.detection_refresh.lock().await;
+        self.agents_with_lock(refresh, guard).await
+    }
+
+    async fn agents_with_lock(
+        &self,
+        refresh: bool,
+        _lock: tokio::sync::MutexGuard<'_, ()>,
+    ) -> Vec<AgentInfo> {
         if !refresh {
             if let Some(agents) = self.detection.read().unwrap().agents.as_ref() {
                 return self.current_auth(agents.clone());
+            }
+        } else {
+            let settings = self.home.settings();
+            if let Ok(Some((next, retired))) = self.registry().refresh_missing(&settings) {
+                retired.retire();
+                *self.registry.write().unwrap() = Arc::new(next);
+                self.registry_changed.send_replace(());
+                tokio::spawn(async move { retired.shutdown().await });
             }
         }
         let previous = self
@@ -413,7 +429,8 @@ impl Core {
             .clone()
             .unwrap_or_default();
         let mut tasks = tokio::task::JoinSet::new();
-        let mut agents = Vec::new();
+        let mut disabled_agents = Vec::new();
+        let mut seed_map: BTreeMap<String, AgentInfo> = BTreeMap::new();
         let registry = self.registry();
         for agent in registry.all() {
             if self.check_agent_enabled(agent.id()).is_err() {
@@ -421,14 +438,25 @@ impl Core {
                     .iter()
                     .find(|info| info.id == agent.id())
                     .cloned()
+                    .or_else(|| agent.snapshot())
                     .unwrap_or_else(|| crate::registry::disabled_info(agent.id()));
-                agents.push(AgentInfo {
-                    error: Some("Disabled in settings".into()),
+                let entry = AgentInfo {
+                    error: info.error.filter(|msg| msg != "Disabled in settings"),
                     rate_limits: Vec::new(),
                     rate_limits_updated_at: None,
                     ..info
-                });
+                };
+                seed_map.insert(entry.id.clone(), entry.clone());
+                disabled_agents.push(entry);
                 continue;
+            }
+            if let Some(snapshot) = previous
+                .iter()
+                .find(|info| info.id == agent.id())
+                .cloned()
+                .or_else(|| agent.snapshot())
+            {
+                seed_map.insert(snapshot.id.clone(), snapshot);
             }
             let agent = agent.clone();
             let Ok(guard) = registry.enter(agent.id(), true).await else {
@@ -439,9 +467,33 @@ impl Core {
                 agent.info().await
             });
         }
+        let stream_progress = !refresh
+            && previous.is_empty()
+            && tasks.len() > 1
+            && seed_map.values().any(|info| info.installed);
+        if stream_progress {
+            let mut seeded: Vec<_> = seed_map.values().cloned().collect();
+            for info in &mut seeded {
+                self.merge_agent_rate_limits(info);
+            }
+            let seeded = self.current_auth(seeded);
+            self.publish(ServerEvent::AgentsUpdated { agents: seeded });
+        }
+        let mut agents = disabled_agents;
         while let Some(result) = tasks.join_next().await {
             match result {
-                Ok(info) => agents.push(info),
+                Ok(info) => {
+                    if stream_progress && !tasks.is_empty() && info.installed {
+                        seed_map.insert(info.id.clone(), info.clone());
+                        let mut partial: Vec<_> = seed_map.values().cloned().collect();
+                        for entry in &mut partial {
+                            self.merge_agent_rate_limits(entry);
+                        }
+                        let partial = self.current_auth(partial);
+                        self.publish(ServerEvent::AgentsUpdated { agents: partial });
+                    }
+                    agents.push(info);
+                }
                 Err(error) => self.home.log(&format!("Agent detection failed: {error}")),
             }
         }
@@ -544,16 +596,44 @@ impl Core {
     }
 
     pub(crate) async fn agent_info(&self, id: &str) -> Result<AgentInfo> {
-        self.agents(false)
-            .await
-            .into_iter()
-            .find(|agent| agent.id == id)
-            .ok_or_else(|| {
-                AgentError::new(
-                    ErrorCode::AgentUnavailable,
-                    format!("Agent unavailable: {id}"),
-                )
-            })
+        if let Some(info) = self
+            .detection
+            .read()
+            .unwrap()
+            .agents
+            .as_ref()
+            .and_then(|agents| agents.iter().find(|agent| agent.id == id).cloned())
+        {
+            return Ok(self.current_auth(vec![info]).pop().unwrap());
+        }
+        if let Ok(guard) = self.detection_refresh.try_lock() {
+            return self
+                .agents_with_lock(false, guard)
+                .await
+                .into_iter()
+                .find(|agent| agent.id == id)
+                .ok_or_else(|| {
+                    AgentError::new(
+                        ErrorCode::AgentUnavailable,
+                        format!("Agent unavailable: {id}"),
+                    )
+                });
+        }
+        if self.check_agent_enabled(id).is_err() {
+            let info = self
+                .registry()
+                .get(id)
+                .ok()
+                .and_then(|agent| agent.snapshot())
+                .unwrap_or_else(|| crate::registry::disabled_info(id));
+            return Ok(info);
+        }
+        let registry = self.registry();
+        let agent = registry.get(id)?;
+        let _guard = registry.enter(id, true).await?;
+        let mut info = agent.info().await;
+        self.merge_agent_rate_limits(&mut info);
+        Ok(self.current_auth(vec![info]).pop().unwrap())
     }
 
     pub async fn authenticate(&self, params: AuthenticateParams) -> Result<AuthenticateResult> {
@@ -869,9 +949,13 @@ impl Core {
             self.voice.unload().await;
         }
         if let Some((next, retired)) = replacement {
+            let prior_agents = self.detection.read().unwrap().agents.clone();
             retired.retire();
             *self.registry.write().unwrap() = Arc::new(next);
-            *self.detection.write().unwrap() = Detection::default();
+            *self.detection.write().unwrap() = Detection {
+                agents: prior_agents,
+                ..Detection::default()
+            };
             self.registry_changed.send_replace(());
             self.home.change_state(|state| state.options.clear())?;
             tokio::spawn(async move { retired.shutdown().await });
@@ -888,7 +972,9 @@ impl Core {
                     thread.title.clone_from(title);
                 }
                 if let Some(archived) = overlay.archived {
-                    thread.archived = archived;
+                    if !archived || overlay.archived_at.is_none_or(|at| thread.updated_at <= at) {
+                        thread.archived = archived;
+                    }
                 }
                 if let Some(pinned) = overlay.pinned {
                     thread.pinned = pinned;
@@ -947,13 +1033,20 @@ impl Core {
         }
         let archive_changed = params.archived.is_some();
         let title_changed = params.title.is_some();
+        let current_updated_at = match (&existing, &actor) {
+            (Some(thread), Some(live)) => thread.updated_at.max(live.updated_at()),
+            (Some(thread), None) => thread.updated_at,
+            (None, Some(live)) => live.updated_at(),
+            (None, None) => 0,
+        };
         self.home.change_state(|state| {
             let overlay = state.threads.entry(params.thread_id.clone()).or_default();
             if params.title.is_some() {
                 overlay.title = params.title;
             }
-            if params.archived.is_some() {
-                overlay.archived = params.archived;
+            if let Some(archived) = params.archived {
+                overlay.archived = Some(archived);
+                overlay.archived_at = archived.then_some(current_updated_at);
             }
             if params.pinned.is_some() {
                 overlay.pinned = params.pinned;
@@ -1020,7 +1113,10 @@ impl Core {
             })
             .collect();
         if candidates.is_empty() {
-            return Ok(ProjectArchiveResult { archived_count: 0 });
+            return Ok(ProjectArchiveResult {
+                archived_count: 0,
+                archived_thread_ids: Vec::new(),
+            });
         }
 
         let ids = self.home.change_state(|state| {
@@ -1028,15 +1124,19 @@ impl Core {
                 .into_iter()
                 .filter_map(|thread| {
                     let overlay = state.threads.entry(thread.id.clone()).or_default();
-                    if overlay.pinned == Some(true) || overlay.archived == Some(true) {
+                    let currently_archived = overlay.archived == Some(true)
+                        && overlay.archived_at.is_none_or(|at| thread.updated_at <= at);
+                    if overlay.pinned == Some(true) || currently_archived {
                         return None;
                     }
                     overlay.archived = Some(true);
+                    overlay.archived_at = Some(thread.updated_at);
                     Some(thread)
                 })
                 .collect::<Vec<_>>()
         })?;
         let archived_count = ids.len().try_into().unwrap_or(u32::MAX);
+        let archived_thread_ids: Vec<String> = ids.iter().map(|thread| thread.id.clone()).collect();
         if archived_count != 0 {
             self.project_refresh_requested
                 .store(true, Ordering::Release);
@@ -1054,7 +1154,48 @@ impl Core {
                 }
             }
         }
-        Ok(ProjectArchiveResult { archived_count })
+        Ok(ProjectArchiveResult {
+            archived_count,
+            archived_thread_ids,
+        })
+    }
+
+    pub(crate) fn wake_archived_thread(&self, thread_id: &str) {
+        let is_archived = self.home.read_state(|state| {
+            state
+                .threads
+                .get(thread_id)
+                .is_some_and(|overlay| overlay.archived == Some(true))
+        });
+        if !is_archived {
+            return;
+        }
+        let cleared = self
+            .home
+            .change_state(|state| {
+                let Some(overlay) = state.threads.get_mut(thread_id) else {
+                    return false;
+                };
+                if overlay.archived != Some(true) {
+                    return false;
+                }
+                overlay.archived = None;
+                overlay.archived_at = None;
+                true
+            })
+            .unwrap_or(false);
+        if !cleared {
+            return;
+        }
+        self.project_refresh_requested
+            .store(true, Ordering::Release);
+        if let Some(actor) = self.sessions.get(thread_id) {
+            actor.overlay_changed();
+        } else if let Ok(Some(existing)) = self.store.get(thread_id) {
+            self.publish(ServerEvent::ThreadsUpserted {
+                threads: vec![self.overlay(existing)],
+            });
+        }
     }
 
     pub fn threads(&self, params: ThreadsListParams) -> Result<ThreadsListResult> {
@@ -1944,6 +2085,96 @@ mod tests {
                 .iter()
                 .all(|choice| choice.value != "turbo"));
         }
+    }
+
+    #[test]
+    fn archive_wakes_on_new_activity_and_returns_archived_ids() {
+        let root = tempfile::tempdir().unwrap();
+        let project = files::normalize(root.path());
+        let cwd = project.to_string_lossy().into_owned();
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let core = Core::new(home, Registry::default());
+        let make = |updated_at: i64| {
+            summary(
+                "claude",
+                SessionRecord {
+                    native_id: "smart-archive".into(),
+                    title: "Smart archive".into(),
+                    preview: None,
+                    cwd: Some(project.clone()),
+                    created_at: Some(10),
+                    updated_at,
+                    source: ThreadSource::Cli,
+                    origin: None,
+                    model: None,
+                    resumable: true,
+                    parent_native_id: None,
+                    internal: false,
+                },
+            )
+        };
+        let initial = make(100);
+        core.store
+            .index(
+                &initial,
+                Some("m1"),
+                &crate::links::Projection {
+                    messages: vec!["needleword".into()],
+                    prompt: Some("needleword".into()),
+                    calls: Vec::new(),
+                },
+                &initial.title,
+            )
+            .unwrap();
+
+        let batch = core
+            .archive_project_threads(ProjectAddParams { path: cwd.clone() })
+            .unwrap();
+        assert_eq!(batch.archived_count, 1);
+        assert_eq!(batch.archived_thread_ids, vec![initial.id.clone()]);
+        assert!(core.overlay(initial.clone()).archived);
+        assert!(core
+            .threads(ThreadsListParams::default())
+            .unwrap()
+            .threads
+            .is_empty());
+        assert!(core
+            .search(verre_proto::rpc::SearchParams {
+                query: "needleword".into(),
+                limit: None,
+                include_hidden: None,
+            })
+            .unwrap()
+            .hits
+            .is_empty());
+
+        let woken = make(200);
+        core.store.mark(&woken, None, "m2", &woken.title).unwrap();
+        assert!(!core.overlay(woken.clone()).archived);
+        assert_eq!(
+            core.threads(ThreadsListParams::default())
+                .unwrap()
+                .threads
+                .len(),
+            1
+        );
+        assert_eq!(
+            core.search(verre_proto::rpc::SearchParams {
+                query: "needleword".into(),
+                limit: None,
+                include_hidden: None,
+            })
+            .unwrap()
+            .hits
+            .len(),
+            1
+        );
+
+        let rebatch = core
+            .archive_project_threads(ProjectAddParams { path: cwd })
+            .unwrap();
+        assert_eq!(rebatch.archived_count, 1);
+        assert!(core.overlay(woken).archived);
     }
 
     struct StubUpdater;

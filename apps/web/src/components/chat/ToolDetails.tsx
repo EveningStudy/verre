@@ -121,14 +121,14 @@ export function DiffBlock({ block, bare }: { block: Extract<ToolContent, { type:
         </span>
       </div>
       )}
-      <div className={cn(mono, "max-h-96 overflow-auto py-1")}>
+      <div className="max-h-96 overflow-auto py-1 font-mono text-[length:var(--chat-code-size,0.78rem)] leading-relaxed">
         {lines.map((line, index) => {
           const html = line.kind === "hunk" || !highlight ? null : highlight(line.text, lang);
           return (
             <div
               key={index}
               className={cn(
-                "flex min-w-max",
+                "code-wrap-block flex min-w-max",
                 line.kind === "add" && "bg-diff-addition",
                 line.kind === "del" && "bg-diff-deletion",
                 line.kind === "hunk" && "my-0.5 bg-info/6 text-info-foreground",
@@ -143,9 +143,9 @@ export function DiffBlock({ block, bare }: { block: Extract<ToolContent, { type:
                 {line.kind === "add" ? "+" : line.kind === "del" ? "−" : ""}
               </span>
               {html ? (
-                <span className="whitespace-pre pe-4" dangerouslySetInnerHTML={{ __html: html || " " }} />
+                <span className="code-wrap-line min-w-0 whitespace-pre pe-4" dangerouslySetInnerHTML={{ __html: html || " " }} />
               ) : (
-                <span className="whitespace-pre pe-4">{line.text || " "}</span>
+                <span className="code-wrap-line min-w-0 whitespace-pre pe-4">{line.text || " "}</span>
               )}
             </div>
           );

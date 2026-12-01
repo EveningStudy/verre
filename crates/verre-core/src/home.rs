@@ -60,6 +60,8 @@ pub(crate) struct Device {
 pub(crate) struct ThreadOverlay {
     pub title: Option<String>,
     pub archived: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
     #[serde(default)]

@@ -474,6 +474,38 @@ impl Agent for AcpAgent {
         &self.id
     }
 
+    fn snapshot(&self) -> Option<AgentInfo> {
+        let spec = self.resolved_spec();
+        let installed = spec.is_ok();
+        let path = spec
+            .ok()
+            .map(|spec| spec.program.to_string_lossy().into_owned());
+        Some(AgentInfo {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            kind: AgentKind::Acp,
+            installed,
+            path,
+            version: self.version.get().cloned().flatten(),
+            auth: AgentAuth {
+                state: AuthState::Unknown,
+                methods: Vec::new(),
+                account: None,
+                provider: None,
+                endpoint: None,
+            },
+            capabilities: AgentCapabilities {
+                mid_turn_input: self.steering,
+                history_edit: self.history_edit_capabilities(),
+                ..AgentCapabilities::default()
+            },
+            error: (!installed)
+                .then(|| format!("ACP binary not found: {}", self.spec.program.display())),
+            rate_limits: Vec::new(),
+            rate_limits_updated_at: None,
+        })
+    }
+
     async fn info(&self) -> AgentInfo {
         let spec = self.resolved_spec();
         let installed = spec.is_ok();

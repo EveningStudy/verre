@@ -38,7 +38,7 @@ import {
   setBrowserBadge,
   unlockNotificationAudio,
 } from "~/lib/notifications";
-import { connectPrefs, type Filters, flushPrefs, getPrefs, type PrefsData, resolvedLanguage, sanitizeFilters, savePrefs, setSidebarCollapsed, usePrefs } from "./prefs";
+import { connectPrefs, type Filters, flushPrefs, getPrefs, getStoredUnreadCompleted, type PrefsData, resolvedLanguage, sanitizeFilters, savePrefs, saveUnreadCompleted, setSidebarCollapsed, usePrefs } from "./prefs";
 import { errorMessage, toast } from "./toast";
 
 export interface OpenThread {
@@ -116,6 +116,7 @@ interface State {
   detachPrompt: { threadId: string; message: string } | null;
   app: AppInfo | null;
   agents: AgentInfo[];
+  agentsLoading: boolean;
   projects: Project[];
   settings: Settings | null;
   threads: Record<string, ThreadSummary>;
@@ -192,6 +193,7 @@ export const useStore = create<State>(() => ({
   detachPrompt: null,
   app: null,
   agents: [],
+  agentsLoading: true,
   projects: [],
   settings: null,
   threads: {},
@@ -211,7 +213,7 @@ export const useStore = create<State>(() => ({
   threadsCursor: null,
   projectCursors: {},
   loadingMore: false,
-  unreadCompleted: {},
+  unreadCompleted: getStoredUnreadCompleted(),
   gitStatus: {},
   worktrees: {},
   voice: null,
@@ -276,7 +278,10 @@ function noticeCompletion(thread: ThreadSummary) {
   const notif = resolvedNotificationSettings(get().settings);
   const visible = isThreadVisible(thread.id);
   if (!visible && !get().unreadCompleted[thread.id]) {
-    set({ unreadCompleted: { ...get().unreadCompleted, [thread.id]: true } });
+    badgeClearedOnFocus = false;
+    const unreadCompleted = { ...get().unreadCompleted, [thread.id]: true };
+    set({ unreadCompleted });
+    saveUnreadCompleted(unreadCompleted);
   }
   if (notif.onComplete && (!notif.backgroundOnly || !visible)) {
     alertThread(thread, "complete", "notify.finished");
@@ -304,6 +309,7 @@ function clearUnread(threadId: string) {
   const unreadCompleted = { ...get().unreadCompleted };
   delete unreadCompleted[threadId];
   set({ unreadCompleted });
+  saveUnreadCompleted(unreadCompleted);
 }
 
 function mergeSummaries(threads: ThreadSummary[]) {
@@ -371,12 +377,21 @@ function handleEvent(event: ServerEvent) {
       break;
     case "threads.removed": {
       const threads = { ...get().threads };
-      for (const id of event.data.threadIds) delete threads[id];
-      set({ threads });
+      const unreadCompleted = { ...get().unreadCompleted };
+      let unreadChanged = false;
+      for (const id of event.data.threadIds) {
+        delete threads[id];
+        if (unreadCompleted[id]) {
+          delete unreadCompleted[id];
+          unreadChanged = true;
+        }
+      }
+      set(unreadChanged ? { threads, unreadCompleted } : { threads });
+      if (unreadChanged) saveUnreadCompleted(unreadCompleted);
       break;
     }
     case "agents.updated":
-      set({ agents: event.data.agents });
+      set({ agents: event.data.agents, agentsLoading: false });
       break;
     case "projects.updated":
       set({ projects: event.data.projects });
@@ -430,18 +445,40 @@ async function loadThreads() {
   for (const { summary } of Object.values(open)) if (inProgress(summary)) map[summary.id] ??= summary;
   for (const thread of page.threads) if (!isExcludedCodexThread(thread)) map[thread.id] = thread;
   for (const thread of active.threads) if (!isExcludedCodexThread(thread)) map[thread.id] ??= thread;
+  for (const [id, flag] of Object.entries(get().unreadCompleted)) {
+    if (flag && get().threads[id]) map[id] ??= get().threads[id]!;
+  }
   set({ threads: map, threadsLoaded: true, threadsCursor: page.nextCursor, projectCursors: {} });
+}
+
+let agentsInflight: Promise<AgentInfo[]> | null = null;
+
+function fetchAgents(refresh: boolean): Promise<AgentInfo[]> {
+  if (!refresh && agentsInflight) return agentsInflight;
+  set({ agentsLoading: true });
+  const promise = client()
+    .request(refresh ? "agents.refresh" : "agents.list", {})
+    .then(({ agents }) => {
+      set({ agents, agentsLoading: false });
+      return agents;
+    })
+    .finally(() => {
+      if (agentsInflight === promise) agentsInflight = null;
+      set({ agentsLoading: false });
+    });
+  if (!refresh) agentsInflight = promise;
+  return promise;
 }
 
 async function loadLists() {
   const api = client();
-  const [agents, projects, settings, voice] = await Promise.all([
-    api.request("agents.list", {}),
+  void fetchAgents(false).catch((error) => toast.error(errorMessage(error)));
+  const [projects, settings, voice] = await Promise.all([
     api.request("projects.list", {}),
     api.request("settings.get", {}).catch(() => null),
     api.request("voice.status", {}).catch(() => null),
   ]);
-  set({ agents: agents.agents, projects: projects.projects, ...(settings ? { settings } : {}), ...(voice ? { voice } : {}) });
+  set({ projects: projects.projects, ...(settings ? { settings } : {}), ...(voice ? { voice } : {}) });
   await loadThreads();
 }
 
@@ -449,10 +486,14 @@ export function isCatalogStub(thread: Pick<ThreadSummary, "origin">) {
   return !!thread.origin?.startsWith("Codex desktop catalog (");
 }
 
-export function isActiveRootThread(thread: ThreadSummary, filters: Pick<Filters, "showArchived" | "showInternal">) {
+export function isActiveRootThread(
+  thread: ThreadSummary,
+  filters: Pick<Filters, "showArchived" | "showInternal">,
+  unreadCompleted: Record<string, boolean> = get().unreadCompleted,
+) {
   return (
     !thread.parent &&
-    needsThreadAttention(thread) &&
+    (needsThreadAttention(thread) || !!unreadCompleted[thread.id]) &&
     !isCatalogStub(thread) &&
     (BUSY.has(thread.status) || filters.showArchived || !thread.archived) &&
     (thread.live || !thread.internal || filters.showInternal)
@@ -507,7 +548,11 @@ async function loadPrefs() {
     .catch(() => undefined);
   if (remote === undefined) return;
   const prefs = connectPrefs(remote, (prefs) => api.request("prefs.set", { prefs: prefs as never }));
-  set({ projectExpanded: prefs.projectExpanded ?? get().projectExpanded, filters: sanitizeFilters(prefs.filters) });
+  set({
+    projectExpanded: prefs.projectExpanded ?? get().projectExpanded,
+    filters: sanitizeFilters(prefs.filters),
+    unreadCompleted: { ...getStoredUnreadCompleted(), ...get().unreadCompleted },
+  });
   prefsLoaded = true;
 }
 
@@ -524,13 +569,15 @@ async function syncLists() {
 let started = false;
 let updateCheckTimer: ReturnType<typeof setTimeout> | null = null;
 let updateCheckDone = false;
+let badgeClearedOnFocus = false;
 let lastBadgeCount: number | null = null;
 
 function syncBadge() {
   const { app, threads, unreadCompleted, settings, connection } = get();
   if (!app) return;
   const notif = resolvedNotificationSettings(settings);
-  const count = computeBadgeCount(threads, unreadCompleted, notif);
+  const effectiveUnread = notif.badgeClear === "on_window_focus" && badgeClearedOnFocus ? {} : unreadCompleted;
+  const count = computeBadgeCount(threads, effectiveUnread, notif);
   if (lastBadgeCount === count) return;
   lastBadgeCount = count;
   if (!app.remoteClient && connection === "open") {
@@ -597,8 +644,10 @@ export function startSync() {
     if (document.hidden) return;
     const notif = resolvedNotificationSettings(get().settings);
     if (notif.badgeClear === "on_window_focus") {
-      if (Object.keys(get().unreadCompleted).length > 0) set({ unreadCompleted: {} });
-      return;
+      if (!badgeClearedOnFocus) {
+        badgeClearedOnFocus = true;
+        syncBadge();
+      }
     }
     const route = get().route;
     if (route.view === "thread") clearUnread(route.threadId);
@@ -656,6 +705,7 @@ function sidebarOrder() {
       (thread) =>
         !thread.parent &&
         !needsThreadAttention(thread) &&
+        !get().unreadCompleted[thread.id] &&
         (prefs.sidebarScope === "all" || thread.source === "verre") &&
         (filters.showArchived || !thread.archived) &&
         (filters.agentIds.length === 0 || filters.agentIds.includes(thread.agentId)) &&
@@ -993,12 +1043,14 @@ export const actions = {
     }
   },
 
-  async updateThread(threadId: string, patch: { title?: string; archived?: boolean; pinned?: boolean }) {
+  async updateThread(threadId: string, patch: { title?: string; archived?: boolean; pinned?: boolean }): Promise<boolean> {
     try {
       const { thread } = await client().request("threads.update", { threadId, ...patch });
       mergeSummaries([thread]);
+      return true;
     } catch (error) {
       toast.error(errorMessage(error));
+      return false;
     }
   },
 
@@ -1168,8 +1220,24 @@ export const actions = {
     }
   },
 
+  refreshAgents() {
+    return fetchAgents(true);
+  },
+
   async archiveProjectThreads(path: string) {
-    return (await client().request("projects.archiveThreads", { path })).archivedCount;
+    return client().request("projects.archiveThreads", { path });
+  },
+
+  async setThreadsArchived(threadIds: string[], archived: boolean) {
+    try {
+      for (let i = 0; i < threadIds.length; i += 8) {
+        const chunk = threadIds.slice(i, i + 8);
+        const results = await Promise.all(chunk.map((threadId) => client().request("threads.update", { threadId, archived })));
+        mergeSummaries(results.map((r) => r.thread));
+      }
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
   },
   /** Resolves to false when the folder stays listed because sessions still point at it. */
   async removeProject(path: string) {

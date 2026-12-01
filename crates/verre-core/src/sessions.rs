@@ -436,6 +436,10 @@ impl Thread {
         self.state.lock().unwrap().session.is_some()
     }
 
+    pub(crate) fn updated_at(&self) -> i64 {
+        self.state.lock().unwrap().summary.updated_at
+    }
+
     pub(crate) fn history_reload_needed(&self) -> bool {
         self.state.lock().unwrap().history_reload_needed
     }
@@ -937,13 +941,13 @@ impl Thread {
         self: &Arc<Self>,
         content: Vec<ContentBlock>,
         attempt: Option<(String, String)>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let _operation = self.operations.lock().await;
         if attempt
             .as_ref()
             .is_some_and(|key| self.state.lock().unwrap().accepted_sends.contains(key))
         {
-            return Ok(());
+            return Ok(false);
         }
         let core = self.core();
         let agent_id = self.state.lock().unwrap().summary.agent_id.clone();
@@ -973,13 +977,13 @@ impl Thread {
                 state.record_send(attempt);
                 let messages = state.queue.iter().cloned().collect();
                 state.emit(&core, ThreadEvent::Queue { messages });
-                return Ok(());
+                return Ok(true);
             }
         }
         let session = self.attach(None).await?;
         self.send_now(&core, session, content).await?;
         self.state.lock().unwrap().record_send(attempt);
-        Ok(())
+        Ok(true)
     }
 
     async fn send_now(

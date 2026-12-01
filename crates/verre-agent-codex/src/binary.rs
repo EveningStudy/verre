@@ -63,16 +63,23 @@ fn resolve(path: &Path) -> Option<PathBuf> {
     [
         directory.join("node_modules"),
         directory.join("../lib/node_modules"),
+        directory.join("global/5/node_modules"),
     ]
     .into_iter()
     .find_map(|npm| {
         let wrapper = npm.join("@openai/codex");
+        let real_siblings = wrapper
+            .canonicalize()
+            .ok()
+            .and_then(|actual| actual.parent()?.parent().map(Path::to_path_buf));
         [
-            wrapper.join("node_modules").join(&package),
-            npm.join(&package),
-            wrapper,
+            Some(wrapper.join("node_modules").join(&package)),
+            Some(npm.join(&package)),
+            real_siblings.map(|root| root.join(&package)),
+            Some(wrapper),
         ]
         .into_iter()
+        .flatten()
         .find_map(|root| {
             root.join(&relative)
                 .canonicalize()

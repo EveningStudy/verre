@@ -18,6 +18,7 @@ import {
   PinOffIcon,
   ScrollTextIcon,
   SquareArrowOutUpRightIcon,
+  SquarePenIcon,
   SquareTerminalIcon,
   UnplugIcon,
 } from "lucide-react";
@@ -429,10 +430,28 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
               {summary.pinned ? <PinOffIcon /> : <PinIcon />}
               {summary.pinned ? t("thread.unpin") : t("thread.pin")}
             </MenuItem>
-            <MenuItem onClick={() => void actions.updateThread(threadId, { archived: !summary.archived })}>
+            <MenuItem
+              onClick={() => {
+                const next = !summary.archived;
+                void actions.updateThread(threadId, { archived: next }).then((ok) => {
+                  if (ok && next) {
+                    toast.info(t("thread.archivedToast"), {
+                      label: t("common.undo"),
+                      onClick: () => void actions.updateThread(threadId, { archived: false }),
+                    });
+                  }
+                });
+              }}
+            >
               {summary.archived ? <ArchiveRestoreIcon /> : <ArchiveIcon />}
               {summary.archived ? t("thread.unarchive") : t("thread.archive")}
             </MenuItem>
+            {cwd && !quickChat ? (
+              <MenuItem onClick={() => actions.navigate({ view: "new", projectPath: cwd, agentId: null })}>
+                <SquarePenIcon />
+                <span className="min-w-0 truncate">{t("sidebar.newThreadIn", { name: projectLabel ?? basename(cwd) })}</span>
+              </MenuItem>
+            ) : null}
             {agent?.capabilities.fork.whole && summary.resumable ? (
               <MenuItem disabled={!idle} onClick={() => void actions.forkThread(threadId)}>
                 <GitForkIcon />

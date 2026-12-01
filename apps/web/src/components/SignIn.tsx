@@ -9,6 +9,13 @@ import { errorMessage, toast } from "~/state/toast";
 import { Button } from "./ui/button";
 import { Spinner } from "./ui/primitives";
 
+function terminalSignInCommand(agent: AgentInfo): string | null {
+  if (agent.id === "claude") return "claude auth login";
+  if (agent.id === "codex") return "codex login";
+  if (agent.id === "kiro") return "kiro-cli login";
+  if (agent.id === "devin") return "devin auth login";
+  return null;
+}
 /** The agent's own sign-in methods. A device-code flow returns a link and a code that the user
  * finishes elsewhere; we show them and wait until the agent reports that it is signed in. */
 export function SignInMethods({ agent, size = "sm", onDone }: { agent: AgentInfo; size?: "sm" | "xs"; onDone?: () => void }) {
@@ -85,6 +92,50 @@ export function SignInMethods({ agent, size = "sm", onDone }: { agent: AgentInfo
           {checking ? <Spinner className="size-3.5" /> : <RefreshCwIcon />}
           {t("signin.check")}
         </Button>
+      </div>
+    );
+  }
+
+  if (agent.auth.methods.length === 0) {
+    const command = terminalSignInCommand(agent);
+    return (
+      <div className="flex min-w-0 flex-col gap-2">
+        {command ? <p className="text-xs text-muted-foreground">{t("signin.terminalHint")}</p> : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {command ? (
+            <div className="inline-flex items-center gap-1.5 rounded-md border bg-background/80 px-2.5 py-1 font-mono text-xs">
+              <span>{command}</span>
+              <button
+                type="button"
+                aria-label={t("common.copy")}
+                onClick={() => {
+                  void copyText(command).then(() => {
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 1200);
+                  });
+                }}
+                className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                {copied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
+              </button>
+            </div>
+          ) : null}
+          <Button
+            size={size}
+            variant="outline"
+            disabled={checking}
+            onClick={() =>
+              void refresh()
+                .then((ok) => {
+                  if (ok) onDone?.();
+                })
+                .catch((error) => toast.error(errorMessage(error)))
+            }
+          >
+            {checking ? <Spinner className="size-3.5" /> : <RefreshCwIcon />}
+            {t("signin.check")}
+          </Button>
+        </div>
       </div>
     );
   }

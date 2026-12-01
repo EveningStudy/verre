@@ -27,16 +27,7 @@ fn binary_name(command: &str) -> String {
 }
 
 fn on_path(command: &str) -> Option<PathBuf> {
-    #[cfg(windows)]
-    let mut dirs = search_directories();
-    #[cfg(not(windows))]
     let dirs = search_directories();
-    #[cfg(windows)]
-    if let Some(appdata) = env::var_os("APPDATA") {
-        dirs.push(PathBuf::from(appdata).join("npm"));
-    }
-    #[cfg(all(feature = "acp", windows))]
-    dirs.extend(windows_registry_path_dirs());
     find_in_dirs(command, &dirs)
 }
 
@@ -53,67 +44,18 @@ fn find_in_dirs(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
-#[cfg(all(feature = "acp", windows))]
-fn windows_registry_path_dirs() -> Vec<PathBuf> {
-    use winreg::{enums::*, RegKey};
-
-    let mut dirs = Vec::new();
-    for (hive, subkey) in [
-        (HKEY_CURRENT_USER, r"Environment"),
-        (
-            HKEY_LOCAL_MACHINE,
-            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
-        ),
-    ] {
-        let Ok(key) = RegKey::predef(hive).open_subkey_with_flags(subkey, KEY_READ) else {
-            continue;
-        };
-        let Ok(raw) = key.get_value::<String, _>("Path") else {
-            continue;
-        };
-        for entry in raw.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-            let expanded = expand_windows_env(entry);
-            let path = PathBuf::from(expanded);
-            if path.is_absolute() {
-                dirs.push(path);
-            }
-        }
-    }
-    dirs
-}
-
-#[cfg(all(feature = "acp", windows))]
-fn expand_windows_env(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find('%') {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        if let Some(end) = after.find('%') {
-            let name = &after[..end];
-            if !name.is_empty() {
-                if let Ok(value) = env::var(name) {
-                    out.push_str(&value);
-                } else {
-                    out.push('%');
-                    out.push_str(name);
-                    out.push('%');
-                }
-            }
-            rest = &after[end + 1..];
-        } else {
-            out.push('%');
-            rest = after;
-            break;
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
 #[cfg(feature = "claude")]
 pub(super) fn claude() -> Option<PathBuf> {
     on_path("claude").or_else(claude_desktop)
+}
+
+#[cfg(feature = "claude")]
+pub(super) fn on_path_or_claude(command: &str) -> Option<PathBuf> {
+    if command.eq_ignore_ascii_case("claude") || command.eq_ignore_ascii_case("claude.exe") {
+        claude()
+    } else {
+        on_path(command)
+    }
 }
 
 #[cfg(feature = "claude")]

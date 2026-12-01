@@ -50,6 +50,10 @@ const JOIN: &str = "threads t LEFT JOIN links l ON l.child=t.id";
 const VISIBLE_HISTORY: &str = "NOT (t.agent='codex' AND (t.source='cloud'
     OR coalesce(t.summary->>'origin','') IN
         ('chatgpt','Codex desktop catalog (cloud)','Codex desktop catalog (remote)')))";
+const EFFECTIVE_ARCHIVED: &str = "CASE
+    WHEN o.value->>'archived' = 1 AND o.value->>'archived_at' IS NOT NULL AND t.updated > (o.value->>'archived_at') THEN t.archived
+    ELSE coalesce(o.value->>'archived', t.archived)
+END";
 
 #[derive(Default)]
 pub(crate) struct Changes {
@@ -174,7 +178,7 @@ impl Index {
             .prepare_cached(&format!(
                 "WITH project_threads AS (
                 SELECT t.cwd, t.updated, l.child IS NULL AND t.internal=0
-                    AND NOT coalesce(o.value->>'archived',t.archived) AS root
+                    AND NOT ({EFFECTIVE_ARCHIVED}) AS root
                 FROM threads t LEFT JOIN links l ON l.child=t.id
                 LEFT JOIN json_each(?1) o ON o.key=t.id
                 WHERE t.cwd IS NOT NULL AND {VISIBLE_HISTORY}
@@ -204,7 +208,7 @@ impl Index {
         let mut stmt = conn.prepare_cached(&format!(
             "WITH f AS (SELECT ?1 AS v), overlay AS (SELECT key, value FROM json_each(?2))
              SELECT {SUMMARY} FROM {JOIN} CROSS JOIN f LEFT JOIN overlay o ON o.key=t.id
-             WHERE (f.v->>'archived' OR NOT coalesce(o.value->>'archived',t.archived))
+             WHERE (f.v->>'archived' OR NOT ({EFFECTIVE_ARCHIVED}))
                AND (f.v->>'cwd' IS NULL OR t.cwd=f.v->>'cwd')
                AND (f.v->>'agents' IS NULL OR t.agent IN (SELECT value FROM json_each(f.v,'$.agents')))
                AND (f.v->>'sources' IS NULL OR t.source IN (SELECT value FROM json_each(f.v,'$.sources')))
@@ -515,7 +519,7 @@ impl Index {
              SELECT {SUMMARY}, best.snippet FROM best JOIN threads t ON t.id=best.thread
              LEFT JOIN links l ON l.child=t.id
              LEFT JOIN json_each(?2) o ON o.key=t.id
-             WHERE NOT coalesce(o.value->>'archived',t.archived)
+             WHERE NOT ({EFFECTIVE_ARCHIVED})
              AND (?3 IS NULL OR t.agent=?3) AND (?4 IS NULL OR l.parent=?4)
              AND {VISIBLE_HISTORY}
              ORDER BY best.score, t.updated DESC, t.id"
