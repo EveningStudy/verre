@@ -62,7 +62,7 @@ import {
   MenuTrigger,
   Tip,
 } from "../ui/overlay";
-import { Kbd, Spinner } from "../ui/primitives";
+import { Spinner } from "../ui/primitives";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
 import { VerreMark } from "../VerreMark";
 
@@ -1407,30 +1407,29 @@ export function SidebarContent() {
           </Tip>
         </div>
         <div className="flex shrink-0 flex-col gap-1 px-2 pb-2">
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => useStore.setState({ paletteOpen: true })}
-              className={cn(
-                rowBase,
-                "h-8 min-w-0 flex-1 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:bg-sidebar-row-active",
-              )}
-            >
-              <SearchIcon className="size-4 shrink-0 text-sidebar-muted-foreground" />
-              <span className="min-w-0 flex-1 truncate font-medium">{t("sidebar.search")}</span>
-              <Kbd className="pointer-coarse:hidden">{isMac ? "⌘K" : "Ctrl K"}</Kbd>
-            </button>
+          <div className="flex items-center gap-1 pointer-coarse:gap-1.5">
+            <Tip label={`${t("sidebar.search")} · ${isMac ? "⌘K" : "Ctrl K"}`} side="bottom">
+              <button
+                type="button"
+                aria-keyshortcuts={isMac ? "Meta+K" : "Control+K"}
+                onClick={() => useStore.setState({ paletteOpen: true })}
+                className={cn(
+                  rowBase,
+                  "h-8 min-w-0 flex-1 gap-2 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:bg-sidebar-row-active",
+                )}
+              >
+                <SearchIcon className="size-4 shrink-0 text-sidebar-muted-foreground transition-colors group-hover/sidebar-row:text-sidebar-foreground" />
+                <span className="min-w-0 flex-1 truncate font-medium">{t("sidebar.search")}</span>
+              </button>
+            </Tip>
             <Tip label={t("sidebar.newThread")} side="bottom">
               <Button
                 size="icon-sm"
                 variant="ghost-muted"
                 aria-label={t("sidebar.newThread")}
-                aria-current={route.view === "new" ? "page" : undefined}
+                aria-current={route.view === "new" && !route.projectPath ? "page" : undefined}
                 onClick={() => actions.navigate({ view: "new", projectPath: null, agentId: null })}
-                className={cn(
-                  "size-8 shrink-0 hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:bg-sidebar-row-active",
-                  route.view === "new" && "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70",
-                )}
+                className="size-7 shrink-0 text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:bg-sidebar-row-active pointer-coarse:after:min-w-9"
               >
                 <SquarePenIcon />
               </Button>
