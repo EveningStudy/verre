@@ -44,18 +44,15 @@ import { cn, copyText } from "~/lib/utils";
 import {
   type BypassMemoryScope,
   type ChatWidth,
-  type FontScale,
-  type FontStyle,
   type LanguagePref,
   type SidebarOrder,
   type ThemePref,
   type UsageDisplay,
   setBypassMemoryScope,
+  setChatFontSize,
   setChatWidth,
   setComposerShowContext,
   setComposerShowLimits,
-  setFontScale,
-  setFontStyle,
   setHideDisabledAgentHistory,
   setLanguage,
   setPaperGrain,
@@ -76,6 +73,7 @@ import { QrCodeSvg } from "../QrCode";
 import { MobileSidebarButton } from "../Shell";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
 import { ThemeGallery } from "./ThemeStudio";
+import { FontPicker } from "./FontPicker";
 import { useNow } from "../hooks";
 import { Button } from "../ui/button";
 import {
@@ -1079,8 +1077,9 @@ function ThreadsSection() {
 function AppearanceSection() {
   const t = useT();
   const theme = usePrefs((s) => s.theme);
-  const fontStyle = usePrefs((s) => s.fontStyle);
-  const fontScale = usePrefs((s) => s.fontScale);
+  const fontLabelId = useId();
+  const chatFontSize = usePrefs((s) => s.chatFontSize);
+  const [fontSizeDraft, setFontSizeDraft] = useState<string | null>(null);
   const chatWidth = usePrefs((s) => s.chatWidth);
   const paperGrain = usePrefs((s) => s.paperGrain);
   return (
@@ -1102,27 +1101,26 @@ function AppearanceSection() {
       <ThemeGallery />
       <SubTitle>{t("settings.readingLayout")}</SubTitle>
       <Group>
-        <Row label={t("settings.fontStyle")} hint={t("settings.fontStyleHint")}>
-          <Segmented<FontStyle>
-            value={fontStyle}
-            onChange={setFontStyle}
-            options={[
-              { value: "sans", label: t("settings.font.sans") },
-              { value: "serif", label: t("settings.font.serif") },
-              { value: "mono", label: t("settings.font.mono") },
-            ]}
-          />
+        <Row label={t("settings.fontStyle")} labelId={fontLabelId} hint={t("settings.fontStyleHint")}>
+          <FontPicker labelId={fontLabelId} />
         </Row>
-        <Row label={t("settings.fontScale")}>
-          <Segmented<FontScale>
-            value={fontScale}
-            onChange={setFontScale}
-            options={[
-              { value: "compact", label: t("settings.fontScale.compact") },
-              { value: "default", label: t("settings.fontScale.default") },
-              { value: "large", label: t("settings.fontScale.large") },
-            ]}
+        <Row label={t("settings.fontSize")}>
+          <Input
+            type="number"
+            step="any"
+            value={fontSizeDraft ?? chatFontSize}
+            aria-label={t("settings.fontSize")}
+            onChange={(event) => setFontSizeDraft(event.currentTarget.value)}
+            onBlur={(event) => {
+              setChatFontSize(event.currentTarget.valueAsNumber);
+              setFontSizeDraft(null);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+            className="w-20 text-right tabular-nums"
           />
+          <span className="text-xs text-muted-foreground">px</span>
         </Row>
         <Row label={t("settings.chatWidth")}>
           <Segmented<ChatWidth>

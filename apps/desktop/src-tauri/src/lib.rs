@@ -1,4 +1,5 @@
 mod core;
+mod fonts;
 mod updater;
 
 use std::error::Error;
@@ -31,7 +32,24 @@ const MAIN_WINDOW: &str = "main";
 
 pub(crate) struct CoreShutdown(pub(crate) Mutex<Option<ShutdownHandle>>);
 
+struct FontOrigin(String);
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+#[tauri::command]
+async fn list_font_families(window: WebviewWindow) -> std::result::Result<Vec<String>, String> {
+    let url = window.url().map_err(|error| error.to_string())?;
+    let allowed = window.try_state::<FontOrigin>();
+    if window.label() != MAIN_WINDOW
+        || !allowed.is_some_and(|origin| origin.0 == url.origin().ascii_serialization())
+    {
+        return Err("Font enumeration is only available in the local Verre window".into());
+    }
+
+    tauri::async_runtime::spawn_blocking(fonts::family_names)
+        .await
+        .map_err(|error| error.to_string())?
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() -> Result<()> {
@@ -43,6 +61,7 @@ pub fn run() -> Result<()> {
         }));
     }
     let app = builder
+        .invoke_handler(tauri::generate_handler![list_font_families])
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
@@ -179,6 +198,9 @@ fn core_window(
 ) -> Result<WebviewWindow> {
     let url = Url::parse(&handle.url)?;
     let origin = url.origin();
+    if url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost")) {
+        app.manage(FontOrigin(origin.ascii_serialization()));
+    }
     #[cfg(target_os = "windows")]
     let allowed_mic_origin = origin.ascii_serialization();
     let initial_theme = handle

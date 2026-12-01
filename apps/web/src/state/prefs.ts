@@ -64,7 +64,6 @@ export function htmlLangTag(lang: Locale): string {
 export type SidebarScope = "all" | "verre";
 export type SidebarOrder = "projects" | "quickChats";
 export type FontStyle = "sans" | "serif" | "mono";
-export type FontScale = "compact" | "default" | "large";
 export type ChatWidth = "standard" | "wide" | "full";
 export type BypassMemoryScope = "project" | "global";
 export type UsageDisplay = "remaining" | "used";
@@ -125,7 +124,9 @@ export interface PrefsData {
   themeId?: string;
   customThemes?: CustomTheme[];
   fontStyle?: FontStyle;
-  fontScale?: FontScale;
+  customFontFamily?: string | null;
+  fontScale?: "compact" | "default" | "large";
+  chatFontSize?: number;
   chatWidth?: ChatWidth;
   paperGrain?: boolean;
   /** Opaque background of the active palette; the desktop shell paints its window with it. */
@@ -226,8 +227,19 @@ window.addEventListener("pagehide", flushPrefs);
 
 const THEMES = ["light", "dark", "system"] as const;
 const FONT_STYLES = ["sans", "serif", "mono"] as const;
-const FONT_SCALES = ["compact", "default", "large"] as const;
+const LEGACY_FONT_SIZES = { compact: 13, default: 14, large: 15.5 };
+const LEGACY_FONT_SCALES = ["compact", "default", "large"] as const;
 const CHAT_WIDTHS = ["standard", "wide", "full"] as const;
+
+function normalizeChatFontSize(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+export function normalizeFontFamily(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const family = value.trim();
+  return family && !/[\u0000-\u001f\u007f]/.test(family) ? family : null;
+}
 
 function pick<T extends string>(value: string | undefined, allowed: readonly T[], fallback: T, override: string | null): T {
   const chosen = override ?? value;
@@ -263,7 +275,8 @@ interface UiPrefs {
   themeId: string;
   customThemes: CustomTheme[];
   fontStyle: FontStyle;
-  fontScale: FontScale;
+  customFontFamily: string | null;
+  chatFontSize: number;
   chatWidth: ChatWidth;
   paperGrain: boolean;
   bypassMemoryScope: BypassMemoryScope;
@@ -296,7 +309,8 @@ function derived(prefs: PrefsData): UiPrefs {
     themeId: paletteOverride(prefs) ?? (typeof prefs.themeId === "string" && prefs.themeId ? prefs.themeId : DEFAULT_THEME_ID),
     customThemes: customThemes(prefs.customThemes),
     fontStyle: pick(prefs.fontStyle, FONT_STYLES, "sans", null),
-    fontScale: pick(prefs.fontScale, FONT_SCALES, "default", null),
+    customFontFamily: normalizeFontFamily(prefs.customFontFamily),
+    chatFontSize: normalizeChatFontSize(prefs.chatFontSize) ?? LEGACY_FONT_SIZES[pick(prefs.fontScale, LEGACY_FONT_SCALES, "default", null)],
     chatWidth: pick(prefs.chatWidth, CHAT_WIDTHS, "standard", null),
     paperGrain: prefs.paperGrain === true,
     bypassMemoryScope: prefs.bypassMemoryScope === "global" ? "global" : "project",
@@ -310,7 +324,6 @@ function derived(prefs: PrefsData): UiPrefs {
 export const usePrefs = create<UiPrefs>(() => derived(data));
 
 const FONT_FAMILIES: Record<FontStyle, string> = { sans: "var(--font-sans)", serif: "var(--font-serif)", mono: "var(--font-mono)" };
-const FONT_SIZES: Record<FontScale, string> = { compact: "0.8125rem", default: "0.875rem", large: "0.96875rem" };
 const CHAT_MAX_WIDTHS: Record<ChatWidth, string> = { standard: "46rem", wide: "60rem", full: "100%" };
 const BOOT_BG_KEY = "verre:boot-bg";
 const BOOT_MODE_KEY = "verre:boot-mode";
@@ -349,9 +362,10 @@ export function applyTheme() {
   writeTokens(root, !preview && saved.isDefault ? null : tokens);
   root.style.backgroundColor = "";
   root.dataset.fontStyle = state.fontStyle;
-  root.dataset.fontScale = state.fontScale;
-  root.style.setProperty("--chat-font-family", FONT_FAMILIES[state.fontStyle]);
-  root.style.setProperty("--chat-font-size", FONT_SIZES[state.fontScale]);
+  const fallbackFamily = FONT_FAMILIES[state.fontStyle];
+  const customFamily = state.customFontFamily?.replace(/["\\]/g, "\\$&");
+  root.style.setProperty("--chat-font-family", customFamily ? `"${customFamily}", ${fallbackFamily}` : fallbackFamily);
+  root.style.setProperty("--chat-font-size", `${state.chatFontSize / 16}rem`);
   root.style.setProperty("--chat-content-max-width", CHAT_MAX_WIDTHS[state.chatWidth]);
   if (state.paperGrain) root.dataset.paperGrain = "true";
   else delete root.dataset.paperGrain;
@@ -414,14 +428,25 @@ export function deleteCustomTheme(id: string) {
 }
 
 export function setFontStyle(fontStyle: FontStyle) {
-  savePrefs({ fontStyle });
-  usePrefs.setState({ fontStyle });
+  const patch = { fontStyle, customFontFamily: null };
+  savePrefs(patch);
+  usePrefs.setState(patch);
   applyTheme();
 }
 
-export function setFontScale(fontScale: FontScale) {
-  savePrefs({ fontScale });
-  usePrefs.setState({ fontScale });
+export function setCustomFontFamily(value: string) {
+  const customFontFamily = normalizeFontFamily(value);
+  if (customFontFamily === null) return;
+  savePrefs({ customFontFamily });
+  usePrefs.setState({ customFontFamily });
+  applyTheme();
+}
+
+export function setChatFontSize(value: number) {
+  const chatFontSize = normalizeChatFontSize(value);
+  if (chatFontSize === null || chatFontSize === usePrefs.getState().chatFontSize) return;
+  savePrefs({ chatFontSize });
+  usePrefs.setState({ chatFontSize });
   applyTheme();
 }
 

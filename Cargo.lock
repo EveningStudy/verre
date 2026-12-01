@@ -5671,6 +5671,8 @@ name = "verre-desktop"
 version = "0.4.5"
 dependencies = [
  "anyhow",
+ "objc2-core-foundation",
+ "objc2-core-text",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -5684,6 +5686,7 @@ dependencies = [
  "verre-core",
  "verre-proto",
  "webview2-com",
+ "windows",
  "windows-core",
 ]
 
