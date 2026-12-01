@@ -10,7 +10,8 @@ import { Button } from "../ui/button";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
 import { ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
-import { AgentMessage, AnswerFooter, NoticeRow, PlanCard, Reasoning, RequestItem, ToolCallRow, TurnEnd, UserMessage } from "./Items";
+import { AnswerFooter, AgentMessage, NoticeRow, PlanCard, Reasoning, RequestItem, ToolCallRow, TurnEnd, UserMessage } from "./Items";
+import { stripRefTagsToMarkdown } from "./math";
 import { diffStats } from "./ToolDetails";
 import { WorkLogRow } from "./WorkLog";
 
@@ -185,7 +186,7 @@ function answersByTurn(items: Item[], running: boolean, preambles: Set<string>) 
     } else {
       if (isUnsettled(item)) unsettled = true;
       if (item.type === "agent_message" && !item.streaming && !preambles.has(item.id) && item.text.trim()) {
-        texts.push(item.text);
+        texts.push(stripRefTagsToMarkdown(item.text));
         lastAnswer = item.id;
       }
     }

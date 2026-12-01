@@ -10,6 +10,14 @@ export interface MathToken extends Tokens.Generic {
   display: boolean;
 }
 
+export interface FileRefToken extends Tokens.Generic {
+  type: "fileRef";
+  raw: string;
+  path: string;
+  line?: number;
+  endLine?: number;
+}
+
 let loaded: MathRenderFn | null = null;
 let loading: Promise<MathRenderFn | null> | null = null;
 
@@ -72,8 +80,81 @@ function scanInlineDollar(src: string): { raw: string; body: string; nextChar: s
   return null;
 }
 
+const XML_ENTITIES: Record<string, string> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#39;": "'",
+  "&apos;": "'",
+};
+
+function decodeXmlAttr(value: string): string {
+  return value.replace(/&(amp|lt|gt|quot|#39|apos);/g, (m) => XML_ENTITIES[m] ?? m);
+}
+
+const REF_TAG_HEAD = /^<ref_(file|snippet)\b([^<>]*?)\/?>(?:<\/ref_\1>)?/i;
+const FILE_ATTR = /(?:^|\s)file\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+const LINES_ATTR = /(?:^|\s)lines?\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+const MAX_LINE_NUMBER = 1_000_000;
+
+export function parseRefTag(src: string): FileRefToken | undefined {
+  const match = REF_TAG_HEAD.exec(src);
+  if (!match) return undefined;
+  const attrs = match[2] ?? "";
+  const fileMatch = FILE_ATTR.exec(attrs);
+  const rawFile = fileMatch ? (fileMatch[1] ?? fileMatch[2] ?? "") : "";
+  const path = decodeXmlAttr(rawFile).trim();
+  if (!path || /[\r\n\u0000]/.test(path)) return undefined;
+
+  let line: number | undefined;
+  let endLine: number | undefined;
+  const linesMatch = LINES_ATTR.exec(attrs);
+  if (linesMatch) {
+    const rawLines = (linesMatch[1] ?? linesMatch[2] ?? "").trim();
+    const range = /^(\d+)(?:\s*[-–]\s*(\d+))?$/.exec(rawLines);
+    if (range) {
+      const start = Number(range[1]);
+      const end = range[2] ? Number(range[2]) : undefined;
+      if (Number.isSafeInteger(start) && start > 0 && start <= MAX_LINE_NUMBER) line = start;
+      if (end !== undefined && line !== undefined && Number.isSafeInteger(end) && end >= line && end <= MAX_LINE_NUMBER) {
+        endLine = end;
+      }
+    }
+  }
+  return {
+    type: "fileRef",
+    raw: match[0],
+    path,
+    ...(line ? { line } : {}),
+    ...(endLine && endLine !== line ? { endLine } : {}),
+  };
+}
+
+function formatCodeSpan(content: string): string {
+  const longestBackticks = Math.max(0, ...[...content.matchAll(/`+/g)].map((m) => m[0].length));
+  const fence = "`".repeat(longestBackticks + 1);
+  const pad = content.startsWith("`") || content.endsWith("`") || content.startsWith(" ") || content.endsWith(" ") ? " " : "";
+  return `${fence}${pad}${content}${pad}${fence}`;
+}
+
+export function stripRefTagsToMarkdown(text: string): string {
+  if (!/<ref_(?:file|snippet)\b/i.test(text)) return text;
+  const protectedAndRefs =
+    /(^[ ]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ ]{0,3}\2[ \t]*(?=\r?\n|$)|$))|(`+)([\s\S]*?)\3|\\<|(<ref_(?:file|snippet)\b[^<>]*?\/?>(?:<\/ref_(?:file|snippet)>)?)/gim;
+  return text.replace(protectedAndRefs, (whole, fence, _fenceMarker, inlineTicks, _inlineBody, refTag) => {
+    if (fence || inlineTicks || whole === "\\<") return whole;
+    if (!refTag) return whole;
+    const parsed = parseRefTag(refTag);
+    if (!parsed) return whole;
+    const suffix = parsed.line ? (parsed.endLine ? `:${parsed.line}-${parsed.endLine}` : `:${parsed.line}`) : "";
+    return formatCodeSpan(`${parsed.path}${suffix}`);
+  });
+}
+
 function maskMathSpans(src: string): string {
   return src
+    .replace(/<ref_(?:file|snippet)\b[^<>]*>/gi, (m) => `<${m.slice(1, -1).replace(/[^\n]/g, "a")}>`)
     .replace(/\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([^\n]+?\\\)/g, (m) => m.replace(/[^\n]/g, "a"))
     .replace(/\$[^\n$]+?\$/g, (m, offset: number, whole: string) => {
       const prev = offset > 0 ? whole[offset - 1] : undefined;
@@ -157,6 +238,18 @@ const markdownParser = new Marked({
           return { type: "math", raw: scanned.raw, text: scanned.body, display: false };
         }
         return undefined;
+      },
+    },
+    {
+      name: "fileRef",
+      level: "inline",
+      start(src) {
+        const idx = src.search(/<ref_(?:file|snippet)\b/i);
+        return idx < 0 ? undefined : idx;
+      },
+      tokenizer(src): FileRefToken | undefined {
+        if (!/^<ref_(?:file|snippet)\b/i.test(src)) return undefined;
+        return parseRefTag(src);
       },
     },
   ],

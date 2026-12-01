@@ -130,6 +130,7 @@ export interface PrefsData {
   customThemes?: CustomTheme[];
   fontStyle?: FontStyle;
   fontScale?: FontScale;
+  chatFontSize?: number | null;
   fontSans?: string;
   fontMono?: string;
   codeWrap?: boolean;
@@ -238,6 +239,27 @@ const FONT_STYLES = ["sans", "serif", "mono"] as const;
 const FONT_SCALES = ["compact", "default", "large", "xlarge"] as const;
 const CHAT_WIDTHS = ["standard", "wide", "full"] as const;
 
+export const FONT_SCALE_PX: Record<FontScale, number> = {
+  compact: 13,
+  default: 14,
+  large: 15.5,
+  xlarge: 17,
+};
+export const MIN_CHAT_FONT_SIZE = 11;
+export const MAX_CHAT_FONT_SIZE = 24;
+
+export function clampChatFontSize(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.round(Math.min(MAX_CHAT_FONT_SIZE, Math.max(MIN_CHAT_FONT_SIZE, value)) * 10) / 10;
+}
+
+export function fontScaleForSize(px: number): FontScale | null {
+  for (const scale of FONT_SCALES) {
+    if (Math.abs(FONT_SCALE_PX[scale] - px) < 0.05) return scale;
+  }
+  return null;
+}
+
 function pick<T extends string>(value: string | undefined, allowed: readonly T[], fallback: T, override: string | null): T {
   const chosen = override ?? value;
   return allowed.includes(chosen as T) ? (chosen as T) : fallback;
@@ -300,6 +322,7 @@ interface UiPrefs {
   customThemes: CustomTheme[];
   fontStyle: FontStyle;
   fontScale: FontScale;
+  chatFontSize: number;
   fontSans: string;
   fontMono: string;
   codeWrap: boolean;
@@ -338,6 +361,7 @@ function derived(prefs: PrefsData): UiPrefs {
     customThemes: customThemes(prefs.customThemes),
     fontStyle: pick(prefs.fontStyle, FONT_STYLES, "sans", null),
     fontScale: pick(prefs.fontScale, FONT_SCALES, "default", null),
+    chatFontSize: clampChatFontSize(prefs.chatFontSize) ?? FONT_SCALE_PX[pick(prefs.fontScale, FONT_SCALES, "default", null)],
     fontSans: typeof prefs.fontSans === "string" ? prefs.fontSans.slice(0, 200) : "",
     fontMono: typeof prefs.fontMono === "string" ? prefs.fontMono.slice(0, 200) : "",
     codeWrap: prefs.codeWrap !== false,
@@ -354,12 +378,6 @@ function derived(prefs: PrefsData): UiPrefs {
 export const usePrefs = create<UiPrefs>(() => derived(data));
 
 const FONT_FAMILIES: Record<FontStyle, string> = { sans: "var(--font-sans)", serif: "var(--font-serif)", mono: "var(--font-mono)" };
-const FONT_SIZES: Record<FontScale, string> = {
-  compact: "0.8125rem",
-  default: "0.875rem",
-  large: "0.96875rem",
-  xlarge: "1.0625rem",
-};
 const CHAT_MAX_WIDTHS: Record<ChatWidth, string> = { standard: "46rem", wide: "60rem", full: "100%" };
 const BOOT_BG_KEY = "verre:boot-bg";
 const BOOT_MODE_KEY = "verre:boot-mode";
@@ -408,7 +426,7 @@ export function applyTheme() {
   if (monoList) root.style.setProperty("--font-mono", `${monoList}, ${DEFAULT_MONO_FONT_STACK}`);
   else root.style.removeProperty("--font-mono");
   root.style.setProperty("--chat-font-family", FONT_FAMILIES[state.fontStyle]);
-  root.style.setProperty("--chat-font-size", FONT_SIZES[state.fontScale]);
+  root.style.setProperty("--chat-font-size", `${state.chatFontSize / 16}rem`);
   root.style.setProperty("--chat-content-max-width", CHAT_MAX_WIDTHS[state.chatWidth]);
   root.style.setProperty("--sidebar-width", `${state.sidebarWidth}px`);
   void setDesktopZoom(state.uiZoom);
@@ -479,8 +497,23 @@ export function setFontStyle(fontStyle: FontStyle) {
 }
 
 export function setFontScale(fontScale: FontScale) {
-  savePrefs({ fontScale });
-  usePrefs.setState({ fontScale });
+  const chatFontSize = FONT_SCALE_PX[fontScale];
+  savePrefs({ fontScale, chatFontSize: null });
+  usePrefs.setState({ fontScale, chatFontSize });
+  applyTheme();
+}
+
+export function setChatFontSize(value: number) {
+  const chatFontSize = clampChatFontSize(value);
+  if (chatFontSize === null) return;
+  const matchedScale = fontScaleForSize(chatFontSize);
+  if (matchedScale) {
+    savePrefs({ fontScale: matchedScale, chatFontSize: null });
+    usePrefs.setState({ fontScale: matchedScale, chatFontSize });
+  } else {
+    savePrefs({ chatFontSize });
+    usePrefs.setState({ chatFontSize });
+  }
   applyTheme();
 }
 

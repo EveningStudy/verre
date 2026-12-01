@@ -7,7 +7,7 @@ import { actions, useIsLocalDesktop, useStore } from "~/state/store";
 import { toast } from "~/state/toast";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/overlay";
 import { useHighlighter } from "./highlight";
-import { isClosedFence, isMathCodeLang, lexMarkdown, type MathRenderFn, type MathToken, tokensContainMath, useMathRenderer } from "./math";
+import { type FileRefToken, isClosedFence, isMathCodeLang, lexMarkdown, type MathRenderFn, type MathToken, tokensContainMath, useMathRenderer } from "./math";
 import { useThreadCwd } from "./threadContext";
 
 function CodeBlock({ code, lang }: { code: string; lang?: string }) {
@@ -233,6 +233,31 @@ function LocalLink({ href, text, children }: { href: string; text: string; child
   );
 }
 
+function TagFileRef({ path, line, endLine }: { path: string; line?: number; endLine?: number }) {
+  const cwd = useThreadCwd();
+  const target = useMemo<FileTarget | null>(() => {
+    const trimmed = path.trim();
+    if (!trimmed || trimmed.length > 400) return null;
+    if (/^file:/i.test(trimmed)) {
+      const fromUrl = linkPath(trimmed, !!cwd);
+      return fromUrl ? (line ? { path: fromUrl.path, line } : fromUrl) : null;
+    }
+    if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !WINDOWS_ABSOLUTE.test(trimmed)) return null;
+    if (isAbsolutePath(trimmed)) return trimmed.length > 1 ? { path: trimmed, ...(line ? { line } : {}) } : null;
+    if (!cwd || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(trimmed)) return null;
+    return { path: trimmed, ...(line ? { line } : {}) };
+  }, [path, line, cwd]);
+  const base = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
+  const label = line ? (endLine ? `${base}:${line}-${endLine}` : `${base}:${line}`) : base;
+  return target ? (
+    <FileRef target={target} variant="code">
+      <code>{label}</code>
+    </FileRef>
+  ) : (
+    <code>{label}</code>
+  );
+}
+
 function MathView({ tex, raw, display, renderMath }: { tex: string; raw: string; display: boolean; renderMath: MathRenderFn | null }) {
   const html = useMemo(() => (renderMath ? renderMath(tex, display) : null), [renderMath, tex, display]);
   if (!html) {
@@ -263,6 +288,10 @@ function inline(tokens: Token[] | undefined, renderMath: MathRenderFn | null, ke
         return <del key={key}>{inline((token as Tokens.Del).tokens, renderMath, `${key}.`, plain)}</del>;
       case "codespan":
         return plain ? <code key={key}>{decode(token.text)}</code> : <InlineCode key={key} text={decode(token.text)} />;
+      case "fileRef": {
+        const ref = token as FileRefToken;
+        return plain ? <code key={key}>{ref.path}</code> : <TagFileRef key={key} path={ref.path} line={ref.line} endLine={ref.endLine} />;
+      }
       case "math": {
         const math = token as MathToken;
         return <MathView key={key} tex={math.text} raw={math.raw} display={math.display} renderMath={renderMath} />;

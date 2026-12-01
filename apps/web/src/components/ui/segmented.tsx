@@ -25,10 +25,13 @@ export function Segmented<T extends string>({
     buttonsRef.current[next]?.focus();
   };
 
+  const hasSelected = options.some((option) => option.value === value);
+
   return (
     <div className={cn("flex rounded-lg bg-input/40 p-0.5", disabled && "opacity-60", className)} role="radiogroup" aria-label={label}>
       {options.map((option, index) => {
         const selected = value === option.value;
+        const focusable = selected || (!hasSelected && index === 0);
         return (
           <button
             key={option.value}
@@ -38,7 +41,7 @@ export function Segmented<T extends string>({
             type="button"
             role="radio"
             disabled={disabled}
-            tabIndex={disabled ? -1 : selected ? 0 : -1}
+            tabIndex={disabled ? -1 : focusable ? 0 : -1}
             aria-checked={selected}
             onClick={() => onChange(option.value)}
             onKeyDown={(event) => {

@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-list-font-families"
+description = "Read the names of installed font families."
+commands.allow = ["list_font_families"]

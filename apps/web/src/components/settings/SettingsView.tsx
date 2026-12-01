@@ -12,7 +12,6 @@ import {
   MoonIcon,
   PaletteIcon,
   RefreshCwIcon,
-  RotateCcwIcon,
   SlidersHorizontalIcon,
   SmartphoneIcon,
   SunIcon,
@@ -33,7 +32,6 @@ import type {
 import type { RemoteSetParams } from "~/api/bindings/RemoteSetParams";
 import { htmlLangTag, LOCALE_LABELS, LOCALES, useT } from "~/i18n";
 import { useDesktopChrome } from "~/lib/desktopChrome";
-import { isFontFamilyAvailable, isMonospaceFamily } from "~/lib/fonts";
 import { relativeTime, shortVersion } from "~/lib/format";
 import {
   hasPopup,
@@ -52,7 +50,11 @@ import {
   type SidebarOrder,
   type ThemePref,
   type UsageDisplay,
+  fontScaleForSize,
+  MAX_CHAT_FONT_SIZE,
+  MIN_CHAT_FONT_SIZE,
   setBypassMemoryScope,
+  setChatFontSize,
   setChatWidth,
   setCodeWrap,
   setComposerShowContext,
@@ -81,6 +83,7 @@ import { QrCodeSvg } from "../QrCode";
 import { MobileSidebarButton } from "../Shell";
 import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
 import { ThemeGallery } from "./ThemeStudio";
+import { FontPicker } from "./FontPicker";
 import { useNow } from "../hooks";
 import { Button } from "../ui/button";
 import {
@@ -1081,87 +1084,41 @@ function ThreadsSection() {
   );
 }
 
-function FontFamilyInput({
+function FontFamilyRow({
   label,
   hint,
-  placeholder,
   value,
   requireMonospace,
   onChange,
 }: {
   label: string;
   hint: string;
-  placeholder: string;
   value: string;
   requireMonospace?: boolean;
   onChange: (next: string) => void;
 }) {
   const t = useT();
-  const [draft, setDraft] = useState(value);
+  const labelId = useId();
   const [invalid, setInvalid] = useState(false);
 
   useEffect(() => {
-    setDraft(value);
     setInvalid(false);
   }, [value]);
-
-  const commit = (raw: string) => {
-    const next = raw.trim();
-    if (!next) {
-      setInvalid(false);
-      if (value !== "") onChange("");
-      return;
-    }
-    const ok = isFontFamilyAvailable(next) && (!requireMonospace || isMonospaceFamily(next));
-    setInvalid(!ok);
-    if (ok && next !== value) onChange(next);
-  };
 
   return (
     <Row
       label={label}
+      labelId={labelId}
       hint={invalid ? <span className="text-warning-foreground">{t(requireMonospace ? "settings.fontInvalidMono" : "settings.fontInvalid")}</span> : hint}
     >
-      <div className="flex items-center gap-1.5">
-        <Input
-          value={draft}
-          placeholder={placeholder}
-          aria-label={label}
-          aria-invalid={invalid || undefined}
-          spellCheck={false}
-          maxLength={200}
-          onChange={(event) => {
-            setDraft(event.target.value);
-            if (invalid) setInvalid(false);
-          }}
-          onBlur={() => commit(draft)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") commit(draft);
-            if (event.key === "Escape" && draft !== value) {
-              event.preventDefault();
-              event.stopPropagation();
-              setDraft(value);
-              setInvalid(false);
-            }
-          }}
-          className="h-8 w-44 text-xs sm:w-48"
-        />
-        {value ? (
-          <Button
-            size="icon-xs"
-            variant="ghost-muted"
-            aria-label={t("composer.resetDefault")}
-            title={t("composer.resetDefault")}
-            onClick={() => {
-              setDraft("");
-              setInvalid(false);
-              onChange("");
-            }}
-          >
-            <RotateCcwIcon className="size-3.5" />
-          </Button>
-        ) : null}
-      </div>
+      <FontPicker
+        labelId={labelId}
+        value={value}
+        defaultLabel={t("settings.fontScale.default")}
+        requireMonospace={requireMonospace}
+        onChange={onChange}
+        onInvalidChange={setInvalid}
+      />
     </Row>
   );
 }
@@ -1170,12 +1127,23 @@ function AppearanceSection() {
   const t = useT();
   const theme = usePrefs((s) => s.theme);
   const fontStyle = usePrefs((s) => s.fontStyle);
-  const fontScale = usePrefs((s) => s.fontScale);
+  const chatFontSize = usePrefs((s) => s.chatFontSize);
+  const activeScale = fontScaleForSize(chatFontSize);
+  const [sizeDraft, setSizeDraft] = useState<string | null>(null);
   const fontSans = usePrefs((s) => s.fontSans);
   const fontMono = usePrefs((s) => s.fontMono);
   const codeWrap = usePrefs((s) => s.codeWrap);
   const chatWidth = usePrefs((s) => s.chatWidth);
   const paperGrain = usePrefs((s) => s.paperGrain);
+
+  const commitFontSize = (raw: string) => {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && raw.trim() !== "") {
+      setChatFontSize(parsed);
+    }
+    setSizeDraft(null);
+  };
+
   return (
     <section>
       <SectionTitle title={t("settings.appearance")} />
@@ -1212,16 +1180,43 @@ function AppearanceSection() {
           />
         </Row>
         <Row label={t("settings.fontScale")}>
-          <Segmented<FontScale>
-            value={fontScale}
-            onChange={setFontScale}
-            options={[
-              { value: "compact", label: t("settings.fontScale.compact") },
-              { value: "default", label: t("settings.fontScale.default") },
-              { value: "large", label: t("settings.fontScale.large") },
-              { value: "xlarge", label: t("settings.fontScale.xlarge") },
-            ]}
-          />
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Segmented<FontScale>
+              value={(activeScale ?? "") as FontScale}
+              onChange={(scale) => {
+                setSizeDraft(null);
+                setFontScale(scale);
+              }}
+              options={[
+                { value: "compact", label: t("settings.fontScale.compact") },
+                { value: "default", label: t("settings.fontScale.default") },
+                { value: "large", label: t("settings.fontScale.large") },
+                { value: "xlarge", label: t("settings.fontScale.xlarge") },
+              ]}
+            />
+            <div className="flex items-center gap-1">
+              <Input
+                type="number"
+                min={MIN_CHAT_FONT_SIZE}
+                max={MAX_CHAT_FONT_SIZE}
+                step="any"
+                value={sizeDraft ?? String(chatFontSize)}
+                aria-label={`${t("settings.fontScale")} (px)`}
+                onChange={(event) => setSizeDraft(event.currentTarget.value)}
+                onBlur={(event) => commitFontSize(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.currentTarget.blur();
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setSizeDraft(null);
+                  }
+                }}
+                className="h-8 w-16 text-right text-xs tabular-nums"
+              />
+              <span className="text-xs text-muted-foreground">px</span>
+            </div>
+          </div>
         </Row>
         <Row label={t("settings.chatWidth")}>
           <Segmented<ChatWidth>
@@ -1237,17 +1232,15 @@ function AppearanceSection() {
       </Group>
       <SubTitle>{t("settings.typographyCode")}</SubTitle>
       <Group>
-        <FontFamilyInput
+        <FontFamilyRow
           label={t("settings.interfaceFont")}
           hint={t("settings.interfaceFontHint")}
-          placeholder="Inter, Segoe UI, SF Pro"
           value={fontSans}
           onChange={setFontSans}
         />
-        <FontFamilyInput
+        <FontFamilyRow
           label={t("settings.codeFont")}
           hint={t("settings.codeFontHint")}
-          placeholder="JetBrains Mono, Cascadia Mono"
           value={fontMono}
           requireMonospace
           onChange={setFontMono}
