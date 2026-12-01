@@ -157,11 +157,15 @@ const RenameContext = createContext<(thread: ThreadSummary) => void>(() => undef
 
 function toggleThreadArchive(thread: ThreadSummary, t: ReturnType<typeof useT>) {
   const next = !thread.archived;
+  const wasUnread = next && !!useStore.getState().unreadCompleted[thread.id];
   void actions.updateThread(thread.id, { archived: next }).then((ok) => {
     if (ok && next) {
       toast.info(t("thread.archivedToast"), {
         label: t("common.undo"),
-        onClick: () => void actions.updateThread(thread.id, { archived: false }),
+        onClick: () =>
+          void actions.updateThread(thread.id, { archived: false }).then((restored) => {
+            if (restored && wasUnread) actions.restoreUnread(thread.id);
+          }),
       });
     }
   });
@@ -344,7 +348,7 @@ const ThreadRow = memo(function ThreadRow({
             <StatusLabel thread={thread} iconOnly={!!context} />
           ) : (
             <>
-              {!parentId && !thread.live ? (
+              {!parentId ? (
                 <span
                   role="button"
                   tabIndex={0}
@@ -362,13 +366,16 @@ const ThreadRow = memo(function ThreadRow({
                       toggleThreadArchive(thread, t);
                     }
                   }}
-                  className="hidden size-5 items-center justify-center rounded text-sidebar-muted-foreground hover:bg-sidebar-row-active hover:text-sidebar-foreground group-focus-within/sidebar-row:inline-flex group-hover/sidebar-row:inline-flex"
+                  className={cn(
+                    "hidden size-5 items-center justify-center rounded text-sidebar-muted-foreground outline-none hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring group-focus-within/sidebar-row:inline-flex group-hover/sidebar-row:inline-flex",
+                    active ? "hover:bg-sidebar-row-hover" : "hover:bg-sidebar-row-active",
+                  )}
                 >
                   {thread.archived ? <ArchiveRestoreIcon className="size-3.5" /> : <ArchiveIcon className="size-3.5" />}
                 </span>
               ) : null}
               {unread ? <span className="size-1.5 rounded-full bg-info" aria-label={t("sidebar.unread")} /> : null}
-              <span className={cn(!parentId && !thread.live && "group-focus-within/sidebar-row:hidden group-hover/sidebar-row:hidden")}>
+              <span className={cn(!parentId && "group-focus-within/sidebar-row:hidden group-hover/sidebar-row:hidden")}>
                 {relativeTime(thread.updatedAt, t, now)}
               </span>
             </>

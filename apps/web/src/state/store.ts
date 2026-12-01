@@ -275,6 +275,8 @@ function alertThread(thread: ThreadSummary, kind: NotificationKind, key: "notify
 
 function noticeCompletion(thread: ThreadSummary) {
   if (!get().threadsLoaded || thread.parent || isExcludedCodexThread(thread)) return;
+  const current = get().threads[thread.id] ?? get().open[thread.id]?.summary;
+  if (thread.archived || current?.archived) return;
   const notif = resolvedNotificationSettings(get().settings);
   const visible = isThreadVisible(thread.id);
   if (!visible && !get().unreadCompleted[thread.id]) {
@@ -312,14 +314,31 @@ function clearUnread(threadId: string) {
   saveUnreadCompleted(unreadCompleted);
 }
 
+let summaryVersion = 0;
+const summaryUpdatedAt = new Map<string, number>();
+const summaryRemovedAt = new Map<string, number>();
+
 function mergeSummaries(threads: ThreadSummary[]) {
   threads = threads.filter((thread) => !isExcludedCodexThread(thread));
+  if (threads.length === 0) return;
   noticeTransitions(threads);
+  const version = ++summaryVersion;
   const next = { ...get().threads };
-  for (const thread of threads) next[thread.id] = thread;
+  const unreadCompleted = { ...get().unreadCompleted };
+  let unreadChanged = false;
+  for (const thread of threads) {
+    next[thread.id] = thread;
+    summaryUpdatedAt.set(thread.id, version);
+    summaryRemovedAt.delete(thread.id);
+    if (thread.archived && unreadCompleted[thread.id]) {
+      delete unreadCompleted[thread.id];
+      unreadChanged = true;
+    }
+  }
   const open = { ...get().open };
   for (const thread of threads) if (open[thread.id]) open[thread.id] = { ...open[thread.id]!, summary: thread };
-  set({ threads: next, open });
+  set(unreadChanged ? { threads: next, open, unreadCompleted } : { threads: next, open });
+  if (unreadChanged) saveUnreadCompleted(unreadCompleted);
 }
 
 function applyThreadEvent(threadId: string, event: ThreadEvent) {
@@ -376,11 +395,14 @@ function handleEvent(event: ServerEvent) {
       noticeCompletion(event.data.thread);
       break;
     case "threads.removed": {
+      const version = ++summaryVersion;
       const threads = { ...get().threads };
       const unreadCompleted = { ...get().unreadCompleted };
       let unreadChanged = false;
       for (const id of event.data.threadIds) {
         delete threads[id];
+        summaryUpdatedAt.delete(id);
+        summaryRemovedAt.set(id, version);
         if (unreadCompleted[id]) {
           delete unreadCompleted[id];
           unreadChanged = true;
@@ -428,27 +450,98 @@ let threadsLoadGen = 0;
 
 async function loadThreads() {
   const generation = ++threadsLoadGen;
+  const startedVersion = summaryVersion;
   const api = client();
+  const listParams = rootListParams();
   const [page, active] = await Promise.all([
-    api.request("threads.list", { ...rootListParams(), limit: FIRST_PAGE }),
+    api.request("threads.list", { ...listParams, limit: FIRST_PAGE }),
     api.request("threads.active", {}).catch((error: unknown) => {
       if (error instanceof RpcFailure && error.code === "not_found") return { threads: [] };
       throw error;
     }),
   ]);
   if (generation !== threadsLoadGen) return;
-  const map: Record<string, ThreadSummary> = {};
-  const open = get().open;
-  for (const thread of Object.values(get().threads)) if (thread.parent && open[thread.parent.threadId]) map[thread.id] = thread;
-  const inProgress = (thread: ThreadSummary) => !thread.parent && (needsThreadAttention(thread) || thread.live);
-  for (const thread of Object.values(get().threads)) if (inProgress(thread)) map[thread.id] = thread;
-  for (const { summary } of Object.values(open)) if (inProgress(summary)) map[summary.id] ??= summary;
-  for (const thread of page.threads) if (!isExcludedCodexThread(thread)) map[thread.id] = thread;
-  for (const thread of active.threads) if (!isExcludedCodexThread(thread)) map[thread.id] ??= thread;
-  for (const [id, flag] of Object.entries(get().unreadCompleted)) {
-    if (flag && get().threads[id]) map[id] ??= get().threads[id]!;
+
+  const extraById = new Map<string, ThreadSummary>();
+  let extraScanComplete = !listParams.sources && listParams.includeInternal && page.nextCursor === null;
+  const knownIds = new Set<string>([
+    ...page.threads.map((thread) => thread.id),
+    ...active.threads.map((thread) => thread.id),
+  ]);
+  const missingUnread = new Set(
+    Object.entries(get().unreadCompleted)
+      .filter(([id, flag]) => flag && !knownIds.has(id) && (summaryUpdatedAt.get(id) ?? 0) <= startedVersion)
+      .map(([id]) => id),
+  );
+  if (missingUnread.size > 0 && !extraScanComplete) {
+    let cursor: string | undefined;
+    for (let pages = 0; pages < 4 && missingUnread.size > 0; pages++) {
+      const scan = await api
+        .request("threads.list", {
+          includeArchived: true,
+          includeChildren: false,
+          includeInternal: true,
+          limit: FIRST_PAGE,
+          ...(cursor ? { cursor } : {}),
+        })
+        .catch(() => null);
+      if (generation !== threadsLoadGen) return;
+      if (!scan) break;
+      for (const thread of scan.threads) {
+        if (missingUnread.delete(thread.id)) extraById.set(thread.id, thread);
+      }
+      if (!scan.nextCursor) {
+        extraScanComplete = true;
+        break;
+      }
+      cursor = scan.nextCursor;
+    }
   }
-  set({ threads: map, threadsLoaded: true, threadsCursor: page.nextCursor, projectCursors: {} });
+
+  const latest = get().threads;
+  const open = get().open;
+  const removedDuringLoad = (id: string) => (summaryRemovedAt.get(id) ?? 0) > startedVersion;
+  const keepNewer = (thread: ThreadSummary) =>
+    (summaryUpdatedAt.get(thread.id) ?? 0) > startedVersion && latest[thread.id] ? latest[thread.id]! : thread;
+
+  const map: Record<string, ThreadSummary> = {};
+  for (const thread of Object.values(latest)) if (thread.parent && open[thread.parent.threadId]) map[thread.id] = thread;
+  const inProgress = (thread: ThreadSummary) => !thread.parent && (needsThreadAttention(thread) || thread.live);
+  for (const thread of Object.values(latest)) if (inProgress(thread)) map[thread.id] = thread;
+  for (const { summary } of Object.values(open)) if (inProgress(summary) && !removedDuringLoad(summary.id)) map[summary.id] ??= keepNewer(summary);
+  for (const thread of page.threads) if (!isExcludedCodexThread(thread) && !removedDuringLoad(thread.id)) map[thread.id] = keepNewer(thread);
+  for (const thread of active.threads) if (!isExcludedCodexThread(thread) && !removedDuringLoad(thread.id)) map[thread.id] ??= keepNewer(thread);
+  for (const [id, ver] of summaryUpdatedAt) {
+    if (ver > startedVersion && latest[id] && !removedDuringLoad(id)) map[id] = latest[id]!;
+  }
+
+  const unreadCompleted = { ...get().unreadCompleted };
+  let unreadChanged = false;
+  for (const [id, flag] of Object.entries(unreadCompleted)) {
+    if (!flag) continue;
+    const verified = map[id] ?? (extraById.has(id) ? keepNewer(extraById.get(id)!) : undefined);
+    if (verified) {
+      if (verified.archived || verified.parent || isExcludedCodexThread(verified)) {
+        delete unreadCompleted[id];
+        unreadChanged = true;
+      } else {
+        map[id] ??= verified;
+      }
+    } else if (extraScanComplete || removedDuringLoad(id)) {
+      delete unreadCompleted[id];
+      unreadChanged = true;
+    } else if (latest[id] && !latest[id]!.archived) {
+      map[id] ??= latest[id]!;
+    }
+  }
+  set({
+    threads: map,
+    threadsLoaded: true,
+    threadsCursor: page.nextCursor,
+    projectCursors: {},
+    ...(unreadChanged ? { unreadCompleted } : {}),
+  });
+  if (unreadChanged) saveUnreadCompleted(unreadCompleted);
 }
 
 let agentsInflight: Promise<AgentInfo[]> | null = null;
@@ -876,6 +969,15 @@ export const actions = {
 
   markSeen(threadId: string) {
     clearUnread(threadId);
+  },
+
+  restoreUnread(threadId: string) {
+    const thread = get().threads[threadId];
+    if (!thread || thread.archived || thread.parent || isThreadVisible(threadId) || get().unreadCompleted[threadId]) return;
+    badgeClearedOnFocus = false;
+    const unreadCompleted = { ...get().unreadCompleted, [threadId]: true };
+    set({ unreadCompleted });
+    saveUnreadCompleted(unreadCompleted);
   },
 
   closeDrawer() {

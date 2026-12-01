@@ -446,6 +446,32 @@ try {
   await waitFor(async () => (await edits()) === editable || evaluate(`Boolean(document.querySelector('button[aria-label="Stop"]'))`), "the edited message to be sent");
   await click('button[aria-label="Stop"]');
   await waitFor(() => evaluate(`!document.querySelector('button[aria-label="Stop"]')`), "edited turn cancelled");
+  // Live idle threads must still expose the hover archive action and undo cleanly.
+  await waitFor(
+    () => evaluate(`Boolean(document.querySelector('header [aria-label="Live"]')) && !document.querySelector('button[aria-label="Stop"]')`),
+    "live idle thread state before hover archive",
+  );
+  const liveRow = await visiblePoint('button[aria-current="page"]', "Agent title");
+  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: liveRow.x, y: liveRow.y });
+  await click('button[aria-current="page"] [role="button"][aria-label="Archive"]');
+  await textOnScreen("Thread archived");
+  await waitFor(() => evaluate(`Boolean([...document.querySelectorAll("header span")].find((node) => node.textContent?.trim() === "Archived"))`), "live idle thread archived via hover button");
+  const undoPoint = await waitFor(
+    () =>
+      evaluate(`(() => {
+        const toast = [...document.querySelectorAll("div")].find((node) =>
+          node.classList.contains("dropdown-glass") && node.innerText.includes("Thread archived"));
+        const btn = toast ? [...toast.querySelectorAll("button")].find((b) => b.innerText.trim() === "Undo") : null;
+        if (!btn) return null;
+        const rect = btn.getBoundingClientRect();
+        return rect.width > 0 ? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } : null;
+      })()`),
+    "Undo button inside Thread archived toast",
+  );
+  await send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...undoPoint });
+  await send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...undoPoint });
+  await waitFor(() => evaluate(`!([...document.querySelectorAll("header span")].find((node) => node.textContent?.trim() === "Archived"))`), "live idle thread restored via undo");
+  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 });
   const promptCount = await edits();
   await sendPrompt("/btw 这是什么？");
   await waitFor(() => evaluate(`document.querySelector('[data-right-drawer="side"]')?.innerText.includes("Side answer: 这是什么？")`), "side answer");
@@ -475,6 +501,7 @@ try {
   await waitFor(() => evaluate(`Boolean(document.querySelector('button[aria-label="Stop"]'))`), "running turn");
   await click('button[aria-label="More actions"]');
   await click('[role="menuitem"]', "Archive");
+  await waitFor(() => evaluate(`!document.querySelector('[role="menu"]')`), "closed More actions menu");
   await textOnScreen("Archived");
   await click('button[aria-label="Filter"]');
   await click('[role="menuitemcheckbox"]', "CLI");

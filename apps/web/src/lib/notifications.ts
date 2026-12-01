@@ -100,12 +100,7 @@ export function computeBadgeCount(
   for (const thread of Object.values(threads)) {
     if (thread.parent) continue;
     if (thread.status === "awaiting_input") counted.add(thread.id);
-    else if (settings.badgeScope === "attention" && unreadCompleted[thread.id]) counted.add(thread.id);
-  }
-  if (settings.badgeScope === "attention") {
-    for (const [id, unread] of Object.entries(unreadCompleted)) {
-      if (unread && !threads[id]?.parent) counted.add(id);
-    }
+    else if (settings.badgeScope === "attention" && !thread.archived && unreadCompleted[thread.id]) counted.add(thread.id);
   }
   return counted.size;
 }
