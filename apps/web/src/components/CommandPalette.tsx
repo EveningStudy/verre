@@ -4,13 +4,14 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { SearchHit, ThreadSummary } from "~/api/types";
 import { ensureLocale, loadedTranslations, useT } from "~/i18n";
-import { relativeTime } from "~/lib/format";
+import { relativeTime, samePath } from "~/lib/format";
 import { cn, isMac } from "~/lib/utils";
 import { setTheme, setThemeId, usePrefs } from "~/state/prefs";
 import { BUILT_IN_THEMES, type BuiltInTheme, type CustomTheme, resolveTheme } from "~/styles/themes";
 import { actions, isCatalogStub, isExcludedCodexThread, useHiddenFilter, useStore } from "~/state/store";
 import { AgentIcon } from "./AgentIcon";
 import { ThemeSwatchDot, themeDisplayName, usePreviewMode } from "./settings/ThemeStudio";
+import { isQuickChatPath } from "./sidebar/Sidebar";
 import { Kbd, Spinner } from "./ui/primitives";
 
 const THEME_WORDS = [
@@ -81,6 +82,7 @@ export function CommandPalette() {
   const threads = useStore((s) => s.threads);
   const agents = useStore((s) => s.agents);
   const projects = useStore((s) => s.projects);
+  const dataDir = useStore((s) => s.app?.dataDir);
   const visible = useHiddenFilter();
   const showHidden = useStore((s) => s.filters.showHidden);
   const themeId = usePrefs((s) => s.themeId);
@@ -130,8 +132,9 @@ export function CommandPalette() {
   const sections = useMemo(() => {
     const where = (thread: ThreadSummary) => {
       const agent = agents.find((a) => a.id === thread.agentId)?.name ?? thread.agentId;
-      const cwd = (thread.cwd ?? "").toLowerCase();
-      const project = projects.find((p) => p.path.toLowerCase() === cwd)?.name ?? thread.cwd?.split(/[\\/]/).filter(Boolean).at(-1);
+      const matched = thread.cwd ? projects.find((p) => samePath(p.path, thread.cwd)) : undefined;
+      if (!matched?.pinned && isQuickChatPath(thread.cwd, dataDir)) return `${agent} · ${t("sidebar.quickChats")}`;
+      const project = matched?.name ?? thread.cwd?.split(/[\\/]/).filter(Boolean).at(-1);
       return project ? `${agent} · ${project}` : agent;
     };
     const threadEntry = (thread: ThreadSummary, detail?: ReactNode): Entry => ({
@@ -220,7 +223,7 @@ export function CommandPalette() {
       { label: t("palette.recent"), entries: recent },
       { label: t("palette.actions"), entries: commands },
     ];
-  }, [hits, threads, t, visible, agents, projects, query, themeId, customThemes, previewMode]);
+  }, [hits, threads, t, visible, agents, projects, dataDir, query, themeId, customThemes, previewMode]);
 
   const flat = sections.flatMap((section) => section.entries);
   useEffect(() => setActive(0), [hits, query]);

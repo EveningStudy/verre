@@ -80,3 +80,27 @@ export function shortVersion(version: string | null | undefined) {
   const match = /\d+(?:\.\d+)+(?:[-+][\w.]+)?/.exec(version);
   return match ? match[0] : version;
 }
+
+const WINDOWS_PATH = /^(?:\\\\\?\\|[A-Za-z]:(?:[\\/]|$)|\\\\[^\\])/;
+
+/** Platform-aware canonical key for comparing workspace paths across Windows and POSIX. */
+export function normalizePathKey(path: string | null | undefined): string {
+  const raw = path?.trim() ?? "";
+  if (!raw) return "";
+  if (WINDOWS_PATH.test(raw)) {
+    let cleaned = raw;
+    if (/^\\\\\?\\UNC\\/i.test(cleaned)) cleaned = `\\\\${cleaned.slice(8)}`;
+    else if (cleaned.startsWith("\\\\?\\")) cleaned = cleaned.slice(4);
+    cleaned = cleaned.replace(/\\/g, "/");
+    if (cleaned.length > 3 && !/^\/\/[^/]+\/?$/.test(cleaned)) cleaned = cleaned.replace(/\/+$/, "");
+    else if (/^[A-Za-z]:$/.test(cleaned)) cleaned = `${cleaned}/`;
+    return cleaned.toLowerCase();
+  }
+  return raw.length > 1 ? raw.replace(/\/+$/, "") : raw;
+}
+
+export function samePath(a: string | null | undefined, b: string | null | undefined): boolean {
+  const left = normalizePathKey(a);
+  const right = normalizePathKey(b);
+  return left !== "" && left === right;
+}

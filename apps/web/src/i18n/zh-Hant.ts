@@ -187,6 +187,7 @@ export const zhHant: Record<MessageKey, string> = {
   "composer.removeAttachment": "移除",
   "composer.agent": "代理",
   "composer.project": "專案",
+  "composer.noProjects": "沒有符合的專案",
   "composer.quickChat": "快速對話",
   "composer.addFolder": "新增資料夾…",
   "composer.unavailable": "無法使用",

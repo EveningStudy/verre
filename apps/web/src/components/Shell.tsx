@@ -3,6 +3,7 @@ import { CircleAlertIcon, CircleCheckIcon, InfoIcon, PanelLeftIcon, PanelLeftOpe
 import { useEffect, useRef, useState } from "react";
 import { useT } from "~/i18n";
 import { getDesktopChrome } from "~/lib/desktopChrome";
+import { samePath } from "~/lib/format";
 import { cn, isMac } from "~/lib/utils";
 import { clampSidebarWidth, SIDEBAR_DEFAULT, SIDEBAR_MIN, setSidebarCollapsed, setSidebarWidth, setUiZoom, usePrefs } from "~/state/prefs";
 import { actions, useStore } from "~/state/store";
@@ -196,7 +197,11 @@ export function Shell() {
           event.preventDefault();
           const summary = state.route.view === "thread" ? (state.threads[state.route.threadId] ?? state.open[state.route.threadId]?.summary) : undefined;
           const rawCwd = summary?.cwd?.trim() ? summary.cwd : null;
-          const cwd = rawCwd && !isQuickChatPath(rawCwd, state.app?.dataDir) && !isScratchOrTempPath(rawCwd) ? rawCwd : null;
+          const known = rawCwd ? state.projects.find((project) => samePath(project.path, rawCwd)) : undefined;
+          const cwd =
+            rawCwd && (!known || known.exists) && !isQuickChatPath(rawCwd, state.app?.dataDir) && !isScratchOrTempPath(rawCwd)
+              ? (known?.path ?? rawCwd)
+              : null;
           actions.navigate({ view: "new", projectPath: cwd, agentId: null });
           return;
         }

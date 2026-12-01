@@ -187,6 +187,7 @@ export const zh: Record<MessageKey, string> = {
   "composer.removeAttachment": "移除",
   "composer.agent": "代理",
   "composer.project": "项目",
+  "composer.noProjects": "没有匹配的项目",
   "composer.quickChat": "快速对话",
   "composer.addFolder": "添加文件夹…",
   "composer.unavailable": "不可用",

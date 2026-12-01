@@ -187,6 +187,7 @@ export const ja: Record<MessageKey, string> = {
   "composer.removeAttachment": "削除",
   "composer.agent": "エージェント",
   "composer.project": "プロジェクト",
+  "composer.noProjects": "一致するプロジェクトがありません",
   "composer.quickChat": "クイックチャット",
   "composer.addFolder": "フォルダーを追加…",
   "composer.unavailable": "利用不可",

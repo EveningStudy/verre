@@ -187,6 +187,7 @@ export const fr: Record<MessageKey, string> = {
   "composer.removeAttachment": "Retirer",
   "composer.agent": "Agent",
   "composer.project": "Projet",
+  "composer.noProjects": "Aucun projet correspondant",
   "composer.quickChat": "Chat rapide",
   "composer.addFolder": "Ajouter un dossier…",
   "composer.unavailable": "Indisponible",

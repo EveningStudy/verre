@@ -185,6 +185,7 @@ export const en = {
   "composer.removeAttachment": "Remove",
   "composer.agent": "Agent",
   "composer.project": "Project",
+  "composer.noProjects": "No matching projects",
   "composer.quickChat": "Quick chat",
   "composer.addFolder": "Add folder…",
   "composer.unavailable": "Unavailable",

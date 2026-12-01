@@ -42,6 +42,7 @@ import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { FolderBrowser } from "../FolderBrowser";
 import { useNow } from "../hooks";
+import { ProjectMonogram } from "../ProjectMonogram";
 import { RenameDialog } from "../RenameDialog";
 import { Button } from "../ui/button";
 import {
@@ -70,36 +71,6 @@ const QUICK_KEY = "\u0000quick";
 
 const rowBase =
   "group/sidebar-row relative flex w-full cursor-pointer select-none items-center gap-2.5 overflow-hidden rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
-
-function SidebarAction({
-  icon: Icon,
-  label,
-  onClick,
-  trailing,
-  active,
-}: {
-  icon: typeof SearchIcon;
-  label: string;
-  onClick: () => void;
-  trailing?: React.ReactNode;
-  active?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn(
-        rowBase,
-        "h-8 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-sm text-sidebar-foreground/90 hover:bg-sidebar-row-hover active:bg-sidebar-row-active",
-        active && "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70",
-      )}
-    >
-      <Icon className="size-4 shrink-0 text-sidebar-muted-foreground" />
-      <span className="min-w-0 flex-1 truncate font-medium">{label}</span>
-      {trailing}
-    </button>
-  );
-}
 
 function StatusLabel({ thread, iconOnly }: { thread: ThreadSummary; iconOnly?: boolean }) {
   const t = useT();
@@ -146,7 +117,7 @@ export function isScratchOrTempPath(path: string) {
   if (base.startsWith("tmp.") || base.startsWith("scratch-") || base.startsWith("temp-")) return true;
   return (
     /(^|\/)\.orchestra(\/|$)/.test(p) ||
-    /(^|\/)\.verre(\/|$)/.test(p) ||
+    /(^|\/)\.(?:verre|vetro)(\/|$)/.test(p) ||
     /(^|\/)temp(\/|$)/.test(p) ||
     /^(\/private)?\/tmp(\/|$)/.test(p) ||
     /^\/var\/folders\//.test(p)
@@ -157,7 +128,7 @@ const QUICK_CHAT_PATHS = [
   /(?:^|[\\/])Documents[\\/]Codex[\\/]\d{4}-\d{2}-\d{2}(?:[\\/]|$)/i,
   /(?:^|[\\/])\.codex[\\/]worktrees[\\/]/i,
   /(?:^|[\\/])Claude-Data[\\/].*[\\/]scratch-workspaces[\\/]/i,
-  /(?:^|[\\/])\.verre[\\/]scratch(?:[\\/]|$)/i,
+  /(?:^|[\\/])\.(?:verre|vetro)[\\/]scratch(?:[\\/]|$)/i,
 ];
 
 /** Folders an agent's desktop app or Verre creates for a one-off quick chat. Their threads are
@@ -325,8 +296,8 @@ const ThreadRow = memo(function ThreadRow({
         {parentId ? <CornerDownRightIcon className="size-3 shrink-0 text-sidebar-muted-foreground/60" /> : null}
         <span
           className={cn(
-            "flex shrink-0 items-center transition-[opacity,filter]",
-            !active && !busy && !unread && "opacity-40 grayscale group-focus-within/sidebar-row:opacity-100 group-focus-within/sidebar-row:grayscale-0 group-hover/sidebar-row:opacity-100 group-hover/sidebar-row:grayscale-0",
+            "flex shrink-0 items-center transition-opacity",
+            !active && !busy && !unread && "opacity-60 group-focus-within/sidebar-row:opacity-100 group-hover/sidebar-row:opacity-100",
           )}
         >
           <AgentIcon agentId={thread.agentId} className="size-4" />
@@ -413,10 +384,12 @@ function ProjectMenuItems({ project, onArchive, onRemove }: { project: Pick<Proj
   const local = useIsLocalDesktop();
   return (
     <>
-      <MenuItem onClick={() => actions.navigate({ view: "new", projectPath: project.path, agentId: null })}>
-        <SquarePenIcon />
-        {t("sidebar.newThread")}
-      </MenuItem>
+      {project.exists ? (
+        <MenuItem onClick={() => actions.navigate({ view: "new", projectPath: project.path, agentId: null })}>
+          <SquarePenIcon />
+          {t("sidebar.newThread")}
+        </MenuItem>
+      ) : null}
       <MenuItem onClick={() => void actions.updateProject(project.path, { pinned: !project.pinned })}>
         {project.pinned ? <PinOffIcon /> : <PinIcon />}
         {project.pinned ? t("sidebar.unpin") : t("sidebar.pin")}
@@ -512,43 +485,89 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
           title={project.path || undefined}
           className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-sidebar-row-hover"
         >
-          {project.exists ? (
+          {project.exists && real ? (
+            <ProjectMonogram name={project.name} className={cn("size-4 shrink-0", project.hidden && "opacity-55")} />
+          ) : project.exists ? (
             <FolderIcon className="size-4 shrink-0 text-sidebar-muted-foreground" />
           ) : (
             <FolderXIcon className="size-4 shrink-0 text-sidebar-muted-foreground/70" />
           )}
-          <span className={cn("min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90", (!project.exists || project.hidden) && "text-sidebar-muted-foreground")}>
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90",
+              (!project.exists || project.hidden) && "text-sidebar-muted-foreground",
+              real &&
+                (project.exists
+                  ? "group-hover/project-folder:pe-13 group-focus-within/project-folder:pe-13 group-has-[[data-popup-open]]/project-folder:pe-13"
+                  : "group-hover/project-folder:pe-7 group-focus-within/project-folder:pe-7 group-has-[[data-popup-open]]/project-folder:pe-7"),
+              real && !attention && "pointer-coarse:pe-8",
+            )}
+          >
             {project.name}
             {suffix ? <span className="ms-1.5 font-normal text-xs text-sidebar-muted-foreground">{suffix}</span> : null}
           </span>
-          {project.pinned ? <PinIcon className="size-3 shrink-0 text-sidebar-muted-foreground/70" /> : null}
-          {attention ? <span className={cn("size-1.5 shrink-0 rounded-full", attention)} /> : null}
+          {project.pinned ? (
+            <PinIcon
+              className={cn(
+                "size-3 shrink-0 text-sidebar-muted-foreground/70",
+                real && "group-hover/project-folder:hidden group-focus-within/project-folder:hidden group-has-[[data-popup-open]]/project-folder:hidden pointer-coarse:hidden",
+              )}
+            />
+          ) : null}
+          {attention ? (
+            <span
+              className={cn(
+                "size-1.5 shrink-0 rounded-full",
+                attention,
+                real && "group-hover/project-folder:hidden group-focus-within/project-folder:hidden group-has-[[data-popup-open]]/project-folder:hidden pointer-coarse:me-8",
+              )}
+            />
+          ) : null}
           {collapsed && count > 0 ? (
-            <span className="shrink-0 text-xs tabular-nums text-sidebar-muted-foreground group-hover/project-folder:invisible pointer-coarse:invisible">{count}</span>
+            <span
+              className={cn(
+                "shrink-0 text-xs tabular-nums text-sidebar-muted-foreground",
+                real && "group-hover/project-folder:hidden group-focus-within/project-folder:hidden group-has-[[data-popup-open]]/project-folder:hidden pointer-coarse:hidden",
+              )}
+            >
+              {count}
+            </span>
           ) : null}
           <ChevronDownIcon className={cn("size-3 shrink-0 text-sidebar-muted-foreground transition-transform", collapsed && "-rotate-90")} />
         </button>
       </ContextMenu>
       {real ? (
-        <span className="absolute top-3 right-6 flex items-center gap-0.5 opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100 pointer-coarse:opacity-100">
+        <span className="absolute top-2 right-6 flex h-8 items-center gap-0.5 opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100 group-has-[[data-popup-open]]/project-folder:opacity-100 pointer-coarse:opacity-100">
           <Menu>
-            <MenuTrigger render={<Button size="icon-xs" variant="ghost-muted" aria-label={t("thread.more")} />}>
+            <MenuTrigger
+              render={
+                <Button
+                  size="icon-xs"
+                  variant="ghost-muted"
+                  aria-label={t("thread.more")}
+                  className="pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8"
+                />
+              }
+            >
               <MoreHorizontalIcon />
             </MenuTrigger>
             <MenuPopup align="end">
               <ProjectMenuItems project={project} onArchive={() => setArchiveOpen(true)} onRemove={() => void remove()} />
             </MenuPopup>
           </Menu>
-          <Tip label={t("sidebar.newThreadIn", { name: project.name })}>
-            <Button
-              size="icon-xs"
-              variant="ghost-muted"
-              aria-label={t("sidebar.newThreadIn", { name: project.name })}
-              onClick={() => actions.navigate({ view: "new", projectPath: project.path, agentId: null })}
-            >
-              <SquarePenIcon />
-            </Button>
-          </Tip>
+          {project.exists ? (
+            <Tip label={t("sidebar.newThreadIn", { name: project.name })}>
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                aria-label={t("sidebar.newThreadIn", { name: project.name })}
+                className="pointer-coarse:hidden"
+                onClick={() => actions.navigate({ view: "new", projectPath: project.path, agentId: null })}
+              >
+                <SquarePenIcon />
+              </Button>
+            </Tip>
+          ) : null}
         </span>
       ) : null}
       <Dialog open={archiveOpen} onOpenChange={(open) => !archiving && setArchiveOpen(open)}>
@@ -615,7 +634,22 @@ function HeadingRow({ row }: { row: Extract<SidebarRow, { kind: "heading" }> }) 
   return (
     <div className="flex h-full items-end gap-2 px-(--sidebar-row-content-inset) pb-1 text-xs font-medium text-sidebar-muted-foreground">
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      {row.heading !== "projects" && row.count > 0 ? <span className="tabular-nums text-sidebar-muted-foreground/70">{row.count}</span> : null}
+      {row.heading !== "projects" && row.heading !== "quick" && row.count > 0 ? <span className="tabular-nums text-sidebar-muted-foreground/70">{row.count}</span> : null}
+      {row.heading === "quick" ? (
+        <span className="-me-1.5 -mb-0.5 flex items-center gap-1">
+          {row.count > 0 ? <span className="tabular-nums text-sidebar-muted-foreground/70">{row.count}</span> : null}
+          <Tip label={t("sidebar.newThreadIn", { name: t("sidebar.quickChats") })}>
+            <Button
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={t("sidebar.newThreadIn", { name: t("sidebar.quickChats") })}
+              onClick={() => actions.navigate({ view: "new", projectPath: null, agentId: null })}
+            >
+              <SquarePenIcon />
+            </Button>
+          </Tip>
+        </span>
+      ) : null}
       {row.heading === "projects" ? (
         <span className="-me-1.5 -mb-0.5 flex items-center gap-0.5">
           <FilterMenu />
@@ -1373,18 +1407,35 @@ export function SidebarContent() {
           </Tip>
         </div>
         <div className="flex shrink-0 flex-col gap-1 px-2 pb-2">
-          <SidebarAction
-            icon={SquarePenIcon}
-            label={t("sidebar.newThread")}
-            active={route.view === "new"}
-            onClick={() => actions.navigate({ view: "new", projectPath: null, agentId: null })}
-          />
-          <SidebarAction
-            icon={SearchIcon}
-            label={t("sidebar.search")}
-            onClick={() => useStore.setState({ paletteOpen: true })}
-            trailing={<Kbd className="pointer-coarse:hidden">{isMac ? "⌘K" : "Ctrl K"}</Kbd>}
-          />
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => useStore.setState({ paletteOpen: true })}
+              className={cn(
+                rowBase,
+                "h-8 min-w-0 flex-1 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:bg-sidebar-row-active",
+              )}
+            >
+              <SearchIcon className="size-4 shrink-0 text-sidebar-muted-foreground" />
+              <span className="min-w-0 flex-1 truncate font-medium">{t("sidebar.search")}</span>
+              <Kbd className="pointer-coarse:hidden">{isMac ? "⌘K" : "Ctrl K"}</Kbd>
+            </button>
+            <Tip label={t("sidebar.newThread")} side="bottom">
+              <Button
+                size="icon-sm"
+                variant="ghost-muted"
+                aria-label={t("sidebar.newThread")}
+                aria-current={route.view === "new" ? "page" : undefined}
+                onClick={() => actions.navigate({ view: "new", projectPath: null, agentId: null })}
+                className={cn(
+                  "size-8 shrink-0 hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:bg-sidebar-row-active",
+                  route.view === "new" && "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70",
+                )}
+              >
+                <SquarePenIcon />
+              </Button>
+            </Tip>
+          </div>
           {scope === "verre" ? (
             <div className="mt-1 flex items-center px-1">
               <button

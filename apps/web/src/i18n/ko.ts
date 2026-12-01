@@ -187,6 +187,7 @@ export const ko: Record<MessageKey, string> = {
   "composer.removeAttachment": "제거",
   "composer.agent": "에이전트",
   "composer.project": "프로젝트",
+  "composer.noProjects": "일치하는 프로젝트가 없습니다",
   "composer.quickChat": "빠른 대화",
   "composer.addFolder": "폴더 추가…",
   "composer.unavailable": "사용 불가",

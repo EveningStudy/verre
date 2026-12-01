@@ -538,7 +538,7 @@ try {
   await click('button[aria-label="Add"]');
   await click('[role="menuitem"]', "Attach");
   await waitFor(() => evaluate(`typeof finishFilePicker === "function"`), "native file picker");
-  await click("button", "New thread");
+  await click('button[aria-label="New thread"]');
   await waitFor(() => evaluate(`location.pathname.startsWith("/new")`), "new thread view");
   await evaluate(`finishFilePicker()`);
   assert.equal(await evaluate(`document.querySelector("textarea")?.value ?? ""`), "", "The file picker must not edit the new draft");
@@ -595,7 +595,7 @@ try {
     return endpoint?.value === ${JSON.stringify(transcriptionUrl)} && glossary?.value === "verre = Verre";
   })()`), "saved voice settings after reload");
   await textOnScreen("Local endpoint");
-  await click("button", "New thread");
+  await click('button[aria-label="New thread"]');
   const dictate = 'button[aria-label="Voice input"]';
   await click(dictate);
   await waitFor(() => evaluate(`testMicrophone.length === 1`), "pending microphone permission");
@@ -604,7 +604,7 @@ try {
   await evaluate(`testMicrophone[0].allow()`);
   await waitFor(() => evaluate(`testMicrophone[0].tracks?.[0].readyState === "ended"`), "microphone released after leaving the composer");
   assert.equal(recordings.length, 0, "Abandoned microphone access must never submit audio");
-  await click("button", "New thread");
+  await click('button[aria-label="New thread"]');
   await click(dictate);
   await waitFor(() => evaluate(`testMicrophone.length === 2`), "second microphone request");
   await evaluate(`document.querySelector(${JSON.stringify(dictate)})?.click()`);
