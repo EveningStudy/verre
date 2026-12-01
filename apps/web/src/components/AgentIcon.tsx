@@ -190,6 +190,14 @@ function CodeBuddyMark({ className, ...props }: IconProps) {
   );
 }
 
+function PiMark({ className, ...props }: IconProps) {
+  return (
+    <svg {...props} viewBox="0 0 24 24" className={cn("fill-none stroke-current", className)} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4.5 7.5h15M9 7.5v9.5M15 7.5v9.5" />
+    </svg>
+  );
+}
+
 const marks: Record<string, (props: IconProps) => React.ReactElement> = {
   codex: OpenAIMark,
   claude: ClaudeMark,
@@ -212,6 +220,7 @@ const marks: Record<string, (props: IconProps) => React.ReactElement> = {
   grok: GrokMark,
   deepseek: DeepSeekMark,
   codebuddy: CodeBuddyMark,
+  pi: PiMark,
 };
 
 export function AgentIcon({ agentId, className }: { agentId: string; className?: string }) {
