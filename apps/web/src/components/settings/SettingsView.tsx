@@ -1136,11 +1136,19 @@ function AppearanceSection() {
   const chatWidth = usePrefs((s) => s.chatWidth);
   const paperGrain = usePrefs((s) => s.paperGrain);
 
+  const parseFontSizeDraft = (raw: string): number | null => {
+    const ascii = raw
+      .trim()
+      .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+      .replace(/[，．,]/g, ".");
+    if (!/^\d+(?:\.\d+)?$/.test(ascii)) return null;
+    const parsed = Number(ascii);
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+
   const commitFontSize = (raw: string) => {
-    const parsed = Number(raw);
-    if (Number.isFinite(parsed) && raw.trim() !== "") {
-      setChatFontSize(parsed);
-    }
+    const parsed = parseFontSizeDraft(raw);
+    if (parsed !== null) setChatFontSize(parsed);
     setSizeDraft(null);
   };
 
@@ -1194,25 +1202,33 @@ function AppearanceSection() {
                 { value: "xlarge", label: t("settings.fontScale.xlarge") },
               ]}
             />
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1.5">
               <Input
-                type="number"
-                min={MIN_CHAT_FONT_SIZE}
-                max={MAX_CHAT_FONT_SIZE}
-                step="any"
+                type="text"
+                inputMode="decimal"
                 value={sizeDraft ?? String(chatFontSize)}
-                aria-label={`${t("settings.fontScale")} (px)`}
+                aria-label={`${t("settings.fontScale")} (${MIN_CHAT_FONT_SIZE}–${MAX_CHAT_FONT_SIZE} px)`}
                 onChange={(event) => setSizeDraft(event.currentTarget.value)}
                 onBlur={(event) => commitFontSize(event.currentTarget.value)}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter") event.currentTarget.blur();
-                  if (event.key === "Escape") {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    event.currentTarget.blur();
+                  } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                    event.preventDefault();
+                    const parsed = sizeDraft !== null ? parseFontSizeDraft(sizeDraft) : null;
+                    const start = parsed ?? chatFontSize;
+                    const delta = event.key === "ArrowUp" ? 0.5 : -0.5;
+                    setSizeDraft(null);
+                    setChatFontSize(start + delta);
+                  } else if (event.key === "Escape") {
                     event.preventDefault();
                     event.stopPropagation();
                     setSizeDraft(null);
                   }
                 }}
-                className="h-8 w-16 text-right text-xs tabular-nums"
+                className="h-8 w-16 px-2 text-center text-xs tabular-nums"
               />
               <span className="text-xs text-muted-foreground">px</span>
             </div>
