@@ -71,6 +71,7 @@ struct State {
     replay: Option<Replay>,
     closed: bool,
     detaching: bool,
+    awaiting_first_prompt: bool,
     instance: u64,
     counter: u64,
     replay_turn: u64,
@@ -209,6 +210,10 @@ impl AcpSession {
         self.state.lock().unwrap().permission_preset = permission_preset;
     }
 
+    pub fn set_awaiting_first_prompt(&self, awaiting: bool) {
+        self.state.lock().unwrap().awaiting_first_prompt = awaiting;
+    }
+
     pub fn capture_initial_options(&self) {
         self.initial_options.get_or_init(|| {
             let mut options = self.options();
@@ -322,7 +327,15 @@ impl AcpSession {
                 return;
             }
             let update = value["sessionUpdate"].as_str();
-            if state.turn.is_none()
+            if state.awaiting_first_prompt
+                && state.turn.is_none()
+                && state.replay.is_none()
+                && matches!(update, Some("agent_message_chunk" | "agent_thought_chunk"))
+            {
+                return;
+            }
+            if !state.awaiting_first_prompt
+                && state.turn.is_none()
                 && state.replay.is_none()
                 && matches!(
                     update,
@@ -764,6 +777,7 @@ impl Session for AcpSession {
         let (turn_id, steering) = {
             let mut state = self.state.lock().unwrap();
             state.ensure_open()?;
+            state.awaiting_first_prompt = false;
             if state.interactions.is_empty()
                 && state.turn.as_ref().is_some_and(|turn| {
                     turn.autonomous && turn.pending == 0 && turn.active_tools.is_empty()

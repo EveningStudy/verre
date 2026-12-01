@@ -369,6 +369,7 @@ impl AcpAgent {
             sink,
             false,
         );
+        session.set_awaiting_first_prompt(true);
         session.set_permission_preset(permissions.cloned());
         session.initialize(&result);
         runtime.connection.register(&id, &session)?;

@@ -77,7 +77,7 @@ Verre は各エージェントの公式プロトコルを既存の設定・認�
 |---|---|---|
 | **Claude Code** | `claude -p`（双方向 `stream-json`） | `CLAUDE.md`、hooks、skills、プラグイン、MCP、サインイン |
 | **Codex** | `codex app-server` | `~/.codex/config.toml`、ChatGPT / API ログイン、独自プロバイダー、MCP |
-| **19 の組み込み ACP エージェント**<br>Cursor、Antigravity、Gemini CLI、GitHub Copilot、DeepSeek Harness、Grok、OpenCode、Cline、CodeBuddy / WorkBuddy、Qwen Code、Kimi Code、Kiro、Devin、Goose、Factory Droid、Amp、Auggie、Mistral Vibe、Kilo | 公式 ACP（`acp` / `--acp` / `--profile acp`） | 各エージェントのネイティブツール・設定・認証 |
+| **20 の組み込み ACP エージェント**<br>Cursor、Antigravity、Gemini CLI、GitHub Copilot、DeepSeek Harness、Grok、OpenCode、Cline、CodeBuddy / WorkBuddy、Qwen Code、Kimi Code、Kiro、Devin、Pi、Goose、Factory Droid、Amp、Auggie、Mistral Vibe、Kilo | 公式 ACP（`acp` / `--acp` / `--profile acp`）およびコミュニティ ACP アダプター（`amp-acp`、`pi-acp`） | 各エージェントのネイティブツール・設定・認証 |
 | **カスタム ACP** | 任意の stdio ACP コマンド | **設定 → エージェント**から追加 |
 
 ## インストール

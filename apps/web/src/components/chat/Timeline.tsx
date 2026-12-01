@@ -53,9 +53,57 @@ function isStartupConfigNotice(text: string) {
   );
 }
 
+/** Intermediate agent narration superseded by later work in the same turn. */
+function foldedPreambleIds(items: Item[], running: boolean): Set<string> {
+  const folded = new Set<string>();
+  const spans: Item[][] = [];
+  const seenTurnIds = new Set<string>();
+  let current: Item[] = [];
+  for (const item of items) {
+    if (item.type === "user_message") {
+      const opensTurn = !item.turnId || !seenTurnIds.has(item.turnId);
+      if (item.turnId) seenTurnIds.add(item.turnId);
+      if (opensTurn && current.length > 0) {
+        spans.push(current);
+        current = [item];
+      } else {
+        current.push(item);
+      }
+    } else {
+      current.push(item);
+      if (item.type === "turn_end") {
+        spans.push(current);
+        current = [];
+      }
+    }
+  }
+  if (current.length > 0) spans.push(current);
+
+  for (let s = 0; s < spans.length; s += 1) {
+    const span = spans[s]!;
+    const spanRunning = running && s === spans.length - 1 && !span.some((it) => it.type === "turn_end");
+    let lastMsgIdx = -1;
+    let lastWorkIdx = -1;
+    for (let i = 0; i < span.length; i += 1) {
+      const it = span[i]!;
+      if (it.type === "agent_message" && (it.streaming || it.text.trim() !== "")) lastMsgIdx = i;
+      else if (it.type === "reasoning" || it.type === "tool_call") lastWorkIdx = i;
+    }
+    for (let i = 0; i < span.length; i += 1) {
+      const it = span[i]!;
+      if (it.type === "agent_message" && !it.streaming && i < lastWorkIdx && (spanRunning || i < lastMsgIdx)) {
+        folded.add(it.id);
+      }
+    }
+  }
+  return folded;
+}
+
 /** Intermediate work that folds into a group; everything else stays on the timeline. */
-function isFoldable(item: Item) {
+function isFoldable(item: Item, preambles: Set<string>) {
   switch (item.type) {
+    case "agent_message":
+      return preambles.has(item.id);
     case "reasoning":
       return true;
     case "tool_call":
@@ -77,11 +125,11 @@ function isLive(item: Item) {
   return false;
 }
 
-function segment(items: Item[], running: boolean): Segment[] {
+function segment(items: Item[], running: boolean, preambles: Set<string>): Segment[] {
   const segments: Segment[] = [];
   for (const item of items) {
     const last = segments.at(-1);
-    if (!isFoldable(item)) segments.push({ kind: "item", item });
+    if (!isFoldable(item, preambles)) segments.push({ kind: "item", item });
     else if (last?.kind === "group") last.items.push(item);
     else segments.push({ kind: "group", id: item.id, items: [item], live: false });
   }
@@ -111,9 +159,10 @@ function isUnsettled(item: Item) {
  * Answer text per turn. A real `turn_end` owns its answer; a turn that the native history
  * closed without one gets a copy-only footer on its last settled answer.
  */
-function answersByTurn(items: Item[], running: boolean) {
+function answersByTurn(items: Item[], running: boolean, preambles: Set<string>) {
   const ends = new Map<string, string>();
   const fallbacks = new Map<string, string>();
+  const seenTurnIds = new Set<string>();
   let texts: string[] = [];
   let lastAnswer: string | null = null;
   let unsettled = false;
@@ -125,7 +174,9 @@ function answersByTurn(items: Item[], running: boolean) {
   };
   for (const item of items) {
     if (item.type === "user_message") {
-      close(false);
+      const opensTurn = !item.turnId || !seenTurnIds.has(item.turnId);
+      if (item.turnId) seenTurnIds.add(item.turnId);
+      if (opensTurn) close(false);
     } else if (item.type === "turn_end") {
       ends.set(item.id, texts.join("\n\n"));
       texts = [];
@@ -133,7 +184,7 @@ function answersByTurn(items: Item[], running: boolean) {
       unsettled = false;
     } else {
       if (isUnsettled(item)) unsettled = true;
-      if (item.type === "agent_message" && !item.streaming && item.text.trim()) {
+      if (item.type === "agent_message" && !item.streaming && !preambles.has(item.id) && item.text.trim()) {
         texts.push(item.text);
         lastAnswer = item.id;
       }
@@ -158,8 +209,10 @@ function spacing(previous: Segment | undefined, current: Segment) {
   if (item.type === "turn_end") return "mt-1.5";
   if (before.type === "turn_end") return "mt-6";
   if (item.type === "user_message") return "mt-6";
-  if (isLogRow(before) && isLogRow(item)) return "";
-  if (isLogRow(item) || isLogRow(before)) return "mt-2";
+  const prevLog = previous.kind === "group" || isLogRow(before);
+  const currLog = current.kind === "group" || isLogRow(item);
+  if (prevLog && currLog) return "";
+  if (currLog || prevLog) return "mt-2";
   return "mt-4";
 }
 
@@ -243,7 +296,11 @@ function GroupItems({ items, threadId }: { items: Item[]; threadId: string }) {
   return (
     <div className="ms-3 mt-0.5 mb-1 border-l border-border/70 ps-2">
       {items.map((item) => (
-        <div key={item.id} data-item-id={item.id}>
+        <div
+          key={item.id}
+          data-item-id={item.id}
+          className={item.type === "agent_message" ? "py-1 [&_.chat-markdown]:text-xs [&_.chat-markdown]:text-muted-foreground" : undefined}
+        >
           <ItemView item={item} threadId={threadId} />
         </div>
       ))}
@@ -254,7 +311,7 @@ function GroupItems({ items, threadId }: { items: Item[]; threadId: string }) {
 function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; threadId: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  if (items.length === 1) {
+  if (items.length === 1 && items[0]!.type !== "agent_message") {
     return (
       <div data-item-id={items[0]!.id}>
         <ItemView item={items[0]!} threadId={threadId} />
@@ -351,20 +408,19 @@ function TimelineRows({ items, threadId, dockRequests }: { items: Item[]; thread
   const editable = useMemo(() => (canEdit ? turnOpeners(loaded, hasMore) : new Set<string>()), [canEdit, loaded, hasMore]);
   const lastUserMessageId = loaded.findLast((item) => item.type === "user_message")?.id;
   const observed = useStore((s) => !!(s.threads[threadId] ?? s.open[threadId]?.summary)?.live) || running;
-  const segments = useMemo(
+  const visibleItems = useMemo(
     () =>
-      segment(
-        items.filter(
-          (item) =>
-            (item.type !== "agent_message" || item.streaming || item.text.trim() !== "") &&
-            (item.type !== "reasoning" || item.streaming || item.text.trim() !== "") &&
-            !(dockRequests && isPendingRequest(item)),
-        ),
-        running,
+      items.filter(
+        (item) =>
+          (item.type !== "agent_message" || item.streaming || item.text.trim() !== "") &&
+          (item.type !== "reasoning" || item.streaming || item.text.trim() !== "") &&
+          !(dockRequests && isPendingRequest(item)),
       ),
-    [items, running, dockRequests],
+    [items, dockRequests],
   );
-  const answers = useMemo(() => answersByTurn(items, running), [items, running]);
+  const preambles = useMemo(() => foldedPreambleIds(visibleItems, running), [visibleItems, running]);
+  const segments = useMemo(() => segment(visibleItems, running, preambles), [visibleItems, running, preambles]);
+  const answers = useMemo(() => answersByTurn(items, running, preambles), [items, running, preambles]);
 
   const lastTurnEndId = useMemo(() => {
     for (let index = segments.length - 1; index >= 0; index -= 1) {

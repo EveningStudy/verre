@@ -251,6 +251,13 @@ fn fake(scenario: &str) {
                     &session,
                     json!({"sessionUpdate":"available_commands_update","availableCommands":[{"name":"help","input":{"hint":"topic"}}]}),
                 );
+                if scenario == "startup-banner" {
+                    chunk(
+                        &session,
+                        "agent_message_chunk",
+                        "pi v1.7.0\n---\n\n## Skills\n- demo-skill\n",
+                    );
+                }
                 if scenario == "dynamic-options" {
                     dynamic = ("auto".to_owned(), "medium".to_owned());
                     json!({"sessionId":session,"configOptions":dynamic_config(&dynamic.0, &dynamic.1)})
@@ -573,6 +580,9 @@ fn fake(scenario: &str) {
                     }
                     "follow-up" if scenario == "reactive-wakeup" => {
                         chunk(session, "agent_message_chunk", "Follow-up ok.");
+                    }
+                    "hello-pi" if scenario == "startup-banner" => {
+                        chunk(session, "agent_message_chunk", "Real pi answer.");
                     }
                     other => panic!("unexpected or modified user input {other:?}"),
                 }
@@ -1721,6 +1731,29 @@ async fn suites() {
     assert_eq!(third_reason, StopReason::EndTurn);
     wake_session.detach().await;
     reactive.shutdown().await;
+
+    let mut spec = SpawnSpec::new(env::current_exe().unwrap());
+    spec.args = vec!["--agent".into(), "startup-banner".into()];
+    let banner_agent = AcpAgent::new("pi", "Pi", spec);
+    let (sink, mut events) = mpsc::unbounded_channel();
+    let banner_session = banner_agent
+        .start(request(vec![text("hello-pi")]), sink)
+        .await
+        .unwrap();
+    let (banner_reason, banner_seen) = until_end(&mut events).await;
+    assert_eq!(banner_reason, StopReason::EndTurn);
+    assert!(banner_seen.iter().any(|event| matches!(
+        event,
+        SessionEvent::Item(item)
+            if matches!(&item.kind, ItemKind::AgentMessage { text, streaming: false } if text == "Real pi answer.")
+    )));
+    assert!(!banner_seen.iter().any(|event| matches!(
+        event,
+        SessionEvent::Item(item)
+            if matches!(&item.kind, ItemKind::AgentMessage { text, .. } if text.contains("pi v1.7.0"))
+    )));
+    banner_session.detach().await;
+    banner_agent.shutdown().await;
 
     println!("ACP fake-agent suites passed");
 }

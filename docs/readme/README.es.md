@@ -77,7 +77,7 @@ Verre inicia directamente la interfaz CLI oficial de cada agente conservando tu 
 |---|---|---|
 | **Claude Code** | `claude -p` (`stream-json`) | `CLAUDE.md`, hooks, skills, plugins, MCP, sesión iniciada |
 | **Codex** | `codex app-server` | `~/.codex/config.toml`, acceso ChatGPT / API, proveedores propios, MCP |
-| **19 agentes ACP integrados**<br>Cursor, Antigravity, Gemini CLI, GitHub Copilot, DeepSeek Harness, Grok, OpenCode, Cline, CodeBuddy / WorkBuddy, Qwen Code, Kimi Code, Kiro, Devin, Goose, Factory Droid, Amp, Auggie, Mistral Vibe, Kilo | ACP oficial (`acp` / `--acp` / `--profile acp`) | Herramientas nativas, ajustes y autenticación de cada agente |
+| **20 agentes ACP integrados**<br>Cursor, Antigravity, Gemini CLI, GitHub Copilot, DeepSeek Harness, Grok, OpenCode, Cline, CodeBuddy / WorkBuddy, Qwen Code, Kimi Code, Kiro, Devin, Pi, Goose, Factory Droid, Amp, Auggie, Mistral Vibe, Kilo | ACP oficial (`acp` / `--acp` / `--profile acp`) y adaptadores ACP comunitarios (`amp-acp`, `pi-acp`) | Herramientas nativas, ajustes y autenticación de cada agente |
 | **ACP personalizado** | Cualquier comando stdio ACP | Añadido en **Ajustes → Agentes** |
 
 ## Instalación

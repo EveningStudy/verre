@@ -509,9 +509,7 @@ fn built_ins(_settings: &Settings) -> Vec<Arc<dyn Agent>> {
         use verre_agent_acp::{AcpAgent, SpawnSpec};
         for builtin in ACP_BUILTINS {
             let config = _settings.agents.get(builtin.id);
-            let explicit_override = config.is_some_and(|c| {
-                c.binary_path.is_some() || !c.extra_args.is_empty() || !c.env.is_empty()
-            });
+            let explicit_override = config.is_some_and(|c| c.binary_path.is_some());
             let legacy_custom = _settings
                 .custom_acp_agents
                 .iter()

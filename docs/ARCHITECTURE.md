@@ -9,7 +9,7 @@
                 +----------- verre-core --------+        one Rust process
                 |  server      (axum, embedded UI, auth, pairing)
                 |  sessions    (live threads, event log, subscriptions, idle release)
-                |  adapters    claude | codex | acp (19 built-in presets + custom ACP)
+                |  adapters    claude | codex | acp (20 built-in presets + custom ACP)
                 |  history     read-only readers of each agent's own store
                 |  links       parent/child sessions across agents
                 |  index       ~/.verre/index.db (SQLite + FTS5)
