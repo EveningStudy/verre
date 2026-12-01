@@ -28,6 +28,7 @@ export const BUILTIN_AGENT_IDS = [
   "grok",
   "deepseek",
   "codebuddy",
+  "pi",
 ];
 
 const EMPTY: CustomAcpAgent = { id: "", name: "", command: "", args: [], env: {} };

@@ -30,7 +30,7 @@
   <img src="../images/fr/hero.webp" width="100%" alt="Verre avec le thème sombre T3 Chat affichant un fil Codex">
 </p>
 
-**Verre** est une interface native légère pour **21 agents de code intégrés** — dont **Claude Code**, **Codex**, **Cursor**, **Antigravity**, **Gemini CLI**, **DeepSeek Harness**, **Grok**, **GitHub Copilot**, **OpenCode**, **Cline**, **CodeBuddy / WorkBuddy**, **Kiro** et **Devin** — ainsi que tout outil compatible avec le [Agent Client Protocol](https://agentclientprotocol.com) (ACP), dans une interface inspirée de [T3 Code](https://github.com/pingdotgg/t3code).
+**Verre** est une interface native légère pour **22 agents de code intégrés** — dont **Claude Code**, **Codex**, **Cursor**, **Antigravity**, **Gemini CLI**, **DeepSeek Harness**, **Grok**, **GitHub Copilot**, **OpenCode**, **Cline**, **CodeBuddy / WorkBuddy**, **Kiro**, **Devin** et **Pi** — ainsi que tout outil compatible avec le [Agent Client Protocol](https://agentclientprotocol.com) (ACP), dans une interface inspirée de [T3 Code](https://github.com/pingdotgg/t3code).
 
 ## Pourquoi « Verre »
 

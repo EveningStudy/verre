@@ -30,7 +30,7 @@
   <img src="../images/de/hero.webp" width="100%" alt="Verre im dunklen T3-Chat-Theme mit einem Codex-Thread">
 </p>
 
-**Verre** (französisch für „Glas“, ausgesprochen „vair“) ist eine schlanke native Oberfläche für **21 integrierte Coding-Agenten** – darunter **Claude Code**, **Codex**, **Cursor**, **Antigravity**, **Gemini CLI**, **DeepSeek Harness**, **Grok**, **GitHub Copilot**, **OpenCode**, **Cline**, **CodeBuddy / WorkBuddy**, **Kiro** und **Devin** – sowie jedes [Agent Client Protocol](https://agentclientprotocol.com) (ACP)-Tool, angelehnt an [T3 Code](https://github.com/pingdotgg/t3code).
+**Verre** (französisch für „Glas“, ausgesprochen „vair“) ist eine schlanke native Oberfläche für **22 integrierte Coding-Agenten** – darunter **Claude Code**, **Codex**, **Cursor**, **Antigravity**, **Gemini CLI**, **DeepSeek Harness**, **Grok**, **GitHub Copilot**, **OpenCode**, **Cline**, **CodeBuddy / WorkBuddy**, **Kiro**, **Devin** und **Pi** – sowie jedes [Agent Client Protocol](https://agentclientprotocol.com) (ACP)-Tool, angelehnt an [T3 Code](https://github.com/pingdotgg/t3code).
 
 ## Warum Verre
 

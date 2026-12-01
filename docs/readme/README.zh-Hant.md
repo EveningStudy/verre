@@ -30,7 +30,7 @@
   <img src="../images/zh-Hant/hero.webp" width="100%" alt="T3 Chat 深色主題下的 Verre，顯示 Codex 對話與工具日誌">
 </p>
 
-**Verre**（法文「玻璃」，讀作 vair）是一款輕量原生介面，預設支援 **21 個內建程式設計代理**——涵蓋 **Claude Code**、**Codex**、**Cursor**、**Antigravity**、**Gemini CLI**、**DeepSeek Harness**、**Grok**、**GitHub Copilot**、**OpenCode**、**Cline**、**CodeBuddy / WorkBuddy**、**Kiro**、**Devin** 等工具，以及任何支援 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）的代理，介面參照 [T3 Code](https://github.com/pingdotgg/t3code) 設計。
+**Verre**（法文「玻璃」，讀作 vair）是一款輕量原生介面，預設支援 **22 個內建程式設計代理**——涵蓋 **Claude Code**、**Codex**、**Cursor**、**Antigravity**、**Gemini CLI**、**DeepSeek Harness**、**Grok**、**GitHub Copilot**、**OpenCode**、**Cline**、**CodeBuddy / WorkBuddy**、**Kiro**、**Devin**、**Pi** 等工具，以及任何支援 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）的代理，介面參照 [T3 Code](https://github.com/pingdotgg/t3code) 設計。
 
 ## 為什麼叫「玻璃」
 

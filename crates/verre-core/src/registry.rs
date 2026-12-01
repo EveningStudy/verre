@@ -467,6 +467,13 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         default_args: &["--acp"],
         default_env: &[],
     },
+    AcpBuiltin {
+        id: "pi",
+        name: "Pi",
+        commands: &["pi-acp"],
+        default_args: &[],
+        default_env: &[],
+    },
 ];
 
 fn built_ins(_settings: &Settings) -> Vec<Arc<dyn Agent>> {
