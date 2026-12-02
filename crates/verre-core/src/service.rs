@@ -2046,6 +2046,7 @@ mod tests {
             if agents.iter().all(|agent| agent.id != "custom")));
     }
 
+    #[cfg(feature = "acp")]
     #[test]
     fn normalize_agent_options_adds_antigravity_turbo_once() {
         let make_mode = || verre_proto::ConfigOption {

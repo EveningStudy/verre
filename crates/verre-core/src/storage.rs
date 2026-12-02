@@ -40,8 +40,10 @@ CREATE INDEX IF NOT EXISTS call_sessions_parent ON call_sessions(parent);
 CREATE TABLE IF NOT EXISTS links (child TEXT PRIMARY KEY, parent TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS links_parent ON links(parent);
 CREATE VIRTUAL TABLE IF NOT EXISTS messages USING fts5(thread UNINDEXED, title, body);
-CREATE TABLE IF NOT EXISTS documents (thread TEXT NOT NULL, row_id INTEGER NOT NULL, item TEXT,
+CREATE TABLE IF NOT EXISTS documents (thread TEXT NOT NULL, row_id INTEGER NOT NULL,
     PRIMARY KEY(thread, row_id));
+CREATE TABLE IF NOT EXISTS message_items (row_id INTEGER PRIMARY KEY, thread TEXT NOT NULL, item TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS message_items_thread ON message_items(thread);
 ";
 
 const SUMMARY: &str = "coalesce((SELECT json_set(summary,'$.archived',json(iif(t.archived,'true','false'))) FROM attached WHERE id=t.id),t.summary), l.data,
@@ -453,6 +455,7 @@ impl Index {
                 "DELETE FROM links WHERE child=?1 OR parent=?1",
                 "DELETE FROM messages WHERE rowid IN (SELECT row_id FROM documents WHERE thread=?1)",
                 "DELETE FROM documents WHERE thread=?1",
+                "DELETE FROM message_items WHERE thread=?1",
             ] {
                 tx.execute(sql, [&id]).map_err(internal)?;
             }
@@ -518,9 +521,9 @@ impl Index {
             .prepare_cached(&format!(
                 "WITH hits AS MATERIALIZED (
                 SELECT messages.thread, bm25(messages, 0.0, 3.0, 1.0) AS score,
-                    snippet(messages,-1,char(2),char(3),' … ',24) AS snippet, d.item
-                FROM messages LEFT JOIN documents d
-                    ON d.thread=messages.thread AND d.row_id=messages.rowid
+                    snippet(messages,-1,char(2),char(3),' … ',24) AS snippet, i.item
+                FROM messages LEFT JOIN message_items i
+                    ON i.row_id=messages.rowid AND i.thread=messages.thread
                 WHERE messages MATCH ?1
              ), best AS (SELECT thread, min(score) AS score, snippet, item FROM hits GROUP BY thread)
              SELECT {SUMMARY}, best.snippet, best.item FROM best JOIN threads t ON t.id=best.thread
@@ -570,13 +573,16 @@ fn migrate_internal(conn: &mut Connection) -> rusqlite::Result<()> {
         [],
         |row| row.get(0),
     )?;
-    let has_items: bool = tx.query_row(
+    let legacy_items: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('documents') WHERE name='item')",
         [],
         |row| row.get(0),
     )?;
-    if !has_items {
-        tx.execute_batch("ALTER TABLE documents ADD COLUMN item TEXT")?;
+    if legacy_items {
+        // Pre-release builds kept message IDs in `documents`, which older versions cannot write.
+        tx.execute_batch(
+            "ALTER TABLE documents DROP COLUMN item; UPDATE threads SET indexed=NULL;",
+        )?;
     }
     if !exists {
         tx.execute_batch("ALTER TABLE threads ADD COLUMN internal INTEGER NOT NULL DEFAULT 0")?;
@@ -811,6 +817,8 @@ fn replace_documents(conn: &Connection, id: &str, messages: &[IndexedMessage]) -
     conn.execute("DELETE FROM messages WHERE rowid IN (SELECT row_id FROM documents WHERE thread=?1 AND row_id>0)", [id]).map_err(internal)?;
     conn.execute("DELETE FROM documents WHERE thread=?1 AND row_id>0", [id])
         .map_err(internal)?;
+    conn.execute("DELETE FROM message_items WHERE thread=?1", [id])
+        .map_err(internal)?;
     let mut row_id: i64 = conn
         .query_row(
             "SELECT max(0,coalesce(max(rowid),0)) FROM messages",
@@ -826,8 +834,13 @@ fn replace_documents(conn: &Connection, id: &str, messages: &[IndexedMessage]) -
         )
         .map_err(internal)?;
         conn.execute(
-            "INSERT INTO documents(thread,row_id,item) VALUES (?1,?2,?3)",
-            params![id, row_id, message.item_id],
+            "INSERT INTO documents(thread,row_id) VALUES (?1,?2)",
+            params![id, row_id],
+        )
+        .map_err(internal)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO message_items(row_id,thread,item) VALUES (?1,?2,?3)",
+            params![row_id, id, message.item_id],
         )
         .map_err(internal)?;
     }
@@ -1027,7 +1040,7 @@ mod tests {
             .unwrap()
             .execute_batch(
                 "ALTER TABLE threads DROP COLUMN internal;
-             ALTER TABLE documents DROP COLUMN item;
+             DROP TABLE message_items;
              UPDATE threads SET summary=json_remove(summary,'$.internal');",
             )
             .unwrap();
@@ -1458,5 +1471,82 @@ mod tests {
             [("codex:first".to_string(), Some("first:b".to_string()))]
         );
         assert!(search("\"bottom timeline\"").is_empty());
+    }
+
+    #[test]
+    fn message_ids_live_outside_tables_older_versions_write() {
+        let root = tempfile::tempdir().unwrap();
+        let index = Index::open(root.path()).unwrap();
+        let thread = crate::service::summary(
+            "codex",
+            verre_agent_api::SessionRecord {
+                native_id: "layout".into(),
+                title: "Layout".into(),
+                preview: None,
+                cwd: None,
+                created_at: None,
+                updated_at: 10,
+                source: ThreadSource::Cli,
+                origin: None,
+                model: None,
+                resumable: true,
+                parent_native_id: None,
+                internal: false,
+            },
+        );
+        let projection = |text: &str| Projection {
+            messages: vec![IndexedMessage {
+                item_id: "layout:a".into(),
+                text: text.into(),
+            }],
+            ..Projection::default()
+        };
+        index
+            .index(&thread, Some("m"), &projection("first wording"), "Layout")
+            .unwrap();
+        {
+            let conn = index.0.lock().unwrap();
+            conn.execute_batch(
+                "INSERT INTO messages(rowid,thread,body) VALUES (900,'codex:layout','older build');
+                 INSERT INTO documents VALUES ('codex:layout',900);
+                 ALTER TABLE documents ADD COLUMN item TEXT;",
+            )
+            .unwrap();
+        }
+        drop(index);
+
+        let migrated = Index::open(root.path()).unwrap();
+        {
+            let conn = migrated.0.lock().unwrap();
+            let columns: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM pragma_table_info('documents')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(columns, 2);
+        }
+        assert!(migrated
+            .marks("codex")
+            .unwrap()
+            .iter()
+            .all(|(_, _, indexed)| indexed.is_none()));
+        let hits = migrated
+            .search("older", 10, "{}", None, None, |_| true)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].item_id, None);
+        migrated
+            .index(&thread, Some("m"), &projection("second wording"), "Layout")
+            .unwrap();
+        let hits = migrated
+            .search("second", 10, "{}", None, None, |_| true)
+            .unwrap();
+        assert_eq!(hits[0].item_id.as_deref(), Some("layout:a"));
+        assert!(migrated
+            .search("first", 10, "{}", None, None, |_| true)
+            .unwrap()
+            .is_empty());
     }
 }
