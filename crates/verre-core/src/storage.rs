@@ -564,9 +564,7 @@ impl Index {
                 hits.push(SearchHit {
                     thread,
                     item_id,
-                    snippet: snippet
-                        .replace('\u{1}', "")
-                        .replace(END_START, "")
+                    snippet: merge_adjacent_marks(&snippet.replace('\u{1}', ""))
                         .replace('&', "&amp;")
                         .replace('<', "&lt;")
                         .replace('>', "&gt;")
@@ -1028,7 +1026,26 @@ fn tokenize(text: &str) -> String {
     result
 }
 
-const END_START: &str = "\u{3}\u{2}";
+/// FTS marks each matched token on its own, so a phrase typed as several words comes back as
+/// separate marks with only spaces or CJK joiners between them. Joins those runs into one mark.
+fn merge_adjacent_marks(snippet: &str) -> String {
+    let mut merged = String::with_capacity(snippet.len());
+    let mut rest = snippet;
+    while let Some(end) = rest.find('\u{3}') {
+        merged.push_str(&rest[..end]);
+        let after = &rest[end + '\u{3}'.len_utf8()..];
+        let gap = after.len() - after.trim_start_matches([' ', '\u{1}']).len();
+        if after[gap..].starts_with('\u{2}') {
+            merged.push_str(&after[..gap]);
+            rest = &after[gap + '\u{2}'.len_utf8()..];
+        } else {
+            merged.push('\u{3}');
+            rest = after;
+        }
+    }
+    merged.push_str(rest);
+    merged
+}
 
 fn get(conn: &Connection, id: &str) -> Result<Option<ThreadSummary>> {
     conn.query_row(
@@ -1645,6 +1662,21 @@ mod tests {
             .iter()
             .any(|thread| thread.id == "codex:child"));
         assert!(linked().is_empty());
+    }
+
+    #[test]
+    fn adjacent_marks_join_into_one() {
+        let marked = |text: &str| text.replace('[', "\u{2}").replace(']', "\u{3}");
+        assert_eq!(
+            merge_adjacent_marks(&marked("a [Browser] [regression]  [prompt] b")),
+            marked("a [Browser regression  prompt] b")
+        );
+        assert_eq!(
+            merge_adjacent_marks(&marked("[fast]-[path] and [x]")),
+            marked("[fast]-[path] and [x]")
+        );
+        assert_eq!(merge_adjacent_marks(&marked("[滚][动]")), marked("[滚动]"));
+        assert_eq!(merge_adjacent_marks("plain"), "plain");
     }
 
     #[test]

@@ -1095,10 +1095,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         1
     );
     for (query, marked) in [
-        (
-            "external writer",
-            "<mark>External</mark> <mark>writer</mark>",
-        ),
+        ("external writer", "<mark>External writer</mark>"),
         ("全文检索", "<mark>全文检索</mark>"),
         ("中", "<mark>中</mark>"),
     ] {
