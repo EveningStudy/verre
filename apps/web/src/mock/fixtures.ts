@@ -948,6 +948,14 @@ function toolHeavyThread(): MockThread {
   };
 }
 
+/** A wide CJK table: no column may collapse to one character per line. */
+const WIDE_TABLE = [
+  "| 方案 | 做法 | 起标题彻底隔离? | 正常对话还多跑一轮吗? | 代价 / 风险 |",
+  "|---|---|---|---|---|",
+  "| **方案 1（保守补丁）** | 保留 `~/.codex/AGENTS.md` 指针，加一句“后台起标题/摘要等元任务跳过” | **否**（靠提示词自觉，实测一直正常） | **要**（仍每次多跑一次读文件） | 最低：只改 1 个文件，不依赖 `/hooks` 信任 |",
+  "| **方案 2（钩子注入）** | 改用 `SessionStart` 钩子把 `STATUS.md` 直接注入上下文 | **是** | **不用** | 要在 `/hooks` 里信任一次 |",
+].join("\n");
+
 function longThread(): MockThread {
   const start = now - 3 * DAY;
   const b = new Builder(start, "l");
@@ -984,7 +992,7 @@ function longThread(): MockThread {
       })
       .agent(
         `Replaced the \`unwrap()\` in \`${file}\` with \`?\`; the caller already maps the error into \`RpcError::internal\`. Tests pass.${
-          turn === 90 ? " See the [rusqlite release notes](https://github.com/rusqlite/rusqlite/releases) and the [index sources](crates/verre-core/src/index/)." : ""
+          turn === 90 ? ` See the [rusqlite release notes](https://github.com/rusqlite/rusqlite/releases) and the [index sources](crates/verre-core/src/index/).\n\n${WIDE_TABLE}` : ""
         }`,
       )
       .end(20_000 + turn * 300, usage(20_000 + turn * 900, 300 + turn));

@@ -570,9 +570,13 @@ html[data-code-wrap="true"] .code-wrap-line {
   border: 1px solid var(--border);
   border-radius: 0.5rem;
 }
+/* The prose `overflow-wrap: anywhere` would let a column shrink to one character, and CJK text
+   breaks between any two characters anyway, so every column keeps a short phrase's width and a
+   table that cannot fit scrolls instead. */
 .chat-markdown table {
   width: 100%;
   border-collapse: collapse;
+  overflow-wrap: normal;
   font-size: var(--chat-code-size, 0.9em);
 }
 .chat-math-inline {
@@ -615,8 +619,10 @@ html[data-code-wrap="true"] .code-wrap-line {
 }
 .chat-markdown th,
 .chat-markdown td {
+  min-width: 6em;
   padding: 0.4rem 0.75rem;
   text-align: start;
+  vertical-align: top;
   border-bottom: 1px solid var(--border);
 }
 .chat-markdown td code {
