@@ -966,6 +966,12 @@ function ScrollingTimeline({
   useFindHighlights(findOpen ? content : null, findQuery, findActive);
   const revealContext = useMemo(() => (findActive ? { itemId: findActive.itemId, nonce: findActive.nonce } : null), [findActive]);
 
+  useEffect(() => {
+    if (findOpen) return;
+    revealSeqRef.current += 1;
+    setFindTarget(null);
+  }, [findOpen]);
+
   const readingOrdinal = useCallback(() => {
     const scroller = scrollerRef.current;
     const anchor = scroller ? captureVisibleAnchor(scroller) : null;

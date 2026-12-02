@@ -42,7 +42,7 @@ CREATE INDEX IF NOT EXISTS links_parent ON links(parent);
 CREATE VIRTUAL TABLE IF NOT EXISTS messages USING fts5(thread UNINDEXED, title, body);
 CREATE TABLE IF NOT EXISTS documents (thread TEXT NOT NULL, row_id INTEGER NOT NULL,
     PRIMARY KEY(thread, row_id));
-CREATE TABLE IF NOT EXISTS message_items (row_id INTEGER PRIMARY KEY, thread TEXT NOT NULL, item TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS message_items (row_id INTEGER PRIMARY KEY, thread TEXT NOT NULL, item TEXT NOT NULL, mark TEXT);
 CREATE INDEX IF NOT EXISTS message_items_thread ON message_items(thread);
 ";
 
@@ -377,7 +377,7 @@ impl Index {
                     params![thread.id, projection.prompt, mark],
                 )
                 .map_err(internal)?;
-                replace_documents(&tx, &thread.id, &projection.messages)?;
+                replace_documents(&tx, &thread.id, mark, &projection.messages)?;
                 tx.execute("DELETE FROM calls WHERE parent=?1", [&thread.id])
                     .map_err(internal)?;
                 tx.execute("DELETE FROM call_sessions WHERE parent=?1", [&thread.id])
@@ -524,9 +524,12 @@ impl Index {
                     snippet(messages,-1,char(2),char(3),' … ',24) AS snippet, i.item
                 FROM messages LEFT JOIN message_items i
                     ON i.row_id=messages.rowid AND i.thread=messages.thread
+                    AND i.mark IS (SELECT indexed FROM threads WHERE id=messages.thread)
                 WHERE messages MATCH ?1
-             ), best AS (SELECT thread, min(score) AS score, snippet, item FROM hits GROUP BY thread)
-             SELECT {SUMMARY}, best.snippet, best.item FROM best JOIN threads t ON t.id=best.thread
+             ), best AS (SELECT thread, min(score) AS score, snippet FROM hits GROUP BY thread),
+             targets AS (SELECT thread, item, min(score) FROM hits WHERE item IS NOT NULL GROUP BY thread)
+             SELECT {SUMMARY}, best.snippet, targets.item FROM best JOIN threads t ON t.id=best.thread
+             LEFT JOIN targets ON targets.thread=best.thread
              LEFT JOIN links l ON l.child=t.id
              LEFT JOIN json_each(?2) o ON o.key=t.id
              WHERE NOT ({EFFECTIVE_ARCHIVED})
@@ -659,6 +662,15 @@ fn migrate_internal(conn: &mut Connection) -> rusqlite::Result<()> {
     if version < 5 {
         tx.execute_batch("UPDATE threads SET indexed=NULL; PRAGMA user_version=5;")?;
     }
+    // An older version may have rewritten a thread's documents without touching message_items.
+    tx.execute_batch(
+        "DELETE FROM message_items WHERE NOT EXISTS(SELECT 1 FROM documents d
+             WHERE d.thread=message_items.thread AND d.row_id=message_items.row_id);
+         UPDATE threads SET indexed=NULL WHERE indexed IS NOT NULL AND EXISTS(
+             SELECT 1 FROM documents d WHERE d.thread=threads.id AND d.row_id>0
+             AND NOT EXISTS(SELECT 1 FROM message_items i WHERE i.row_id=d.row_id
+                 AND i.thread=d.thread AND i.mark IS threads.indexed));",
+    )?;
     tx.commit()
 }
 
@@ -813,7 +825,12 @@ fn relink(
     Ok(())
 }
 
-fn replace_documents(conn: &Connection, id: &str, messages: &[IndexedMessage]) -> Result<()> {
+fn replace_documents(
+    conn: &Connection,
+    id: &str,
+    mark: Option<&str>,
+    messages: &[IndexedMessage],
+) -> Result<()> {
     conn.execute("DELETE FROM messages WHERE rowid IN (SELECT row_id FROM documents WHERE thread=?1 AND row_id>0)", [id]).map_err(internal)?;
     conn.execute("DELETE FROM documents WHERE thread=?1 AND row_id>0", [id])
         .map_err(internal)?;
@@ -839,8 +856,8 @@ fn replace_documents(conn: &Connection, id: &str, messages: &[IndexedMessage]) -
         )
         .map_err(internal)?;
         conn.execute(
-            "INSERT OR REPLACE INTO message_items(row_id,thread,item) VALUES (?1,?2,?3)",
-            params![row_id, id, message.item_id],
+            "INSERT OR REPLACE INTO message_items(row_id,thread,item,mark) VALUES (?1,?2,?3,?4)",
+            params![row_id, id, message.item_id, mark],
         )
         .map_err(internal)?;
     }
@@ -1439,7 +1456,7 @@ mod tests {
                 &second,
                 Some("m"),
                 &Projection {
-                    messages: vec![message("second:a", "Nothing about scrolling")],
+                    messages: vec![message("second:a", "Nothing about scrolling timelines")],
                     ..Projection::default()
                 },
                 &second.title,
@@ -1457,7 +1474,7 @@ mod tests {
         assert_eq!(
             search("timel"),
             [
-                ("codex:second".to_string(), None),
+                ("codex:second".to_string(), Some("second:a".to_string())),
                 ("codex:first".to_string(), Some("first:a".to_string())),
             ]
         );
@@ -1548,5 +1565,36 @@ mod tests {
             .search("first", 10, "{}", None, None, |_| true)
             .unwrap()
             .is_empty());
+        let indexed = |index: &Index| {
+            index
+                .marks("codex")
+                .unwrap()
+                .into_iter()
+                .find(|(id, _, _)| id == "codex:layout")
+                .and_then(|(_, _, indexed)| indexed)
+        };
+        assert_eq!(indexed(&migrated).as_deref(), Some("m"));
+        {
+            // What the previous release does when it reindexes: reuse the freed rowid and leave
+            // message_items alone.
+            let conn = migrated.0.lock().unwrap();
+            conn.execute_batch(
+                "CREATE TEMP TABLE freed AS SELECT row_id FROM documents WHERE thread='codex:layout' AND row_id>0;
+                 DELETE FROM messages WHERE rowid IN (SELECT row_id FROM freed);
+                 DELETE FROM documents WHERE thread='codex:layout' AND row_id>0;
+                 INSERT INTO messages(rowid,thread,body) SELECT row_id,'codex:layout','rewritten text' FROM freed;
+                 INSERT INTO documents SELECT 'codex:layout', row_id FROM freed;
+                 UPDATE threads SET indexed='m2' WHERE id='codex:layout';",
+            )
+            .unwrap();
+        }
+        let hits = migrated
+            .search("rewritten", 10, "{}", None, None, |_| true)
+            .unwrap();
+        assert_eq!(hits[0].item_id, None);
+        drop(migrated);
+
+        let upgraded = Index::open(root.path()).unwrap();
+        assert_eq!(indexed(&upgraded), None);
     }
 }

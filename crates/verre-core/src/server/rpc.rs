@@ -239,8 +239,13 @@ async fn call(
         }
         "threads.find" => {
             let params: ThreadFindParams = parse(params)?;
-            let thread = core.thread(&params.thread_id).await?;
-            output(thread.find(&params.query))
+            if params.query.trim().is_empty() {
+                output(ThreadFindResult {
+                    matches: Vec::new(),
+                })
+            } else {
+                output(core.thread(&params.thread_id).await?.find(&params.query))
+            }
         }
         "threads.start" => {
             let mut params: ThreadStartParams = parse(params)?;

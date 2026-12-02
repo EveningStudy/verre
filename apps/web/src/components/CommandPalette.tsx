@@ -101,6 +101,7 @@ export function CommandPalette() {
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const requestRef = useRef(0);
+  const hitsQueryRef = useRef("");
 
   const close = () => useStore.setState({ paletteOpen: false });
 
@@ -128,7 +129,9 @@ export function CommandPalette() {
       client()
         .request("search.threads", { query: q, limit: 30, includeHidden: showHidden })
         .then((result) => {
-          if (request === requestRef.current) setHits(result.hits.filter((hit) => !isExcludedCodexThread(hit.thread)));
+          if (request !== requestRef.current) return;
+          hitsQueryRef.current = q;
+          setHits(result.hits.filter((hit) => !isExcludedCodexThread(hit.thread)));
         })
         .catch(() => {
           if (request === requestRef.current) setHits([]);
@@ -143,7 +146,7 @@ export function CommandPalette() {
   const openThread = (thread: ThreadSummary, itemId?: string) => {
     close();
     actions.navigate({ view: "thread", threadId: thread.id });
-    const term = itemId ? findTerm(query.trim()) : "";
+    const term = itemId ? findTerm(hitsQueryRef.current) : "";
     if (itemId && term) actions.openFind(thread.id, term, itemId);
   };
 

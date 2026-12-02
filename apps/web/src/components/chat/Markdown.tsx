@@ -175,12 +175,15 @@ function FileRef({ target, variant, children }: { target: FileTarget; variant: "
   const path = resolveHome(target.path, home);
   const openCwd = isAbsolutePath(target.path) ? "" : (cwd ?? "");
   const directory = /[\\/]$/.test(target.path);
+  /** A network path is only touched from the menu, where its full address is shown. */
+  const network = /^[\\/]{2}/.test(path);
   const name = target.path.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) ?? "";
   const preview = () => actions.openPreviewDrawer(openCwd, path, target.line);
   const reveal = () => void actions.openExternal(openCwd, "folder", path);
   const edit = () => void actions.openExternal(openCwd, "editor", path, target.line);
   const open = (event: MouseEvent) => {
-    if (previewable && (event.ctrlKey || event.metaKey)) edit();
+    if (network) copy();
+    else if (previewable && (event.ctrlKey || event.metaKey)) edit();
     else if (previewable && !directory && hasExtension(name)) preview();
     else reveal();
   };
@@ -341,6 +344,13 @@ function inline(tokens: Token[] | undefined, renderMath: MathRenderFn | null, ke
       case "link": {
         const link = token as Tokens.Link;
         const href = safeHref(link.href);
+        if (href?.startsWith("#")) {
+          return (
+            <a key={key} href={href}>
+              {inline(link.tokens, renderMath, `${key}.`, true)}
+            </a>
+          );
+        }
         if (href) {
           return (
             <WebLink key={key} href={href}>

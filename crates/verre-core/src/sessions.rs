@@ -593,27 +593,35 @@ impl Thread {
                 matches: Vec::new(),
             };
         }
-        let state = self.state.lock().unwrap();
-        let matches = state
-            .items
-            .iter()
-            .filter_map(|item| {
-                let text = match &item.kind {
-                    ItemKind::UserMessage { content } => content
-                        .iter()
-                        .filter_map(|block| match block {
-                            ContentBlock::Text { text } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                    ItemKind::AgentMessage { text, .. } => text.clone(),
-                    _ => return None,
-                };
+        let messages: Vec<_> = {
+            let state = self.state.lock().unwrap();
+            state
+                .items
+                .iter()
+                .filter_map(|item| {
+                    let text = match &item.kind {
+                        ItemKind::UserMessage { content } => content
+                            .iter()
+                            .filter_map(|block| match block {
+                                ContentBlock::Text { text } => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                        ItemKind::AgentMessage { text, .. } => text.clone(),
+                        _ => return None,
+                    };
+                    Some((item.id.clone(), item.ordinal, text))
+                })
+                .collect()
+        };
+        let matches = messages
+            .into_iter()
+            .filter_map(|(item_id, ordinal, text)| {
                 let count = text.to_lowercase().matches(&needle).count();
-                (count > 0).then(|| ThreadFindMatch {
-                    item_id: item.id.clone(),
-                    ordinal: item.ordinal,
+                (count > 0).then_some(ThreadFindMatch {
+                    item_id,
+                    ordinal,
                     count: count as u32,
                 })
             })
