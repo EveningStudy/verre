@@ -394,6 +394,35 @@ pub struct ThreadItemsResult {
     pub has_more: bool,
 }
 
+/// Find within one thread, including history the client has not loaded.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadFindParams {
+    pub thread_id: String,
+    /// Literal, case-insensitive text. Only user and agent messages are searched.
+    pub query: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadFindMatch {
+    pub item_id: String,
+    #[ts(type = "number")]
+    pub ordinal: u64,
+    /// Non-overlapping occurrences in the message text.
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadFindResult {
+    /// Oldest first.
+    pub matches: Vec<ThreadFindMatch>,
+}
+
 /// Create a native session and send the first message. `content` goes to the agent unchanged.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -574,6 +603,10 @@ pub struct SearchParams {
 #[ts(export)]
 pub struct SearchHit {
     pub thread: ThreadSummary,
+    /// The best-matching message, when the hit is not only the title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub item_id: Option<String>,
     /// Matching text with the match wrapped in `<mark>`...`</mark>`; everything else is plain text.
     pub snippet: String,
 }

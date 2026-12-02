@@ -2119,7 +2119,10 @@ mod tests {
                 &initial,
                 Some("m1"),
                 &crate::links::Projection {
-                    messages: vec!["needleword".into()],
+                    messages: vec![crate::links::IndexedMessage {
+                        item_id: "m1".into(),
+                        text: "needleword".into(),
+                    }],
                     prompt: Some("needleword".into()),
                     calls: Vec::new(),
                 },

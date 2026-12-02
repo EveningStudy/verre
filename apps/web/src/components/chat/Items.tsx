@@ -39,6 +39,7 @@ import { Kbd, Spinner } from "../ui/primitives";
 import { ChildOutcome, exitCodeOf } from "./ChildOutcome";
 import { Markdown } from "./Markdown";
 import { useUnobservedBefore } from "./threadContext";
+import { useFindReveal } from "./threadFind";
 import { DiffBlock, JsonBlock, TerminalBlock, TextBlock, diffStats } from "./ToolDetails";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 
@@ -68,11 +69,12 @@ function Timestamp({ ts }: { ts: number | null }) {
 
 const COLLAPSE_HEIGHT_PX = 176;
 
-function CollapsibleUserText({ text }: { text: string }) {
+function CollapsibleUserText({ itemId, text }: { itemId: string; text: string }) {
   const t = useT();
   const innerRef = useRef<HTMLDivElement>(null);
   const [overflowing, setOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  useFindReveal((id) => id === itemId, () => setExpanded(true));
 
   useLayoutEffect(() => {
     const el = innerRef.current;
@@ -93,7 +95,7 @@ function CollapsibleUserText({ text }: { text: string }) {
             "max-h-44 overflow-hidden [mask-image:linear-gradient(to_bottom,black_calc(100%-1.75rem),transparent)]",
         )}
       >
-        <div ref={innerRef} className="chat-prose whitespace-pre-wrap break-words text-sm leading-relaxed">
+        <div ref={innerRef} data-find-text className="chat-prose whitespace-pre-wrap break-words text-sm leading-relaxed">
           {text}
         </div>
       </div>
@@ -144,7 +146,7 @@ export const UserMessage = memo(function UserMessage({
       ) : null}
       {text ? (
         <div className="min-w-0 max-w-[80%] rounded-2xl bg-message px-4 py-2.5 text-message-foreground">
-          <CollapsibleUserText text={text} />
+          <CollapsibleUserText itemId={item.id} text={text} />
           {files.length > 0 ? (
             <div className="mt-2 flex flex-wrap gap-1.5">
               {files.map((file, index) =>
@@ -196,7 +198,7 @@ export const UserMessage = memo(function UserMessage({
 
 export const AgentMessage = memo(function AgentMessage({ item }: { item: ItemOf<"agent_message"> }) {
   return (
-    <div className="min-w-0 px-0.5 text-sm leading-relaxed text-foreground">
+    <div data-find-text className="min-w-0 px-0.5 text-sm leading-relaxed text-foreground">
       {item.text ? <Markdown text={item.text} className={item.streaming ? "streaming" : undefined} /> : null}
       {item.streaming && !item.text ? <span className="inline-block h-3.5 w-1.5 animate-pulse rounded-[1px] bg-foreground/55" /> : null}
     </div>

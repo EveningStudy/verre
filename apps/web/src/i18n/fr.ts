@@ -81,6 +81,11 @@ export const fr: Record<MessageKey, string> = {
   "palette.recent": "Fils récents",
   "palette.results": "Résultats",
   "palette.empty": "Aucun fil correspondant",
+  "find.placeholder": "Rechercher dans le fil",
+  "find.previous": "Résultat précédent",
+  "find.next": "Résultat suivant",
+  "find.close": "Fermer la recherche",
+  "find.noResults": "Aucun résultat",
   "palette.actions": "Actions",
 
   "empty.title": "Choisissez un fil ou démarrez-en un nouveau",

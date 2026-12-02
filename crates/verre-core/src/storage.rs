@@ -9,7 +9,7 @@ use verre_proto::{rpc::SearchHit, ThreadParent, ThreadSource, ThreadStatus, Thre
 use crate::{
     history::Mark,
     internal,
-    links::{self, Call, Projection},
+    links::{self, Call, IndexedMessage, Projection},
 };
 
 const SCHEMA: &str = "
@@ -40,7 +40,7 @@ CREATE INDEX IF NOT EXISTS call_sessions_parent ON call_sessions(parent);
 CREATE TABLE IF NOT EXISTS links (child TEXT PRIMARY KEY, parent TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS links_parent ON links(parent);
 CREATE VIRTUAL TABLE IF NOT EXISTS messages USING fts5(thread UNINDEXED, title, body);
-CREATE TABLE IF NOT EXISTS documents (thread TEXT NOT NULL, row_id INTEGER NOT NULL,
+CREATE TABLE IF NOT EXISTS documents (thread TEXT NOT NULL, row_id INTEGER NOT NULL, item TEXT,
     PRIMARY KEY(thread, row_id));
 ";
 
@@ -505,28 +505,36 @@ impl Index {
         parent: Option<&str>,
         visible: impl Fn(&ThreadSummary) -> bool,
     ) -> Result<Vec<SearchHit>> {
-        if !query.chars().any(char::is_alphanumeric) {
+        let Some(expression) = match_expression(query) else {
             return Ok(Vec::new());
-        }
-        let query = format!("\"{}\"", tokenize(query).replace('"', "\"\""));
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as i64);
         let conn = self.0.lock().unwrap();
+        // Title rows weigh three times a message; a fresh thread weighs up to twice an old one,
+        // halfway there after RECENCY_MS.
         let mut stmt = conn
             .prepare_cached(&format!(
                 "WITH hits AS MATERIALIZED (
-                SELECT thread, rank, snippet(messages,-1,char(2),char(3),' … ',24) AS snippet
-                FROM messages WHERE messages MATCH ?1
-             ), best AS (SELECT thread, min(rank) AS score, snippet FROM hits GROUP BY thread)
-             SELECT {SUMMARY}, best.snippet FROM best JOIN threads t ON t.id=best.thread
+                SELECT messages.thread, bm25(messages, 0.0, 3.0, 1.0) AS score,
+                    snippet(messages,-1,char(2),char(3),' … ',24) AS snippet, d.item
+                FROM messages LEFT JOIN documents d
+                    ON d.thread=messages.thread AND d.row_id=messages.rowid
+                WHERE messages MATCH ?1
+             ), best AS (SELECT thread, min(score) AS score, snippet, item FROM hits GROUP BY thread)
+             SELECT {SUMMARY}, best.snippet, best.item FROM best JOIN threads t ON t.id=best.thread
              LEFT JOIN links l ON l.child=t.id
              LEFT JOIN json_each(?2) o ON o.key=t.id
              WHERE NOT ({EFFECTIVE_ARCHIVED})
              AND (?3 IS NULL OR t.agent=?3) AND (?4 IS NULL OR l.parent=?4)
              AND {VISIBLE_HISTORY}
-             ORDER BY best.score, t.updated DESC, t.id"
+             ORDER BY best.score * (1.0 + {RECENCY_MS}.0 / ({RECENCY_MS}.0 + max(0, ?5 - t.updated))),
+                 t.updated DESC, t.id"
             ))
             .map_err(internal)?;
         let mut rows = stmt
-            .query(params![query, overlays, agent, parent])
+            .query(params![expression, overlays, agent, parent, now])
             .map_err(internal)?;
         let mut hits = Vec::new();
         while hits.len() < limit {
@@ -536,8 +544,10 @@ impl Index {
             let thread = row_summary(row).map_err(internal)?;
             if visible(&thread) {
                 let snippet: String = row.get(4).map_err(internal)?;
+                let item_id: Option<String> = row.get(5).map_err(internal)?;
                 hits.push(SearchHit {
                     thread,
+                    item_id,
                     snippet: snippet
                         .replace('\u{1}', "")
                         .replace(END_START, "")
@@ -560,6 +570,14 @@ fn migrate_internal(conn: &mut Connection) -> rusqlite::Result<()> {
         [],
         |row| row.get(0),
     )?;
+    let has_items: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('documents') WHERE name='item')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_items {
+        tx.execute_batch("ALTER TABLE documents ADD COLUMN item TEXT")?;
+    }
     if !exists {
         tx.execute_batch("ALTER TABLE threads ADD COLUMN internal INTEGER NOT NULL DEFAULT 0")?;
         let mut read = tx.prepare("SELECT id, summary FROM threads")?;
@@ -631,6 +649,9 @@ fn migrate_internal(conn: &mut Connection) -> rusqlite::Result<()> {
             relink(&tx, &child, &mut changed, true)?;
         }
         tx.pragma_update(None, "user_version", 4)?;
+    }
+    if version < 5 {
+        tx.execute_batch("UPDATE threads SET indexed=NULL; PRAGMA user_version=5;")?;
     }
     tx.commit()
 }
@@ -786,7 +807,7 @@ fn relink(
     Ok(())
 }
 
-fn replace_documents(conn: &Connection, id: &str, messages: &[String]) -> Result<()> {
+fn replace_documents(conn: &Connection, id: &str, messages: &[IndexedMessage]) -> Result<()> {
     conn.execute("DELETE FROM messages WHERE rowid IN (SELECT row_id FROM documents WHERE thread=?1 AND row_id>0)", [id]).map_err(internal)?;
     conn.execute("DELETE FROM documents WHERE thread=?1 AND row_id>0", [id])
         .map_err(internal)?;
@@ -797,15 +818,18 @@ fn replace_documents(conn: &Connection, id: &str, messages: &[String]) -> Result
             |row| row.get(0),
         )
         .map_err(internal)?;
-    for text in messages {
+    for message in messages {
         row_id += 1;
         conn.execute(
             "INSERT INTO messages(rowid,thread,body) VALUES (?1,?2,?3)",
-            params![row_id, id, tokenize(text)],
+            params![row_id, id, tokenize(&message.text)],
         )
         .map_err(internal)?;
-        conn.execute("INSERT INTO documents VALUES (?1,?2)", params![id, row_id])
-            .map_err(internal)?;
+        conn.execute(
+            "INSERT INTO documents(thread,row_id,item) VALUES (?1,?2,?3)",
+            params![id, row_id, message.item_id],
+        )
+        .map_err(internal)?;
     }
     Ok(())
 }
@@ -830,7 +854,7 @@ fn set_title(conn: &Connection, id: &str, title: &str) -> Result<()> {
         )
         .map_err(internal)?;
         conn.execute(
-            "INSERT OR IGNORE INTO documents VALUES (?1,?2)",
+            "INSERT OR IGNORE INTO documents(thread,row_id) VALUES (?1,?2)",
             params![id, row],
         )
         .map_err(internal)?;
@@ -838,10 +862,60 @@ fn set_title(conn: &Connection, id: &str, title: &str) -> Result<()> {
     Ok(())
 }
 
+const RECENCY_MS: i64 = 14 * 24 * 60 * 60 * 1000;
+
+/// Every term must match, each from the start of a word, so results follow typing. Quoted text
+/// is one exact phrase. CJK text is indexed per character and needs no prefix.
+fn match_expression(query: &str) -> Option<String> {
+    let mut terms: Vec<(String, bool)> = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for character in query.chars() {
+        if character == '"' || (character.is_whitespace() && !quoted) {
+            if !current.is_empty() {
+                terms.push((std::mem::take(&mut current), quoted));
+            }
+            if character == '"' {
+                quoted = !quoted;
+            }
+        } else {
+            current.push(character);
+        }
+    }
+    let open_phrase = quoted && !current.is_empty();
+    if !current.is_empty() {
+        terms.push((current, quoted));
+    }
+    terms.retain(|(text, _)| text.chars().any(char::is_alphanumeric));
+    let last = terms.len().checked_sub(1)?;
+    let parts: Vec<String> = terms
+        .iter()
+        .enumerate()
+        .map(|(index, (text, quoted))| {
+            let phrase = format!("\"{}\"", tokenize(text).replace('"', "\"\""));
+            let typing = !quoted || (index == last && open_phrase);
+            let word_end = text
+                .chars()
+                .last()
+                .is_some_and(|character| character.is_alphanumeric() && !is_cjk(character));
+            if typing && word_end {
+                format!("{phrase}*")
+            } else {
+                phrase
+            }
+        })
+        .collect();
+    Some(parts.join(" AND "))
+}
+
+fn is_cjk(character: char) -> bool {
+    matches!(character as u32, 0x3040..=0x30ff | 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af)
+}
+
 fn tokenize(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     for character in text.chars() {
-        let cjk = matches!(character as u32, 0x3040..=0x30ff | 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af);
+        let cjk = is_cjk(character);
         if cjk {
             result.push('\u{1}');
         }
@@ -953,6 +1027,7 @@ mod tests {
             .unwrap()
             .execute_batch(
                 "ALTER TABLE threads DROP COLUMN internal;
+             ALTER TABLE documents DROP COLUMN item;
              UPDATE threads SET summary=json_remove(summary,'$.internal');",
             )
             .unwrap();
@@ -974,6 +1049,11 @@ mod tests {
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert!(hits[0].thread.internal);
+        assert!(migrated
+            .marks("codex")
+            .unwrap()
+            .iter()
+            .all(|(_, _, indexed)| indexed.is_none()));
     }
 
     #[test]
@@ -1218,7 +1298,7 @@ mod tests {
                 .unwrap()
                 .pragma_query_value(None, "user_version", |row| row.get(0))
                 .unwrap();
-            assert_eq!(version, 4);
+            assert_eq!(version, 5);
         }
         assert!(parent(&snapshot, "claude:desktop").unwrap().is_some());
         snapshot.commit().unwrap();
@@ -1266,5 +1346,117 @@ mod tests {
         assert!(!migrated.internal);
         assert_eq!(migrated.source, verre_proto::ThreadSource::Unknown);
         assert_eq!(index.marks("kiro").unwrap(), [(thread.id, None, None)]);
+    }
+
+    #[test]
+    fn builds_match_expressions_for_typing() {
+        let cjk = |text: &str| format!("\"{}\"", tokenize(text));
+        assert_eq!(match_expression("timel").as_deref(), Some("\"timel\"*"));
+        assert_eq!(
+            match_expression("scroll  jitter").as_deref(),
+            Some("\"scroll\"* AND \"jitter\"*")
+        );
+        assert_eq!(
+            match_expression("\"exact phrase\" next").as_deref(),
+            Some("\"exact phrase\" AND \"next\"*")
+        );
+        assert_eq!(
+            match_expression("\"open phras").as_deref(),
+            Some("\"open phras\"*")
+        );
+        assert_eq!(
+            match_expression("滚动").as_deref(),
+            Some(cjk("滚动").as_str())
+        );
+        assert_eq!(
+            match_expression("滚动 bar").as_deref(),
+            Some(format!("{} AND \"bar\"*", cjk("滚动")).as_str())
+        );
+        assert_eq!(
+            match_expression("say \"hi\"").as_deref(),
+            Some("\"say\"* AND \"hi\"")
+        );
+        assert_eq!(match_expression("  -- ").as_deref(), None);
+    }
+
+    #[test]
+    fn search_matches_prefixes_all_terms_and_returns_the_message() {
+        let index = Index::temporary();
+        let make = |native: &str, title: &str, updated: i64| {
+            crate::service::summary(
+                "codex",
+                verre_agent_api::SessionRecord {
+                    native_id: native.into(),
+                    title: title.into(),
+                    preview: None,
+                    cwd: None,
+                    created_at: None,
+                    updated_at: updated,
+                    source: ThreadSource::Cli,
+                    origin: None,
+                    model: None,
+                    resumable: true,
+                    parent_native_id: None,
+                    internal: false,
+                },
+            )
+        };
+        let message = |item: &str, text: &str| IndexedMessage {
+            item_id: item.into(),
+            text: text.into(),
+        };
+        let first = make("first", "Unrelated title", 10);
+        index
+            .index(
+                &first,
+                Some("m"),
+                &Projection {
+                    messages: vec![
+                        message("first:a", "The timeline jitters at the bottom"),
+                        message("first:b", "滚动条在抖动"),
+                    ],
+                    ..Projection::default()
+                },
+                &first.title,
+            )
+            .unwrap();
+        let second = make("second", "Timeline notes", 20);
+        index
+            .index(
+                &second,
+                Some("m"),
+                &Projection {
+                    messages: vec![message("second:a", "Nothing about scrolling")],
+                    ..Projection::default()
+                },
+                &second.title,
+            )
+            .unwrap();
+        let search = |query: &str| {
+            index
+                .search(query, 10, "{}", None, None, |_| true)
+                .unwrap()
+                .into_iter()
+                .map(|hit| (hit.thread.id, hit.item_id))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            search("timel"),
+            [
+                ("codex:second".to_string(), None),
+                ("codex:first".to_string(), Some("first:a".to_string())),
+            ]
+        );
+        assert_eq!(
+            search("bott jitt"),
+            [("codex:first".to_string(), Some("first:a".to_string()))]
+        );
+        assert!(search("bottom scrolling").is_empty());
+        assert_eq!(
+            search("抖动"),
+            [("codex:first".to_string(), Some("first:b".to_string()))]
+        );
+        assert!(search("\"bottom timeline\"").is_empty());
     }
 }

@@ -1095,7 +1095,10 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         1
     );
     for (query, marked) in [
-        ("external writer", "<mark>External writer</mark>"),
+        (
+            "external writer",
+            "<mark>External</mark> <mark>writer</mark>",
+        ),
         ("全文检索", "<mark>全文检索</mark>"),
         ("中", "<mark>中</mark>"),
     ] {
@@ -1104,6 +1107,23 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         let snippet = hits["hits"][0]["snippet"].as_str().unwrap();
         assert!(snippet.contains(marked), "{snippet}");
         assert!(snippet.contains("&lt;unsafe&gt;"));
+        assert_eq!(hits["hits"][0]["itemId"], "external-0");
+    }
+    let hits = first
+        .call("search.threads", json!({"query": "extern writ"}))
+        .await;
+    assert_eq!(hits["hits"][0]["itemId"], "external-0", "{hits}");
+    for query in ["EXTERNAL writer", "全文"] {
+        let found = first
+            .call(
+                "threads.find",
+                json!({"threadId": "fake:history", "query": query}),
+            )
+            .await;
+        assert_eq!(
+            found["matches"],
+            json!([{"itemId": "external-0", "ordinal": 6, "count": 1}])
+        );
     }
     let rename = first
         .call(

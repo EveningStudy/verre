@@ -715,3 +715,12 @@ html[data-code-wrap="true"] .code-wrap-line {
 .dark .hljs-tag {
   color: oklch(0.78 0.12 30);
 }
+
+/* Find in thread (CSS Custom Highlight API) */
+::highlight(verre-find) {
+  background-color: color-mix(in srgb, var(--warning) 30%, transparent);
+}
+::highlight(verre-find-active) {
+  background-color: color-mix(in srgb, var(--warning) 70%, transparent);
+  color: var(--foreground);
+}

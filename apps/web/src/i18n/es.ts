@@ -81,6 +81,11 @@ export const es: Record<MessageKey, string> = {
   "palette.recent": "Hilos recientes",
   "palette.results": "Resultados",
   "palette.empty": "Sin hilos coincidentes",
+  "find.placeholder": "Buscar en el hilo",
+  "find.previous": "Coincidencia anterior",
+  "find.next": "Coincidencia siguiente",
+  "find.close": "Cerrar búsqueda",
+  "find.noResults": "Sin resultados",
   "palette.actions": "Acciones",
 
   "empty.title": "Elige un hilo o inicia uno nuevo",

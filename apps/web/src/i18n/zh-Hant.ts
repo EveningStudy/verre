@@ -81,6 +81,11 @@ export const zhHant: Record<MessageKey, string> = {
   "palette.recent": "最近的對話",
   "palette.results": "搜尋結果",
   "palette.empty": "沒有符合的對話",
+  "find.placeholder": "在對話中尋找",
+  "find.previous": "上一個符合項",
+  "find.next": "下一個符合項",
+  "find.close": "關閉尋找",
+  "find.noResults": "沒有結果",
   "palette.actions": "動作",
 
   "empty.title": "選擇一個對話，或開始新對話",

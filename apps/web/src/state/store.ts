@@ -102,6 +102,16 @@ export type RightDrawer =
   | { kind: "preview"; cwd: string; path: string; line?: number }
   | { kind: "side" };
 
+/** Find within the primary thread view. Opened by Ctrl+F or a search result. */
+export interface ThreadFind {
+  threadId: string;
+  query: string;
+  /** Message to land on first, from a search result. */
+  target: string | null;
+  /** Bumped by each open so an already open bar refocuses and selects its query. */
+  focus: number;
+}
+
 export interface SideQuestion {
   id: number;
   question: string;
@@ -128,6 +138,7 @@ interface State {
   projectExpanded: Record<string, boolean>;
   rightDrawer: RightDrawer | null;
   paletteOpen: boolean;
+  find: ThreadFind | null;
   mobileSidebarOpen: boolean;
   drafts: Record<string, Draft>;
   unconfirmedDrafts: Record<string, boolean>;
@@ -205,6 +216,7 @@ export const useStore = create<State>(() => ({
   projectExpanded: getPrefs().projectExpanded ?? {},
   rightDrawer: initialDrawer(new URLSearchParams(location.search).get("panel")),
   paletteOpen: new URLSearchParams(location.search).get("palette") === "1",
+  find: null,
   mobileSidebarOpen: new URLSearchParams(location.search).get("sidebar") === "1",
   drafts: {},
   unconfirmedDrafts: {},
@@ -730,7 +742,7 @@ export function startSync() {
   api.start();
   window.addEventListener("popstate", () => {
     const route = routeFromLocation();
-    set({ route, mobileSidebarOpen: false, ...(leavesChildDrawer(get().route, route) ? { rightDrawer: null } : {}) });
+    set(routePatch(route));
     if (route.view === "thread") clearUnread(route.threadId);
   });
   const seen = () => {
@@ -747,6 +759,17 @@ export function startSync() {
   };
   document.addEventListener("visibilitychange", seen);
   window.addEventListener("focus", seen);
+}
+
+/** What else changes when the route does: child drawers and find belong to the thread they were opened on. */
+function routePatch(route: Route): Partial<State> {
+  const find = get().find;
+  return {
+    route,
+    mobileSidebarOpen: false,
+    ...(leavesChildDrawer(get().route, route) ? { rightDrawer: null } : {}),
+    ...(find && (route.view !== "thread" || route.threadId !== find.threadId) ? { find: null } : {}),
+  };
 }
 
 function leavesChildDrawer(from: Route, to: Route) {
@@ -917,7 +940,7 @@ export const actions = {
     const url = routeToUrl(route);
     if (replace) history.replaceState(null, "", url);
     else if (url !== `${location.pathname}${location.search}`) history.pushState(null, "", url);
-    set({ route, mobileSidebarOpen: false, ...(leavesChildDrawer(get().route, route) ? { rightDrawer: null } : {}) });
+    set(routePatch(route));
     if (route.view === "thread") clearUnread(route.threadId);
   },
 
@@ -1084,6 +1107,43 @@ export const actions = {
       patchOpen(threadId, () => ({ loadingOlder: false }));
       toast.error(errorMessage(error));
     }
+  },
+
+  /** Loads older pages until the item at `ordinal` is loaded or the history ends. */
+  async loadThrough(threadId: string, ordinal: number) {
+    for (;;) {
+      const thread = get().open[threadId];
+      const first = thread?.items[0]?.ordinal;
+      if (!thread || first === undefined || first <= ordinal || !thread.hasMore) return;
+      const result = await client().request("threads.items", {
+        threadId,
+        before: first,
+        limit: Math.min(2000, first - ordinal + 40),
+      });
+      patchOpen(threadId, (current) => {
+        const known = new Set(current.items.map((item) => item.id));
+        return {
+          items: sortItems([...result.items.filter((item) => !known.has(item.id)), ...current.items]),
+          hasMore: result.hasMore,
+        };
+      });
+      if (result.items.length === 0) return;
+    }
+  },
+
+  openFind(threadId: string, query?: string, target: string | null = null) {
+    const current = get().find;
+    const kept = current?.threadId === threadId ? current.query : "";
+    set({ find: { threadId, query: query ?? kept, target, focus: (current?.focus ?? 0) + 1 } });
+  },
+
+  setFindQuery(query: string) {
+    const current = get().find;
+    if (current) set({ find: { ...current, query, target: null } });
+  },
+
+  closeFind() {
+    if (get().find) set({ find: null });
   },
 
   async send(threadId: string, content: ContentBlock[]) {

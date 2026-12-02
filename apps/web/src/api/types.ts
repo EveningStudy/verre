@@ -33,6 +33,7 @@ export type { RawEntry } from "./bindings/RawEntry";
 export type { RemoteStatus } from "./bindings/RemoteStatus";
 export type { RequestResolution } from "./bindings/RequestResolution";
 export type { SearchHit } from "./bindings/SearchHit";
+export type { ThreadFindMatch } from "./bindings/ThreadFindMatch";
 export type { ServerEvent } from "./bindings/ServerEvent";
 export type { Settings } from "./bindings/Settings";
 export type { AgentSettings } from "./bindings/AgentSettings";

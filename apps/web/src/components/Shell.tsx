@@ -188,6 +188,12 @@ export function Shell() {
           useStore.setState((current) => ({ paletteOpen: !current.paletteOpen }));
           return;
         }
+        if (!event.shiftKey && key === "f" && state.route.view === "thread" && !state.paletteOpen) {
+          event.preventDefault();
+          const selected = window.getSelection()?.toString().trim();
+          actions.openFind(state.route.threadId, selected && selected.length <= 200 && !/[\r\n]/.test(selected) ? selected : undefined);
+          return;
+        }
         if (!event.shiftKey && key === "b") {
           event.preventDefault();
           actions.toggleSidebar();

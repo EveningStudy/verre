@@ -15,9 +15,14 @@ pub(crate) const LAUNCH_WINDOW: i64 = 60_000;
 
 #[derive(Default)]
 pub(crate) struct Projection {
-    pub messages: Vec<String>,
+    pub messages: Vec<IndexedMessage>,
     pub prompt: Option<String>,
     pub calls: Vec<Call>,
+}
+
+pub(crate) struct IndexedMessage {
+    pub item_id: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,7 +43,7 @@ pub(crate) struct Call {
 impl Projection {
     pub fn from_items<'a>(
         summary: &ThreadSummary,
-        items: impl DoubleEndedIterator<Item = (&'a ItemKind, Option<i64>, Option<&'a str>)>,
+        items: impl DoubleEndedIterator<Item = (&'a str, &'a ItemKind, Option<i64>, Option<&'a str>)>,
         native_children: Option<&HashMap<String, Vec<String>>>,
     ) -> Self {
         let mut projection = Self::default();
@@ -46,7 +51,7 @@ impl Projection {
         let mut calls = Vec::new();
         let mut shell_reads = Vec::new();
         let mut position = 0;
-        for (kind, timestamp, turn) in items.rev() {
+        for (item_id, kind, timestamp, turn) in items.rev() {
             position += 1;
             match kind {
                 ItemKind::UserMessage { content } => {
@@ -60,11 +65,17 @@ impl Projection {
                         .join("\n");
                     if !text.trim().is_empty() {
                         projection.prompt = Some(text.chars().take(16_384).collect());
-                        projection.messages.push(text);
+                        projection.messages.push(IndexedMessage {
+                            item_id: item_id.into(),
+                            text,
+                        });
                     }
                 }
                 ItemKind::AgentMessage { text, .. } if !text.trim().is_empty() => {
-                    projection.messages.push(text.clone());
+                    projection.messages.push(IndexedMessage {
+                        item_id: item_id.into(),
+                        text: text.clone(),
+                    });
                 }
                 ItemKind::ToolCall(tool) if shell_reference(tool).is_some() => {
                     if let Some(shell) = shell_reference(tool) {
@@ -218,9 +229,14 @@ impl Projection {
     pub fn from_history(summary: &ThreadSummary, items: &[ItemDraft]) -> Self {
         Self::from_items(
             summary,
-            items
-                .iter()
-                .map(|item| (&item.kind, item.ts, item.turn_id.as_deref())),
+            items.iter().map(|item| {
+                (
+                    item.id.as_str(),
+                    &item.kind,
+                    item.ts,
+                    item.turn_id.as_deref(),
+                )
+            }),
             None,
         )
     }
@@ -766,7 +782,7 @@ mod tests {
                 locations: Vec::new(),
                 child_thread_ids: Vec::new(),
             });
-            let items = [(&call, Some(10), None), (&output, Some(20), None)];
+            let items = [("", &call, Some(10), None), ("", &output, Some(20), None)];
             Projection::from_items(&parent, items.into_iter(), None)
         };
         for status in [
@@ -817,7 +833,7 @@ mod tests {
         })];
         let projection = Projection::from_items(
             &parent,
-            items.iter().map(|kind| (kind, Some(20), None)),
+            items.iter().map(|kind| ("", kind, Some(20), None)),
             None,
         );
         assert_eq!(projection.calls.len(), 1);
@@ -1144,7 +1160,7 @@ mod tests {
             for time in [None, Some(225)] {
                 let projection = Projection::from_items(
                     &parent,
-                    items.iter().map(|kind| (kind, time, None)),
+                    items.iter().map(|kind| ("", kind, time, None)),
                     None,
                 );
                 assert_eq!(projection.calls[0].start, time);
@@ -1214,7 +1230,9 @@ session_id={}",
         ];
         let projection = Projection::from_items(
             &parent,
-            items.iter().map(|(item, time)| (item, Some(*time), None)),
+            items
+                .iter()
+                .map(|(item, time)| ("", item, Some(*time), None)),
             None,
         );
         assert_eq!(projection.calls.len(), 1);

@@ -81,6 +81,11 @@ export const de: Record<MessageKey, string> = {
   "palette.recent": "Letzte Threads",
   "palette.results": "Ergebnisse",
   "palette.empty": "Keine passenden Threads",
+  "find.placeholder": "Im Thread suchen",
+  "find.previous": "Vorheriger Treffer",
+  "find.next": "Nächster Treffer",
+  "find.close": "Suche schließen",
+  "find.noResults": "Keine Treffer",
   "palette.actions": "Aktionen",
 
   "empty.title": "Wähle einen Thread oder starte einen neuen",

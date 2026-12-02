@@ -3,6 +3,10 @@ import type { ThreadSummary } from "./ThreadSummary";
 
 export type SearchHit = { thread: ThreadSummary, 
 /**
+ * The best-matching message, when the hit is not only the title.
+ */
+itemId?: string, 
+/**
  * Matching text with the match wrapped in `<mark>`...`</mark>`; everything else is plain text.
  */
 snippet: string, };

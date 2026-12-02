@@ -81,6 +81,11 @@ export const ja: Record<MessageKey, string> = {
   "palette.recent": "最近のスレッド",
   "palette.results": "検索結果",
   "palette.empty": "一致するスレッドがありません",
+  "find.placeholder": "スレッド内を検索",
+  "find.previous": "前の一致",
+  "find.next": "次の一致",
+  "find.close": "検索を閉じる",
+  "find.noResults": "一致なし",
   "palette.actions": "アクション",
 
   "empty.title": "スレッドを選択するか、新しく開始してください",

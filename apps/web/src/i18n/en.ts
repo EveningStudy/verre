@@ -79,6 +79,11 @@ export const en = {
   "palette.recent": "Recent threads",
   "palette.results": "Results",
   "palette.empty": "No matching threads",
+  "find.placeholder": "Find in thread",
+  "find.previous": "Previous match",
+  "find.next": "Next match",
+  "find.close": "Close find",
+  "find.noResults": "No results",
   "palette.actions": "Actions",
 
   "empty.title": "Pick a thread or start a new one",

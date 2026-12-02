@@ -888,6 +888,57 @@ function questionThread(): MockThread {
   };
 }
 
+/** One long agentic turn: hundreds of tool calls fold into a few rows, like a real video-editing run. */
+function toolHeavyThread(): MockThread {
+  const start = now - 6 * HOUR;
+  const b = new Builder(start, "h");
+  const shots = Array.from({ length: 24 }, (_, index) => `- Shot ${index + 1}: frames match the voice-over, subtitles in sync.`).join("\n");
+  for (let turn = 1; turn <= 3; turn++) {
+    b.user(
+      turn === 2
+        ? `Round 2: render the promo clip again.\n${Array.from({ length: 14 }, (_, line) => `Note ${line + 1}: keep the cover frame unchanged.`).join("\n")}\nFinally, keep the zebra crossing shot.`
+        : `Round ${turn}: render the promo clip again and check every frame.`,
+    );
+    for (let shot = 1; shot <= 40; shot++) {
+      if (shot === 10) b.agent("Switching the encoder so the voice-over stays aligned.");
+      if (shot === 20) b.plan([{ content: "Record shots", status: "completed" }, { content: "Stitch and check", status: "in_progress" }]);
+      b.reasoning(`Shot ${shot}: compare the frame count against the voice-over timing.`)
+        .tool({ kind: "execute", name: "shell", title: `node record.mjs --shot ${shot}`, content: [{ type: "terminal", command: `node record.mjs --shot ${shot}`, cwd: VERRE, output: "ok", exitCode: 0 }] })
+        .tool({ kind: "read", name: "read", title: `Read shots/shot-${shot}.json` });
+    }
+    b.agent(`Round ${turn} finished. All shots match the voice-over (192.85 s, 11571 frames) and the timeline jitter check passed.\n\n${shots}`).end(600_000, usage(80_000, 2_400));
+  }
+  return {
+    summary: {
+      id: "devin:tool-heavy-render",
+      agentId: "devin",
+      nativeId: "tool-heavy-render",
+      title: "Re-record the promo video",
+      preview: "All shots match",
+      cwd: VERRE,
+      createdAt: start,
+      updatedAt: now - 6 * HOUR + 40 * MIN,
+      source: "verre",
+      origin: null,
+      status: "idle",
+      unseenFailureId: null,
+      live: false,
+      resumable: true,
+      parent: null,
+      childCount: 0,
+      model: "gemini-4-neon-high",
+      archived: false,
+      internal: false,
+      pinned: false,
+    },
+    items: b.items,
+    options: structuredClone(agentOptions.devin?.options ?? []),
+    commands: agentOptions.devin?.commands ?? [],
+    usage: { lastTurn: usage(80_000, 2_400), total: usage(240_000, 7_200), rateLimits: [] },
+    raw: [],
+  };
+}
+
 function longThread(): MockThread {
   const start = now - 3 * DAY;
   const b = new Builder(start, "l");
@@ -997,6 +1048,7 @@ export function buildThreads(): MockThread[] {
     parent,
     child,
     longThread(),
+    toolHeavyThread(),
     simpleThread(
       {
         id: "codex:019a-quick-regex",

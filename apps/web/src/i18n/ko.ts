@@ -81,6 +81,11 @@ export const ko: Record<MessageKey, string> = {
   "palette.recent": "최근 스레드",
   "palette.results": "결과",
   "palette.empty": "일치하는 스레드가 없습니다",
+  "find.placeholder": "스레드에서 찾기",
+  "find.previous": "이전 일치 항목",
+  "find.next": "다음 일치 항목",
+  "find.close": "찾기 닫기",
+  "find.noResults": "결과 없음",
   "palette.actions": "작업",
 
   "empty.title": "스레드를 선택하거나 새로 시작하세요",

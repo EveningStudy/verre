@@ -81,6 +81,11 @@ export const zh: Record<MessageKey, string> = {
   "palette.recent": "最近的会话",
   "palette.results": "搜索结果",
   "palette.empty": "没有匹配的会话",
+  "find.placeholder": "在会话中查找",
+  "find.previous": "上一个匹配",
+  "find.next": "下一个匹配",
+  "find.close": "关闭查找",
+  "find.noResults": "无结果",
   "palette.actions": "操作",
 
   "empty.title": "选择一个会话，或新建一个",

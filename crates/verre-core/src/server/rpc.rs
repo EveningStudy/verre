@@ -237,6 +237,11 @@ async fn call(
             let thread = core.thread(&params.thread_id).await?;
             output(thread.items(params.before, params.limit))
         }
+        "threads.find" => {
+            let params: ThreadFindParams = parse(params)?;
+            let thread = core.thread(&params.thread_id).await?;
+            output(thread.find(&params.query))
+        }
         "threads.start" => {
             let mut params: ThreadStartParams = parse(params)?;
             let recover_only = params.recover_only.unwrap_or_default();

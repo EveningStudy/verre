@@ -467,10 +467,14 @@ impl Thread {
         }
         let projection = Projection::from_items(
             &state.summary,
-            state
-                .items
-                .iter()
-                .map(|item| (&item.kind, item.ts, item.turn_id.as_deref())),
+            state.items.iter().map(|item| {
+                (
+                    item.id.as_str(),
+                    &item.kind,
+                    item.ts,
+                    item.turn_id.as_deref(),
+                )
+            }),
             Some(&state.native_children),
         );
         Some((state.summary.clone(), projection))
@@ -580,6 +584,41 @@ impl Thread {
             state.items.partition_point(|item| item.ordinal < before),
             limit,
         )
+    }
+
+    pub(crate) fn find(&self, query: &str) -> ThreadFindResult {
+        let needle = query.to_lowercase();
+        if needle.trim().is_empty() {
+            return ThreadFindResult {
+                matches: Vec::new(),
+            };
+        }
+        let state = self.state.lock().unwrap();
+        let matches = state
+            .items
+            .iter()
+            .filter_map(|item| {
+                let text = match &item.kind {
+                    ItemKind::UserMessage { content } => content
+                        .iter()
+                        .filter_map(|block| match block {
+                            ContentBlock::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    ItemKind::AgentMessage { text, .. } => text.clone(),
+                    _ => return None,
+                };
+                let count = text.to_lowercase().matches(&needle).count();
+                (count > 0).then(|| ThreadFindMatch {
+                    item_id: item.id.clone(),
+                    ordinal: item.ordinal,
+                    count: count as u32,
+                })
+            })
+            .collect();
+        ThreadFindResult { matches }
     }
 
     fn listen(

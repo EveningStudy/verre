@@ -469,12 +469,16 @@ export class MockTransport implements Transport {
     const hidden = new Set(this.projects.filter((p) => p.hidden).map((p) => p.path));
     for (const thread of this.threads.values()) {
       if (!params.includeHidden && thread.summary.cwd && hidden.has(thread.summary.cwd)) continue;
-      for (const source of [thread.summary.title, ...thread.items.map(textOf)]) {
+      const sources = [
+        { text: thread.summary.title, itemId: undefined as string | undefined },
+        ...thread.items.filter((item) => item.type === "user_message" || item.type === "agent_message").map((item) => ({ text: textOf(item), itemId: item.id })),
+      ];
+      for (const { text: source, itemId } of sources) {
         const index = source.toLowerCase().indexOf(query);
         if (index < 0) continue;
         const from = Math.max(0, index - 40);
         const snippet = `${from > 0 ? "…" : ""}${escapeHtml(source.slice(from, index))}<mark>${escapeHtml(source.slice(index, index + query.length))}</mark>${escapeHtml(source.slice(index + query.length, index + query.length + 60))}`;
-        hits.push({ thread: thread.summary, snippet });
+        hits.push({ thread: thread.summary, snippet, ...(itemId ? { itemId } : {}) });
         break;
       }
     }
@@ -627,6 +631,16 @@ export class MockTransport implements Transport {
       const older = this.thread(params.threadId).items.filter((item) => item.ordinal < params.before);
       const items = older.slice(-(params.limit ?? 200));
       return { items, hasMore: older.length > items.length };
+    },
+    "threads.find": (params) => {
+      const query = params.query.toLowerCase();
+      if (!query.trim()) return { matches: [] };
+      const matches = this.thread(params.threadId).items.flatMap((item) => {
+        if (item.type !== "user_message" && item.type !== "agent_message") return [];
+        const count = textOf(item).toLowerCase().split(query).length - 1;
+        return count > 0 ? [{ itemId: item.id, ordinal: item.ordinal, count }] : [];
+      });
+      return { matches };
     },
     "threads.start": (params) => this.startThread(params),
     "threads.send": (params) => {
