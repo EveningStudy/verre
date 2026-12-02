@@ -345,7 +345,9 @@ impl Index {
             .map(|(_, projection)| call_rows(&projection.calls))
             .transpose()?;
         // Re-projecting an unchanged transcript leaves every link as it was; skipping the relink
-        // keeps bulk reindexing from rescanning all possible children of each parent.
+        // keeps bulk reindexing from rescanning all possible children of each parent. A workspace
+        // file a call fed to a child is read again when that child relinks itself; rereading it
+        // for every parent reindex made the rebuild as slow as before.
         let calls_changed = match &new_calls {
             Some(rows) => *rows != stored_call_rows(&tx, &thread.id)?,
             None => false,
@@ -412,8 +414,16 @@ impl Index {
             }
         }
         set_title(&tx, &thread.id, title)?;
+        let own_link = parent(&tx, &thread.id).map_err(internal)?;
         for id in affected {
             relink(&tx, &id, &mut published, self.1).map_err(internal)?;
+        }
+        // A child rejected because linking it would close a cycle through this thread may be
+        // acceptable once this thread's own parent changes.
+        if !calls_changed && parent(&tx, &thread.id).map_err(internal)? != own_link {
+            for id in dependents(&tx, &thread.id)? {
+                relink(&tx, &id, &mut published, self.1).map_err(internal)?;
+            }
         }
         let mut upserted = Vec::new();
         for id in published {
@@ -1600,16 +1610,35 @@ mod tests {
         assert_eq!(linked(), [("codex:child".into(), "codex:parent".into())]);
 
         let changes = index
-            .index(&parent, Some("p2"), &projection(vec![call]), "parent")
+            .index(
+                &parent,
+                Some("p2"),
+                &projection(vec![call.clone()]),
+                "parent",
+            )
             .unwrap();
         assert!(changes
             .upserted
             .iter()
             .all(|thread| thread.id != "codex:child"));
         assert_eq!(linked(), [("codex:child".into(), "codex:parent".into())]);
+        // Proof that unchanged calls skip the children: a link removed behind the index's back
+        // stays removed, where relinking would have restored it.
+        index
+            .0
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM links", [])
+            .unwrap();
+        index
+            .index(&parent, Some("p3"), &projection(vec![call]), "parent")
+            .unwrap();
+        assert!(linked().is_empty());
+        index.mark(&child, None, "child-mark-2", "child").unwrap();
+        assert_eq!(linked(), [("codex:child".into(), "codex:parent".into())]);
 
         let changes = index
-            .index(&parent, Some("p3"), &projection(Vec::new()), "parent")
+            .index(&parent, Some("p4"), &projection(Vec::new()), "parent")
             .unwrap();
         assert!(changes
             .upserted

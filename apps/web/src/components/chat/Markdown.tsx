@@ -1,6 +1,6 @@
 import { CheckIcon, CodeIcon, CopyIcon, ExternalLinkIcon, EyeIcon, FolderOpenIcon } from "lucide-react";
 import { type Token, type Tokens } from "marked";
-import { Fragment, memo, type MouseEvent, type ReactNode, useMemo, useState } from "react";
+import { createContext, Fragment, memo, type MouseEvent, type ReactNode, use, useMemo, useState } from "react";
 import { useT } from "~/i18n";
 import { cn, copyText } from "~/lib/utils";
 import { actions, useIsLocalDesktop, useStore } from "~/state/store";
@@ -150,7 +150,19 @@ function resolveHome(path: string, home: string | undefined) {
   return home.replace(/[\\/]+$/, "") + path.slice(1).replace(/[\\/]/g, separator);
 }
 
+/** Off for text that does not come from the user's own threads, such as release notes. */
+const FileRefsContext = createContext(true);
+
 function FileRef({ target, variant, children }: { target: FileTarget; variant: "code" | "link"; children: ReactNode }) {
+  if (!use(FileRefsContext)) return <>{children}</>;
+  return (
+    <ActiveFileRef target={target} variant={variant}>
+      {children}
+    </ActiveFileRef>
+  );
+}
+
+function ActiveFileRef({ target, variant, children }: { target: FileTarget; variant: "code" | "link"; children: ReactNode }) {
   const t = useT();
   const local = useIsLocalDesktop();
   const cwd = useThreadCwd();
@@ -486,9 +498,13 @@ function listItemInline(tokens: Token[], renderMath: MathRenderFn | null, keyPre
   });
 }
 
-export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
+export const Markdown = memo(function Markdown({ text, className, fileRefs = true }: { text: string; className?: string; fileRefs?: boolean }) {
   const tokens = useMemo(() => lexMarkdown(text), [text]);
   const hasMath = useMemo(() => tokensContainMath(tokens), [tokens]);
   const renderMath = useMathRenderer(hasMath);
-  return <div className={cn("chat-markdown", className)}>{blocks(tokens, renderMath)}</div>;
+  return (
+    <FileRefsContext value={fileRefs}>
+      <div className={cn("chat-markdown", className)}>{blocks(tokens, renderMath)}</div>
+    </FileRefsContext>
+  );
 });

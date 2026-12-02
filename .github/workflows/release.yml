@@ -430,6 +430,10 @@ jobs:
           const linDeb = `Verre-${version}-linux-x64.deb`;
           const linApp = `Verre-${version}-linux-x64.AppImage`;
           const body = [
+            "## What's changed",
+            "",
+            "<!-- List the user-visible changes here before publishing. Verre shows this section in Settings > About when the update is offered. -->",
+            "",
             "## Downloads",
             "",
             "| Platform | Download |",

@@ -1489,9 +1489,9 @@ function AboutSection() {
             </div>
           </div>
         ) : null}
-        {updateCheck?.available && updateCheck.notes ? (
+        {updateCheck?.available && (updateCheck.notes || updateCheck.releaseUrl) ? (
           <div className="px-4 py-3">
-            <div className="mb-2 flex items-baseline justify-between gap-3">
+            <div className="flex items-baseline justify-between gap-3">
               <div className="text-sm font-medium text-foreground">
                 {t("update.whatsNew", { version: `v${updateCheck.latestVersion ?? ""}` })}
               </div>
@@ -1507,9 +1507,11 @@ function AboutSection() {
                 </a>
               ) : null}
             </div>
-            <div className="max-h-72 overflow-y-auto pe-1">
-              <Markdown text={updateCheck.notes} className="text-sm leading-relaxed text-foreground/90" />
-            </div>
+            {updateCheck.notes ? (
+              <div className="mt-2 max-h-72 overflow-y-auto pe-1">
+                <Markdown text={updateCheck.notes} fileRefs={false} className="text-sm leading-relaxed text-foreground/90" />
+              </div>
+            ) : null}
           </div>
         ) : null}
         <Row label={t("settings.dataDir")}>

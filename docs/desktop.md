@@ -86,6 +86,8 @@ After pushing a version tag, start the release workflow from `main` with
 for verification and packaging. The platform jobs reuse dependency caches
 across releases. The workflow attaches the installers only after verification
 and every package job pass, then leaves the release as a draft for publication.
+Before publishing, fill in the draft's **What's changed** section: Settings →
+About shows it, without the download table, when the update is offered.
 
 ## Icons
 

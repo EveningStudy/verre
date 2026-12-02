@@ -130,95 +130,133 @@ fn github_client() -> Result<reqwest::Client> {
         .map_err(internal)
 }
 
-/// The highlights of a published release, for updaters whose own feed carries no notes.
+/// The highlights of a published release, for updaters whose own feed carries no notes. Waits at
+/// most a few seconds so an available update is never held up, and remembers the last answer.
 pub async fn release_notes(version: &str) -> Option<String> {
-    let response = github_client()
-        .ok()?
-        .get(format!(
-            "{RELEASE_BY_TAG_API}{}",
-            normalize_version(version)
-        ))
-        .header("Accept", "application/vnd.github+json")
-        .send()
+    static CACHE: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+    let version = normalize_version(version).to_owned();
+    if let Some((cached, notes)) = CACHE.lock().unwrap().as_ref() {
+        if *cached == version {
+            return Some(notes.clone());
+        }
+    }
+    let fetch = async {
+        let response = github_client()
+            .ok()?
+            .get(format!("{RELEASE_BY_TAG_API}{version}"))
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?;
+        let release: GithubRelease = response.json().await.ok()?;
+        release.body.as_deref().and_then(release_highlights)
+    };
+    let notes = tokio::time::timeout(Duration::from_secs(5), fetch)
         .await
-        .ok()?
-        .error_for_status()
-        .ok()?;
-    let release: GithubRelease = response.json().await.ok()?;
-    release.body.as_deref().and_then(release_highlights)
+        .ok()
+        .flatten()?;
+    *CACHE.lock().unwrap() = Some((version, notes.clone()));
+    Some(notes)
 }
 
 /// What a release changed, as Markdown: its "What's changed" (or "What's new", "Highlights",
-/// "Changes") section, else everything before the download table. HTML blocks such as the
-/// collapsed asset list and "Full Changelog" compare lines are dropped.
+/// "Changes") section, else everything before the download table. Collapsed `<details>`
+/// blocks, nested download sections and "Full Changelog" lines are dropped; fenced code is
+/// kept as written.
 pub fn release_highlights(body: &str) -> Option<String> {
-    let mut text = String::new();
-    let mut rest = body;
-    while let Some(start) = rest.to_ascii_lowercase().find("<details") {
-        text.push_str(&rest[..start]);
-        let end = rest[start..]
-            .to_ascii_lowercase()
-            .find("</details>")
-            .map_or(rest.len(), |end| start + end + "</details>".len());
-        rest = &rest[end..];
+    struct Line<'a> {
+        text: &'a str,
+        heading: Option<(usize, String)>,
     }
-    text.push_str(rest);
     let heading = |line: &str| {
         let trimmed = line.trim_start();
         let level = trimmed.chars().take_while(|&c| c == '#').count();
-        (1..=6)
-            .contains(&level)
-            .then(|| {
-                trimmed[level..]
-                    .trim()
-                    .trim_matches('*')
-                    .trim()
-                    .to_lowercase()
-            })
-            .filter(|_| trimmed[level..].starts_with(' '))
-            .map(|title| (level, title))
+        ((1..=6).contains(&level) && trimmed[level..].starts_with(' ')).then(|| {
+            let title = trimmed[level..]
+                .trim()
+                .trim_matches('*')
+                .trim()
+                .to_lowercase();
+            (level, title.replace(['\'', '’'], ""))
+        })
     };
-    let lines: Vec<&str> = text.lines().collect();
+    let mut lines = Vec::new();
+    let mut fence: Option<&str> = None;
+    let mut details = false;
+    for text in body.lines() {
+        let trimmed = text.trim_start();
+        if let Some(marker) = fence {
+            if trimmed.starts_with(marker) {
+                fence = None;
+            }
+            if !details {
+                lines.push(Line {
+                    text,
+                    heading: None,
+                });
+            }
+            continue;
+        }
+        let parsed = heading(text);
+        if details {
+            if trimmed.to_ascii_lowercase().contains("</details>") {
+                details = false;
+            } else if parsed.is_some() {
+                details = false;
+                lines.push(Line {
+                    text,
+                    heading: parsed,
+                });
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fence = Some(&trimmed[..3]);
+        } else if trimmed.to_ascii_lowercase().starts_with("<details") {
+            details = !trimmed.to_ascii_lowercase().contains("</details>");
+            continue;
+        }
+        lines.push(Line {
+            text,
+            heading: parsed,
+        });
+    }
+    let is_downloads = |title: &str| {
+        title.starts_with("download") || title.starts_with("install") || title == "assets"
+    };
     let section = lines.iter().enumerate().find_map(|(index, line)| {
-        heading(line)
+        line.heading
+            .as_ref()
             .filter(|(_, title)| {
                 matches!(
-                    title.replace(['\'', '’'], "").as_str(),
+                    title.as_str(),
                     "whats changed" | "whats new" | "highlights" | "changes" | "changelog"
                 )
             })
-            .map(|(level, _)| (index, level))
+            .map(|(level, _)| (index, *level))
     });
-    let selected: &[&str] = match section {
-        Some((index, level)) => {
-            let body = &lines[index + 1..];
-            let end = body
-                .iter()
-                .position(|line| heading(line).is_some_and(|(next, _)| next <= level))
-                .unwrap_or(body.len());
-            &body[..end]
-        }
-        None => {
-            let end = lines
-                .iter()
-                .position(|line| {
-                    heading(line).is_some_and(|(_, title)| {
-                        title.starts_with("download")
-                            || title.starts_with("install")
-                            || title == "assets"
-                    })
-                })
-                .unwrap_or(lines.len());
-            &lines[..end]
-        }
-    };
-    let notes = selected
+    let (start, level) = section.map_or((0, 0), |(index, level)| (index + 1, level));
+    let end = lines[start..]
+        .iter()
+        .position(|line| {
+            line.heading
+                .as_ref()
+                .is_some_and(|(next, title)| (level > 0 && *next <= level) || is_downloads(title))
+        })
+        .map_or(lines.len(), |offset| start + offset);
+    let notes = lines[start..end]
         .iter()
         .filter(|line| {
-            let lower = line.to_lowercase();
-            !lower.contains("full changelog") && !lower.contains("/compare/")
+            let trimmed = line.text.trim();
+            let plain = trimmed
+                .trim_start_matches(['*', '_', ' ', '-'])
+                .to_lowercase();
+            !plain.starts_with("full changelog")
+                && !(trimmed.starts_with("<!--") && trimmed.ends_with("-->"))
         })
-        .copied()
+        .map(|line| line.text)
         .collect::<Vec<_>>()
         .join("\n");
     let notes = notes.trim();
@@ -337,5 +375,20 @@ mod tests {
             release_highlights("#hashtag stays\n- item").as_deref(),
             Some("#hashtag stays\n- item")
         );
+        let tricky = "## What's new\r\n- Run it:\r\n```sh\r\n# example\r\necho '<details>'\r\n```\r\n- See https://github.com/o/r/compare/a...b for the diff.\r\n### Downloads\r\n- setup.exe\r\n## Other\r\n- skipped";
+        assert_eq!(
+            release_highlights(tricky).as_deref(),
+            Some("- Run it:\n```sh\n# example\necho '<details>'\n```\n- See https://github.com/o/r/compare/a...b for the diff.")
+        );
+        assert_eq!(
+            release_highlights(
+                "## Highlights\n- one\n<details>\n<summary>more</summary>\n- hidden\n## Downloads"
+            )
+            .as_deref(),
+            Some("- one")
+        );
+        let unfilled =
+            "## What's changed\n\n<!-- List the user-visible changes here. -->\n\n## Downloads\n| a | b |";
+        assert_eq!(release_highlights(unfilled), None);
     }
 }
