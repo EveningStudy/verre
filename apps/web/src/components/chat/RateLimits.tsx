@@ -91,9 +91,9 @@ export function shortLimitLabel(label: string, siblings: readonly string[] = [])
 function shortParts(label: string) {
   const named = /^(.+?)\s*\(([^)]+)\)$/.exec(label.trim());
   const window = shortWindow((named?.[2] ?? label).trim());
-  const group = named?.[1]?.trim();
-  if (!group || !/\s/.test(group)) return { window, group: null, short: window };
-  return { window, group, short: `${group.split(/\s+/)[0]} ${window}` };
+  const group = named?.[1]?.trim() || null;
+  if (!group) return { window, group, short: window };
+  return { window, group, short: /\s/.test(group) ? `${group.split(/\s+/)[0]} ${window}` : window };
 }
 
 function shortWindow(inner: string) {

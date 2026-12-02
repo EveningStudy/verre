@@ -26,6 +26,8 @@ const MAX_TEXT_CHARS: usize = 160;
 /// Timestamps are Unix milliseconds; anything before 2001 is most likely seconds.
 const MIN_MILLIS: i64 = 1_000_000_000_000;
 const MAX_MILLIS: i64 = 4_102_444_800_000;
+/// A feed stamped further ahead than this has no usable time, so it cannot outrank native readings.
+const FUTURE_SLACK_MS: i64 = 5 * 60 * 1000;
 const DEBOUNCE: Duration = Duration::from_millis(250);
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -111,7 +113,7 @@ pub(crate) fn load(root: &Path) -> Option<Feed> {
         Err(error) if error.kind() == ErrorKind::NotFound => return Some(Feed::new()),
         Err(_) => return None,
     }
-    let file = fs::File::open(&path).ok()?;
+    let file = open_plain(&path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }
@@ -121,6 +123,24 @@ pub(crate) fn load(root: &Path) -> Option<Feed> {
         return None;
     }
     parse(&bytes, crate::now())
+}
+
+/// Opens without following a link, and without blocking on a FIFO.
+fn open_plain(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options.open(path)
 }
 
 /// One malformed agent entry or limit is dropped without discarding the rest of the feed.
@@ -165,7 +185,7 @@ pub(crate) fn parse(bytes: &[u8], now: i64) -> Option<Feed> {
                         limits,
                         updated_at: millis(entry.updated_at)
                             .or(feed_updated_at)
-                            .map(|at| at.min(now)),
+                            .filter(|at| *at <= now + FUTURE_SLACK_MS),
                         source: entry.source.and_then(|source| text(source, MAX_TEXT_CHARS)),
                         override_native: entry.override_native,
                     },
@@ -275,8 +295,7 @@ mod tests {
         );
         assert_eq!(parsed["claude"].updated_at, Some(1_700_000_000_000));
         assert_eq!(
-            parsed["kiro"].updated_at,
-            Some(NOW),
+            parsed["kiro"].updated_at, None,
             "a future stamp cannot outrank native"
         );
     }
