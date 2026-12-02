@@ -31,8 +31,6 @@ Everything Verre writes is under `~/.verre` (`VERRE_HOME` overrides):
 - `raw/<sha256(thread-id)>.jsonl`: wire log of each session attached in Verre (4 MiB per-session ring cap preserving the launch/handshake prefix; `spawn` env values and Codex `config/read` replies redacted).
 - `logs/core.log`: Verre's own diagnostic log (256 KiB rolling window).
 
-The desktop app writes one thing elsewhere, and only while the user has **Start at sign-in** turned on: the system's login entry for the current user, named `Verre` (Windows `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, macOS `~/Library/LaunchAgents/Verre.plist`, Linux `~/.config/autostart/Verre.desktop`). It launches Verre with `--autostart`, which starts in the tray without a window. Turning the switch off deletes the entry, and the Windows uninstaller removes it too. The system's entry is the only record of the choice.
-
 Verre also reads one optional file it never writes: `rate-limits.json`, a rate-limit feed that a separate local tool may keep up to date. Verre watches it and parses at most 512 KiB of it. Missing or malformed files are ignored, and entries for unknown agents are dropped.
 
 ```json
