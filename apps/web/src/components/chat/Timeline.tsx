@@ -79,7 +79,10 @@ function isStartupConfigNotice(text: string) {
   );
 }
 
-/** Intermediate agent narration superseded by later work in the same turn. */
+/**
+ * Intermediate agent narration superseded by later work in the same turn. While a turn runs its
+ * narration stays on the timeline as progress; it folds once the turn has ended.
+ */
 function foldedPreambleIds(items: Item[], running: boolean): Set<string> {
   const folded = new Set<string>();
   const spans: Item[][] = [];
@@ -107,7 +110,7 @@ function foldedPreambleIds(items: Item[], running: boolean): Set<string> {
 
   for (let s = 0; s < spans.length; s += 1) {
     const span = spans[s]!;
-    const spanRunning = running && s === spans.length - 1 && !span.some((it) => it.type === "turn_end");
+    if (running && s === spans.length - 1 && !span.some((it) => it.type === "turn_end")) continue;
     let lastMsgIdx = -1;
     let lastWorkIdx = -1;
     for (let i = 0; i < span.length; i += 1) {
@@ -117,7 +120,7 @@ function foldedPreambleIds(items: Item[], running: boolean): Set<string> {
     }
     for (let i = 0; i < span.length; i += 1) {
       const it = span[i]!;
-      if (it.type === "agent_message" && !it.streaming && i < lastWorkIdx && (spanRunning || i < lastMsgIdx)) {
+      if (it.type === "agent_message" && !it.streaming && i < lastWorkIdx && i < lastMsgIdx) {
         folded.add(it.id);
       }
     }
@@ -1123,13 +1126,25 @@ function ScrollingTimeline({
       return;
     }
 
-    if (followRef.current === "following" && !pointerScrollRef.current) {
+    if (followRef.current === "released") {
+      /** Rows above the reader can shrink, as when a finished turn folds its narration. */
+      const anchor = lastAnchorRef.current;
+      const row = anchor ? findRowByItemId(scroller, anchor.itemId) : null;
+      if (anchor && row) {
+        const delta = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - anchor.offset;
+        if (Math.abs(delta) > 0.5) writeScrollTop(scroller, scroller.scrollTop + delta);
+      }
+      return;
+    }
+
+    if (!pointerScrollRef.current) {
       pinToBottom();
     }
   }, [
     loaded,
     effectiveStart,
     items,
+    segments,
     scrollSignal,
     restoreTick,
     memory,

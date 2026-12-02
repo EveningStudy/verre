@@ -331,6 +331,27 @@ export class MockTransport implements Transport {
     if (run.cancelled) return finish("cancelled");
     this.updateSummary(thread, { status: "running" });
 
+    if (optionId !== "reject") {
+      const build = { type: "terminal" as const, command: "pnpm --dir apps/web build", cwd: thread.summary.cwd };
+      const buildCall = this.addItem(thread, {
+        ...this.base(thread, turnId),
+        type: "tool_call",
+        callId: `call-build-${this.counter}`,
+        kind: "execute",
+        name: "shell",
+        title: "pnpm --dir apps/web build",
+        status: "in_progress",
+        input: { command: ["pnpm", "--dir", "apps/web", "build"] },
+        output: null,
+        content: [{ ...build, output: "", exitCode: null }],
+        locations: [],
+        childThreadIds: [],
+      } satisfies ItemOf<"tool_call">);
+      await sleep(1200);
+      if (run.cancelled) return finish("cancelled");
+      this.updateItem(thread, { ...buildCall, status: "completed", content: [{ ...build, output: "✓ built in 1.84s", exitCode: 0 }] });
+    }
+
     const reply = this.addItem(thread, { ...this.base(thread, turnId), type: "agent_message", text: "", streaming: true });
     await this.stream(
       thread,
