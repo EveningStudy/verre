@@ -1576,4 +1576,84 @@ mod tests {
         let open = core.open_thread("kiro:cached", None).await.unwrap();
         assert!(open.options[0].choices[0].danger);
     }
+
+    #[tokio::test]
+    async fn idle_threads_show_their_own_or_closest_cached_options() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let agent = Arc::new(InventoryAgent {
+            id: "kiro",
+            auth: Mutex::new(None),
+            initial_usage: None,
+            listing: Mutex::new(Ok(SessionPage {
+                sessions: vec![record("idle")],
+                ..Default::default()
+            })),
+        });
+        let registry = Registry::new([agent as Arc<dyn Agent>]).unwrap();
+        let core = Core::new(home, registry);
+        core.agents(false).await;
+        core.refresh_history().await;
+        let model = |current: &str| {
+            json!({
+                "id": "model", "name": "Model", "category": "model", "currentValue": current,
+                "choices": [{"name": "Auto", "value": "auto"}, {"name": "Opus", "value": "opus"}]
+            })
+        };
+        let effort = json!({
+            "id": "effortLevel", "name": "Effort", "category": "thought_level",
+            "currentValue": "medium", "choices": [{"name": "Medium", "value": "medium"}]
+        });
+        let entry = |options: serde_json::Value| {
+            serde_json::from_value::<verre_proto::rpc::AgentOptionsResult>(
+                json!({"options": options, "commands": [], "needsSession": false}),
+            )
+            .unwrap()
+        };
+        let ids = |core: &Arc<Core>| {
+            let core = core.clone();
+            async move {
+                let open = core.open_thread("kiro:idle", None).await.unwrap();
+                open.options
+                    .iter()
+                    .map(|option| format!("{}={}", option.id, option.current_value))
+                    .collect::<Vec<_>>()
+            }
+        };
+        core.home
+            .change_state(|state| {
+                state.options.insert(
+                    json!(["kiro", null, null, {}]).to_string(),
+                    entry(json!([model("auto")])),
+                );
+                state.options.insert(
+                    json!(["kiro", null, "/elsewhere", {"model": "opus"}]).to_string(),
+                    entry(json!([model("opus"), effort])),
+                );
+                state
+                    .threads
+                    .entry("kiro:idle".into())
+                    .or_default()
+                    .options
+                    .insert("model".into(), "opus".into());
+            })
+            .unwrap();
+        assert_eq!(ids(&core).await, ["model=opus", "effortLevel=medium"]);
+
+        core.home
+            .change_state(|state| {
+                state.options.clear();
+                state.options.insert(
+                    json!(["kiro", "an older build", null, {}]).to_string(),
+                    entry(json!([model("auto")])),
+                );
+            })
+            .unwrap();
+        assert_eq!(ids(&core).await, ["model=opus"]);
+
+        let own: Vec<verre_proto::ConfigOption> =
+            serde_json::from_value(json!([model("opus"), effort])).unwrap();
+        core.store.set_thread_options("kiro:idle", &own).unwrap();
+        assert_eq!(ids(&core).await, ["model=opus", "effortLevel=medium"]);
+    }
 }

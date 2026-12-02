@@ -54,6 +54,8 @@ struct Timeline {
     native_user_ids: HashMap<String, String>,
     confirmed_turn_ends: HashSet<String>,
     index_dirty: bool,
+    /// The live session changed `options` and they are not yet remembered for this thread.
+    options_dirty: bool,
     history_reload_needed: bool,
     side_questions: usize,
 }
@@ -290,6 +292,7 @@ impl Core {
         }
         self.thread_changed(summary.clone());
         self.publish_projects();
+        thread.remember_options(self);
         thread.listen(0, events);
         Ok((self.overlay(summary), thread))
     }
@@ -395,6 +398,7 @@ impl Core {
         }
         self.thread_changed(summary.clone());
         self.publish_projects();
+        thread.remember_options(self);
         thread.listen(0, events);
         Ok((self.overlay(summary), thread))
     }
@@ -811,6 +815,8 @@ impl Thread {
         if let Some(session) = closed_session {
             self.persist_log(&core, &state.summary.id, &session);
         }
+        drop(state);
+        self.remember_options(&core);
         still_live
     }
 
@@ -976,6 +982,7 @@ impl Thread {
         if let Some(previous) = previous {
             previous.detach().await;
         }
+        self.remember_options(&core);
         Ok(session)
     }
 
@@ -1173,6 +1180,22 @@ impl Thread {
             .await?;
         let options = self.state.lock().unwrap().options.clone();
         Ok(OptionsResult { options })
+    }
+
+    /// Keeps the options a live session last reported, so this thread shows them again after the
+    /// agent is released or Verre restarts.
+    fn remember_options(&self, core: &Core) {
+        let changed = {
+            let mut state = self.state.lock().unwrap();
+            (std::mem::take(&mut state.options_dirty) && state.session.is_some())
+                .then(|| (state.summary.id.clone(), state.options.clone()))
+        };
+        if let Some((id, options)) = changed {
+            if let Err(error) = core.store.set_thread_options(&id, &options) {
+                core.home
+                    .log(&format!("Could not remember options of {id}: {error}"));
+            }
+        }
     }
 
     fn save_option(core: &Core, thread_id: &str, id: &str, value: &str) -> Result<()> {
@@ -1653,6 +1676,7 @@ impl Timeline {
             native_user_ids: HashMap::new(),
             confirmed_turn_ends: HashSet::new(),
             index_dirty: false,
+            options_dirty: false,
             history_reload_needed: false,
             side_questions: 0,
         }
@@ -2009,6 +2033,7 @@ impl Timeline {
 
     fn set_options(&mut self, options: &[ConfigOption]) {
         self.options = options.to_vec();
+        self.options_dirty = true;
         if let Some(model) = options
             .iter()
             .find(|option| option.category == ConfigCategory::Model)

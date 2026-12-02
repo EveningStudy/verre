@@ -919,6 +919,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     }
     let dormant = second.call("threads.open", json!({"threadId": id})).await;
     assert_eq!(dormant["options"][0]["currentValue"], "updated");
+    assert_eq!(dormant["options"], reopened["options"]);
     assert!(fake.shutdowns.load(Ordering::Relaxed) > 0);
     first
         .call(

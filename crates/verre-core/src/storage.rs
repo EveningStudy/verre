@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS documents (thread TEXT NOT NULL, row_id INTEGER NOT N
     PRIMARY KEY(thread, row_id));
 CREATE TABLE IF NOT EXISTS message_items (row_id INTEGER PRIMARY KEY, thread TEXT NOT NULL, item TEXT NOT NULL, mark TEXT);
 CREATE INDEX IF NOT EXISTS message_items_thread ON message_items(thread);
+CREATE TABLE IF NOT EXISTS thread_options (thread TEXT PRIMARY KEY, options TEXT NOT NULL);
 ";
 
 const SUMMARY: &str = "coalesce((SELECT json_set(summary,'$.archived',json(iif(t.archived,'true','false'))) FROM attached WHERE id=t.id),t.summary), l.data,
@@ -172,6 +173,41 @@ impl Index {
 
     pub fn get(&self, id: &str) -> Result<Option<ThreadSummary>> {
         get(&self.0.lock().unwrap(), id)
+    }
+
+    /// The options a thread's live session last reported, shown while no agent runs for it.
+    pub fn thread_options(&self, id: &str) -> Result<Option<Vec<verre_proto::ConfigOption>>> {
+        let conn = self.0.lock().unwrap();
+        let data: Option<String> = conn
+            .query_row(
+                "SELECT options FROM thread_options WHERE thread=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(internal)?;
+        Ok(data.and_then(|data| serde_json::from_str(&data).ok()))
+    }
+
+    pub fn set_thread_options(
+        &self,
+        id: &str,
+        options: &[verre_proto::ConfigOption],
+    ) -> Result<()> {
+        let conn = self.0.lock().unwrap();
+        if options.is_empty() {
+            conn.execute("DELETE FROM thread_options WHERE thread=?1", [id])
+                .map_err(internal)?;
+        } else {
+            conn.execute(
+                "INSERT INTO thread_options(thread,options) VALUES (?1,?2)
+                 ON CONFLICT(thread) DO UPDATE SET options=excluded.options
+                 WHERE options<>excluded.options",
+                params![id, json(&options)?],
+            )
+            .map_err(internal)?;
+        }
+        Ok(())
     }
 
     pub fn projects(&self, overlays: &str) -> Result<Vec<ProjectActivity>> {
@@ -466,6 +502,7 @@ impl Index {
                 "DELETE FROM messages WHERE rowid IN (SELECT row_id FROM documents WHERE thread=?1)",
                 "DELETE FROM documents WHERE thread=?1",
                 "DELETE FROM message_items WHERE thread=?1",
+                "DELETE FROM thread_options WHERE thread=?1",
             ] {
                 tx.execute(sql, [&id]).map_err(internal)?;
             }
