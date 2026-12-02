@@ -9,7 +9,7 @@ Host-only actions (adding or removing projects, changing settings, running agent
 - **Host sign-in:** if an agent asks for sign-in, complete it on the host and click **Check now** in the remote browser.
 - **Persistent vs. one-tab pairing:** leave **Remember this browser** checked to reconnect from new tabs, or uncheck it on a shared device to keep the session in the current tab only. Give each device its own pairing so you can revoke one without affecting others.
 - **Disconnect resilience:** drafts, file mentions, and pending send receipts stay intact across page reloads; images remain in the current page. If a send cannot be confirmed after a host restart or drop, Verre avoids duplicate sends and offers **Send anyway**.
-- **Background host:** in the desktop app, enable **Keep running when the window closes** so closing the window keeps the core online for paired devices, and **Start at sign-in** to have Verre waiting in the tray after the computer starts. Use **Quit** in the tray or menu bar to shut down.
+- **Background host:** in the desktop app, under **Settings → General**, enable **Keep running when the window closes** so closing the window keeps the core online for paired devices, and **Start at sign-in** to have Verre waiting in the tray after the computer starts. Use **Quit** in the tray or menu bar to shut down.
 
 ## Tailscale Serve
 

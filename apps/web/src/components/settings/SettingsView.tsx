@@ -705,7 +705,6 @@ function LaunchAtLoginSetting() {
 
 function RemoteSection() {
   const t = useT();
-  const { embeddedCore } = useDesktopChrome();
   const remote = useStore((s) => s.remote);
   const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
   const [pairing, setPairing] = useState<Pairing | null>(null);
@@ -890,14 +889,6 @@ function RemoteSection() {
           ))}
         </Group>
       </div>
-
-      {!remoteClient && embeddedCore ? <div>
-        <SectionTitle title={t("settings.background")} />
-        <Group>
-          <CloseToTraySetting />
-          <LaunchAtLoginSetting />
-        </Group>
-      </div> : null}
     </section>
   );
 }
@@ -1013,6 +1004,7 @@ function GeneralSection() {
   const language = usePrefs((s) => s.language);
   const { settings, update } = useSettings();
   const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
+  const { embeddedCore } = useDesktopChrome();
   const [idle, setIdle] = useState<string>("");
   useEffect(() => {
     if (settings) setIdle(String(settings.idleReleaseMinutes));
@@ -1047,6 +1039,15 @@ function GeneralSection() {
           />
         </Row>
       </Group>
+      {embeddedCore && !remoteClient ? (
+        <>
+          <SubTitle>{t("settings.background")}</SubTitle>
+          <Group>
+            <LaunchAtLoginSetting />
+            <CloseToTraySetting />
+          </Group>
+        </>
+      ) : null}
     </section>
   );
 }
