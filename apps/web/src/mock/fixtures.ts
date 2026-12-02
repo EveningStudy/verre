@@ -50,10 +50,12 @@ export const agents: AgentInfo[] = [
     capabilities: { imageInput: true, midTurnInput: true, resume: true, listSessions: true, fork: { whole: true, atTurn: true }, historyEdit: { rollbackConversation: true, rewindFiles: false, previewRewindFiles: false }, sideQuestion: false },
     error: null,
     rateLimits: [
-      { label: "5h", usedPercent: 84, resetsAt: now + 50 * MIN },
+      { label: "5h", usedPercent: 84, resetsAt: now + 50 * MIN, detail: "Plus 1: 12% · Plus 2: 20% left" },
       { label: "Weekly", usedPercent: 61, resetsAt: now + 3 * DAY },
     ],
     rateLimitsUpdatedAt: now - 12 * MIN,
+    rateLimitsSource: "Magpie · 2 accounts",
+    rateLimitsExternal: true,
   },
   {
     id: "antigravity",

@@ -129,14 +129,14 @@ pub struct AgentInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number | null")]
     pub rate_limits_updated_at: Option<i64>,
-    /// Optional label describing where `rate_limits` came from (e.g. an external feed).
+    /// Optional label for where `rate_limits` came from when they came from the external feed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub rate_limits_source: Option<String>,
-    /// True when `rate_limits` came from an external feed marked as overriding native readings.
+    /// True when the core chose the external rate-limit feed over the agent's own reading.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional = nullable)]
-    pub rate_limits_override: bool,
+    pub rate_limits_external: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -90,7 +90,7 @@ impl Agent for Fake {
             ],
             rate_limits_updated_at: None,
             rate_limits_source: None,
-            rate_limits_override: false,
+            rate_limits_external: false,
         }
     }
 

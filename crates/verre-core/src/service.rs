@@ -17,8 +17,7 @@ use verre_proto::{rpc::*, *};
 use crate::{
     bad_request, files,
     home::{AgentState, Home},
-    internal, not_found, now, page_limit,
-    rate_limits::{self, ExternalAgentRateLimits},
+    internal, not_found, now, page_limit, rate_limits,
     registry::Registry,
     sessions::Sessions,
     storage::{Filter, Index},
@@ -58,7 +57,7 @@ pub struct Core {
 struct Detection {
     agents: Option<Vec<AgentInfo>>,
     pending_rate_limits: BTreeSet<String>,
-    external_rate_limits: BTreeMap<String, ExternalAgentRateLimits>,
+    external_rate_limits: rate_limits::Feed,
 }
 
 impl Core {
@@ -89,7 +88,7 @@ impl Core {
                 crate::voice::cleanup_stale_temp(&voice_root, Some(Duration::from_secs(1800)));
             }
         }
-        let external_rate_limits = rate_limits::load(home.root());
+        let external_rate_limits = rate_limits::load(home.root()).unwrap_or_default();
         Arc::new(Self {
             home,
             registry: RwLock::new(Arc::new(registry)),
@@ -452,7 +451,7 @@ impl Core {
                     rate_limits: Vec::new(),
                     rate_limits_updated_at: None,
                     rate_limits_source: None,
-                    rate_limits_override: false,
+                    rate_limits_external: false,
                     ..info
                 };
                 disabled_ids.insert(entry.id.clone());
@@ -533,22 +532,20 @@ impl Core {
     }
 
     fn merge_agent_rate_limits(&self, info: &mut AgentInfo) {
-        let external = self.detection.read().unwrap().external_rate_limits.clone();
-        self.apply_agent_rate_limits(info, &external);
+        // Exclusive so the compare-and-save of the native snapshot cannot interleave.
+        #[allow(clippy::readonly_write_lock)]
+        let detection = self.detection.write().unwrap();
+        self.apply_agent_rate_limits(info, &detection.external_rate_limits);
     }
 
-    fn apply_agent_rate_limits(
-        &self,
-        info: &mut AgentInfo,
-        external: &BTreeMap<String, ExternalAgentRateLimits>,
-    ) {
+    fn apply_agent_rate_limits(&self, info: &mut AgentInfo, external: &rate_limits::Feed) {
         let cached = self
             .home
             .read_state(|state| state.agents.get(&info.id).cloned())
             .unwrap_or_default();
         let observed_at = info.rate_limits_updated_at.unwrap_or_else(now);
         let (native_limits, native_updated_at) = if !info.rate_limits.is_empty()
-            && !info.rate_limits_override
+            && !info.rate_limits_external
             && info.rate_limits_source.is_none()
             && Some(observed_at) >= cached.rate_limits_updated_at
             && self.save_agent_rate_limits(&info.id, &info.rate_limits, observed_at)
@@ -565,8 +562,7 @@ impl Core {
         );
     }
 
-    pub(crate) fn reload_external_rate_limits(&self) {
-        let next = rate_limits::load(self.home.root());
+    pub(crate) fn reload_external_rate_limits(&self, next: rate_limits::Feed) {
         let mut detection = self.detection.write().unwrap();
         if detection.external_rate_limits == next {
             return;
@@ -585,7 +581,7 @@ impl Core {
             agent.rate_limits.clear();
             agent.rate_limits_updated_at = None;
             agent.rate_limits_source = None;
-            agent.rate_limits_override = false;
+            agent.rate_limits_external = false;
             self.apply_agent_rate_limits(agent, &detection.external_rate_limits);
             changed |= *agent != before;
         }
@@ -597,7 +593,7 @@ impl Core {
     }
 
     pub(crate) fn record_agent_rate_limits(&self, agent_id: &str, limits: Vec<RateLimit>) {
-        if limits.is_empty() {
+        if limits.is_empty() || self.check_agent_enabled(agent_id).is_err() {
             return;
         }
         let mut detection = self.detection.write().unwrap();
@@ -1070,10 +1066,14 @@ impl Core {
             let prior_agents = self.detection.read().unwrap().agents.clone();
             retired.retire();
             *self.registry.write().unwrap() = Arc::new(next);
-            *self.detection.write().unwrap() = Detection {
-                agents: prior_agents,
-                ..Detection::default()
-            };
+            {
+                let mut detection = self.detection.write().unwrap();
+                *detection = Detection {
+                    agents: prior_agents,
+                    external_rate_limits: std::mem::take(&mut detection.external_rate_limits),
+                    ..Detection::default()
+                };
+            }
             self.registry_changed.send_replace(());
             self.home.change_state(|state| state.options.clear())?;
             tokio::spawn(async move { retired.shutdown().await });

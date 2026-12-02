@@ -17,20 +17,14 @@ export interface RateLimitSource {
   source: string | null;
 }
 
-/** External overrides win; otherwise live turn data wins over the stored agent snapshot. */
+/** The core decides between the agent's own reading and the external feed. When the agent's own
+ * reading won, the live thread's copy of it is fresher than the stored snapshot. */
 export function rateLimitSource(usage: ThreadUsage | null | undefined, agent: AgentInfo | null | undefined): RateLimitSource {
-  const provider = agent?.auth.provider ?? null;
-  const source = agent?.rateLimitsSource ?? null;
-  if (agent?.rateLimitsOverride && agent.rateLimits && agent.rateLimits.length > 0) {
-    return { limits: agent.rateLimits, updatedAt: agent.rateLimitsUpdatedAt ?? null, provider: null, source };
-  }
-  if (usage?.rateLimits && usage.rateLimits.length > 0) return { limits: usage.rateLimits, updatedAt: null, provider, source: null };
-  return {
-    limits: agent?.rateLimits ?? [],
-    updatedAt: agent?.rateLimitsUpdatedAt ?? null,
-    provider: source ? null : provider,
-    source,
-  };
+  const external = Boolean(agent?.rateLimitsExternal);
+  const provider = external ? null : (agent?.auth.provider ?? null);
+  const source = external ? (agent?.rateLimitsSource ?? null) : null;
+  if (!external && usage?.rateLimits && usage.rateLimits.length > 0) return { limits: usage.rateLimits, updatedAt: null, provider, source };
+  return { limits: agent?.rateLimits ?? [], updatedAt: agent?.rateLimitsUpdatedAt ?? null, provider, source };
 }
 
 const clampPercent = (value: number) => Math.max(0, Math.min(100, Math.round(value)));
@@ -85,13 +79,21 @@ export function snapshotAge(updatedAt: number | null, now: number, t: Translate)
 }
 
 /** "codex (5h)", "5-hour" or "weekly" become "5h" / "7d" for the inline pill; a multi-word group
- * such as "Gemini Models (5h)" keeps its first word ("Gemini 5h") so groups stay apart.
- * Tooltips keep the agent's label. */
-export function shortLimitLabel(label: string) {
+ * such as "Gemini Models (5h)" keeps its first word ("Gemini 5h") so groups stay apart, and its
+ * whole name when a sibling label would shorten the same way. Tooltips keep the agent's label. */
+export function shortLimitLabel(label: string, siblings: readonly string[] = []) {
+  const short = shortParts(label);
+  if (!short.group) return short.window;
+  const clash = siblings.some((other) => other !== label && shortParts(other).short === short.short);
+  return clash ? `${short.group} ${short.window}` : short.short;
+}
+
+function shortParts(label: string) {
   const named = /^(.+?)\s*\(([^)]+)\)$/.exec(label.trim());
   const window = shortWindow((named?.[2] ?? label).trim());
   const group = named?.[1]?.trim();
-  return group && /\s/.test(group) ? `${group.split(/\s+/)[0]} ${window}` : window;
+  if (!group || !/\s/.test(group)) return { window, group: null, short: window };
+  return { window, group, short: `${group.split(/\s+/)[0]} ${window}` };
 }
 
 function shortWindow(inner: string) {
@@ -150,7 +152,8 @@ export function RateLimitBadge({ source }: { source: RateLimitSource }) {
   const age = snapshotAge(source.updatedAt, now, t);
   const primaryKey = display === "used" ? "usage.used" : "usage.remaining";
   const secondaryKey = display === "used" ? "usage.remaining" : "usage.used";
-  const summary = shown.map((limit) => `${shortLimitLabel(limit.label)} ${t(primaryKey, { n: shownPercent(limit, display) })}`).join(", ");
+  const labels = source.limits.map((limit) => limit.label);
+  const summary = shown.map((limit) => `${shortLimitLabel(limit.label, labels)} ${t(primaryKey, { n: shownPercent(limit, display) })}`).join(", ");
   const details = (
     <div className="flex min-w-0 flex-col gap-1.5 py-0.5">
       <span className="font-medium text-foreground">{t("usage.limits")}</span>
@@ -188,7 +191,7 @@ export function RateLimitBadge({ source }: { source: RateLimitSource }) {
           const percent = shownPercent(limit, display);
           return (
             <span key={limit.label} className="inline-flex items-center gap-1.5">
-              <span className="text-muted-foreground">{shortLimitLabel(limit.label)}</span>
+              <span className="text-muted-foreground">{shortLimitLabel(limit.label, labels)}</span>
               <UsageHairline fill={percent} tone={tone} className="w-5" />
               <span className={usageValueClass(tone)}>{percent}%</span>
             </span>
@@ -248,9 +251,9 @@ export function UsageOverviewButton() {
         </div>
         <div className="max-h-[min(32rem,70vh)] divide-y divide-border/50 overflow-y-auto">
           {entries.map((agent) => {
-            const limits = agent.rateLimits ?? [];
-            const age = snapshotAge(agent.rateLimitsUpdatedAt ?? null, now, t);
-            const meta = [agent.rateLimitsSource ?? (agent.auth.provider ? t("usage.viaLocal", { provider: agent.auth.provider }) : null), age]
+            const { limits, updatedAt, provider, source } = rateLimitSource(null, agent);
+            const age = snapshotAge(updatedAt, now, t);
+            const meta = [source ?? (provider ? t("usage.viaLocal", { provider }) : null), age]
               .filter(Boolean)
               .join(" · ");
             return (
@@ -260,7 +263,7 @@ export function UsageOverviewButton() {
                     <AgentIcon agentId={agent.id} className="size-3.5 shrink-0" />
                     <span className="truncate">{agent.name}</span>
                   </span>
-                  {meta ? <span className="shrink-0 truncate text-[11px] text-muted-foreground/80">{meta}</span> : null}
+                  {meta ? <span className="min-w-0 truncate text-[11px] text-muted-foreground/80">{meta}</span> : null}
                 </div>
                 <div className="flex flex-col gap-1">
                   {limits.map((limit) => {

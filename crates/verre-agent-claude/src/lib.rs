@@ -210,7 +210,7 @@ impl Agent for ClaudeAgent {
             rate_limits: Vec::new(),
             rate_limits_updated_at: None,
             rate_limits_source: None,
-            rate_limits_override: false,
+            rate_limits_external: false,
         })
     }
 
@@ -271,7 +271,7 @@ impl Agent for ClaudeAgent {
             rate_limits: Vec::new(),
             rate_limits_updated_at: None,
             rate_limits_source: None,
-            rate_limits_override: false,
+            rate_limits_external: false,
         }
     }
 

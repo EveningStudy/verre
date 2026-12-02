@@ -1521,7 +1521,7 @@ mod tests {
         );
         let initial = core.agents(false).await;
         assert_eq!(initial[0].rate_limits[0].used_percent, 40.0);
-        assert!(!initial[0].rate_limits_override);
+        assert!(!initial[0].rate_limits_external);
 
         let feed_path = app_dir.join("rate-limits.json");
         std::fs::write(
@@ -1549,12 +1549,12 @@ mod tests {
         .unwrap();
 
         let mut events = core.events.subscribe();
-        core.reload_external_rate_limits();
+        core.reload_external_rate_limits(crate::rate_limits::load(&app_dir).unwrap());
         let broadcasted = match &*events.try_recv().unwrap() {
             verre_proto::rpc::ServerEvent::AgentsUpdated { agents } => agents[0].clone(),
             other => panic!("unexpected event: {other:?}"),
         };
-        assert!(broadcasted.rate_limits_override);
+        assert!(broadcasted.rate_limits_external);
         assert_eq!(
             broadcasted.rate_limits_source.as_deref(),
             Some("Magpie · 2 accounts")
@@ -1580,9 +1580,9 @@ mod tests {
 
         // Removing the external feed restores the persisted native snapshot cleanly.
         std::fs::remove_file(&feed_path).unwrap();
-        core.reload_external_rate_limits();
+        core.reload_external_rate_limits(crate::rate_limits::load(&app_dir).unwrap());
         let after_remove = core.agents(false).await;
-        assert!(!after_remove[0].rate_limits_override);
+        assert!(!after_remove[0].rate_limits_external);
         assert_eq!(after_remove[0].rate_limits_source, None);
         assert_eq!(after_remove[0].rate_limits[0].used_percent, 75.0);
     }

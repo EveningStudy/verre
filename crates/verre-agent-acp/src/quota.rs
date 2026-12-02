@@ -32,11 +32,15 @@ impl QuotaCommand {
 }
 
 const TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_OUTPUT_BYTES: usize = 256 * 1024;
+
+/// Limits and the Unix milliseconds when they were read.
+type Reading = (Vec<RateLimit>, i64);
 
 /// Runs one quota command at a time and reuses a recent answer.
 pub(crate) struct QuotaReader {
     command: QuotaCommand,
-    last: Mutex<Option<(Instant, Vec<RateLimit>, i64)>>,
+    last: Mutex<Option<(Instant, Option<Reading>)>>,
     running: AsyncMutex<()>,
 }
 
@@ -49,31 +53,27 @@ impl QuotaReader {
         })
     }
 
-    /// The limits and when they were observed, read again when the last answer is older than
-    /// `max_age`. `None` when the command fails or reports nothing.
-    pub(crate) async fn read(
-        &self,
-        spec: &SpawnSpec,
-        max_age: Duration,
-    ) -> Option<(Vec<RateLimit>, i64)> {
+    /// The limits and when they were observed, read again when the last attempt is older than
+    /// `max_age`. `None` when the command fails or reports nothing; a failure is also kept for
+    /// `max_age`, so an agent without the command is not started again by every caller.
+    pub(crate) async fn read(&self, spec: &SpawnSpec, max_age: Duration) -> Option<Reading> {
         let _running = self.running.lock().await;
-        if let Some((at, limits, observed)) = self.last.lock().unwrap().as_ref() {
+        if let Some((at, last)) = self.last.lock().unwrap().as_ref() {
             if at.elapsed() < max_age {
-                return Some((limits.clone(), *observed));
+                return last.clone();
             }
         }
         let mut spec = spec.clone();
         spec.args = self.command.args.iter().map(Into::into).collect();
-        let output = run(spec).await?;
-        let limits = (self.command.parse)(&serde_json::from_str(output.trim()).ok()?);
-        if limits.is_empty() {
-            return None;
-        }
-        let observed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_millis() as i64);
-        *self.last.lock().unwrap() = Some((Instant::now(), limits.clone(), observed));
-        Some((limits, observed))
+        let reading = run(spec).await.and_then(|output| {
+            let limits = (self.command.parse)(&serde_json::from_str(output.trim()).ok()?);
+            let observed = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_millis() as i64);
+            (!limits.is_empty()).then_some((limits, observed))
+        });
+        *self.last.lock().unwrap() = Some((Instant::now(), reading.clone()));
+        reading
     }
 }
 
@@ -84,6 +84,9 @@ async fn run(spec: SpawnSpec) -> Option<String> {
         while let Some(line) = stdout.recv().await {
             output.push_str(&line.ok()?);
             output.push('\n');
+            if output.len() > MAX_OUTPUT_BYTES {
+                return None;
+            }
         }
         process
             .wait()

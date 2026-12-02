@@ -611,14 +611,22 @@ impl AcpSession {
         };
         let session = Arc::downgrade(&session);
         tokio::spawn(async move {
+            let open = || {
+                session
+                    .upgrade()
+                    .filter(|session| !session.state.lock().unwrap().closed)
+            };
+            if open().is_none() {
+                return;
+            }
             let Some((limits, _)) = reader.read(&spec, crate::QUOTA_MAX_AGE).await else {
                 return;
             };
-            let Some(session) = session.upgrade() else {
+            let Some(session) = open() else {
                 return;
             };
             let mut state = session.state.lock().unwrap();
-            if !state.closed && state.usage.rate_limits != limits {
+            if state.usage.rate_limits != limits {
                 state.usage.rate_limits = limits;
                 let usage = state.usage.clone();
                 state.emit(SessionEvent::Usage(usage));

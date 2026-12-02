@@ -26,10 +26,10 @@ rateLimits?: Array<RateLimit>,
  */
 rateLimitsUpdatedAt?: number | null, 
 /**
- * Optional label describing where `rate_limits` came from (e.g. an external feed).
+ * Optional label for where `rate_limits` came from when they came from the external feed.
  */
 rateLimitsSource?: string, 
 /**
- * True when `rate_limits` came from an external feed marked as overriding native readings.
+ * True when the core chose the external rate-limit feed over the agent's own reading.
  */
-rateLimitsOverride?: boolean, };
+rateLimitsExternal?: boolean, };
