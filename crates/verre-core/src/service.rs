@@ -852,16 +852,16 @@ impl Core {
         Ok(result)
     }
 
-    /// What a thread without a running agent shows: the options its own session last reported,
-    /// else the closest options cached for its agent. Older-version entries are a last resort,
-    /// so an agent update never leaves the composer empty; live options replace them on attach.
-    pub(crate) fn cached_thread_options(&self, summary: &ThreadSummary) -> AgentOptionsResult {
-        let own = self
-            .store
-            .thread_options(&summary.id)
-            .ok()
-            .flatten()
-            .filter(|options| !options.is_empty());
+    /// What a thread without a running agent shows. The options its own session last reported
+    /// come first and are shown as reported. Otherwise the closest agent cache entry is used,
+    /// ranked by version, model and folder; older-version entries are a last resort so an agent
+    /// update never leaves the composer empty. Live options replace either on attach.
+    /// The second value tells whether the options are the thread's own report.
+    pub(crate) fn cached_thread_options(
+        &self,
+        summary: &ThreadSummary,
+    ) -> (AgentOptionsResult, bool) {
+        let own = self.store.thread_options(&summary.id).ok().flatten();
         let detection = self.detection.read().unwrap();
         let info = detection
             .agents
@@ -872,84 +872,80 @@ impl Core {
                 .threads
                 .get(&summary.id)
                 .map(|overlay| &overlay.options);
-            let chosen = |id: &str, options: &[verre_proto::ConfigOption]| {
+            let chosen = |option: &verre_proto::ConfigOption| {
                 selected
-                    .and_then(|selected| selected.get(id))
+                    .and_then(|selected| selected.get(&option.id))
                     .or_else(|| {
-                        options
-                            .iter()
-                            .any(|option| {
-                                option.id == id && option.category == ConfigCategory::Model
-                            })
+                        (option.category == ConfigCategory::Model)
                             .then_some(summary.model.as_ref())
                             .flatten()
                     })
+                    .filter(|value| option.choices.iter().any(|choice| &choice.value == *value))
                     .cloned()
             };
-            let candidates = state.options.iter().filter_map(|(key, value)| {
-                let (agent, version, cwd, choices): (
-                    String,
-                    Option<String>,
-                    Option<String>,
-                    BTreeMap<String, String>,
-                ) = serde_json::from_str(key).ok()?;
-                if agent != summary.agent_id || value.options.is_empty() {
-                    return None;
-                }
-                let choices_match = choices
-                    .iter()
-                    .all(|(id, wanted)| chosen(id, &value.options).as_ref() == Some(wanted));
-                if !choices_match {
-                    return None;
-                }
-                let current_version = info.is_none_or(|info| info.version == version);
-                let model_matches = value
-                    .options
-                    .iter()
-                    .find(|option| option.category == ConfigCategory::Model)
-                    .is_some_and(|model| {
-                        chosen(&model.id, &value.options).as_ref() == Some(&model.current_value)
-                    });
-                let score = (
-                    current_version,
-                    model_matches,
-                    cwd == summary.cwd,
-                    !choices.is_empty(),
-                );
-                Some((score, value))
-            });
-            let best = candidates
-                .max_by_key(|(score, _)| *score)
-                .map(|(_, value)| value.clone());
-            let mut result = match (own, best) {
-                (Some(options), best) => AgentOptionsResult {
-                    options,
-                    commands: best.map(|best| best.commands).unwrap_or_default(),
-                    needs_session: false,
-                },
-                (None, Some(best)) => best,
-                (None, None) => AgentOptionsResult {
-                    options: Vec::new(),
-                    commands: Vec::new(),
-                    needs_session: false,
-                },
-            };
-            let values: Vec<_> = result
+            let entries: Vec<_> = state
                 .options
                 .iter()
-                .map(|option| chosen(&option.id, &result.options))
+                .filter_map(|(key, value)| {
+                    let (agent, version, cwd, choices): (
+                        String,
+                        Option<String>,
+                        Option<String>,
+                        BTreeMap<String, String>,
+                    ) = serde_json::from_str(key).ok()?;
+                    (agent == summary.agent_id).then(|| {
+                        let current = info.is_none_or(|info| info.version == version);
+                        (current, cwd == summary.cwd, choices, value)
+                    })
+                })
                 .collect();
-            for (option, value) in result.options.iter_mut().zip(values) {
-                let Some(value) = value else { continue };
-                let known = option.category != ConfigCategory::Model
-                    || selected.is_some_and(|selected| selected.contains_key(&option.id))
-                    || option.choices.iter().any(|choice| choice.value == value);
-                if known {
+            let commands = entries
+                .iter()
+                .filter(|(_, _, _, value)| !value.commands.is_empty())
+                .max_by_key(|(current, cwd, choices, _)| (*current, *cwd, choices.is_empty()))
+                .map(|(_, _, _, value)| value.commands.clone())
+                .unwrap_or_default();
+            if let Some(options) = own {
+                let result = AgentOptionsResult {
+                    options,
+                    commands,
+                    needs_session: false,
+                };
+                return (result, true);
+            }
+            let best = entries
+                .iter()
+                .filter(|(_, _, choices, value)| {
+                    !value.options.is_empty()
+                        && choices.iter().all(|(id, wanted)| {
+                            value.options.iter().any(|option| {
+                                &option.id == id && chosen(option).as_ref() == Some(wanted)
+                            })
+                        })
+                })
+                .max_by_key(|(current, cwd, choices, value)| {
+                    let model = value
+                        .options
+                        .iter()
+                        .find(|option| option.category == ConfigCategory::Model)
+                        .is_some_and(|model| chosen(model).as_ref() == Some(&model.current_value));
+                    (*current, model, *cwd, !choices.is_empty())
+                });
+            let mut options = best
+                .map(|(_, _, _, value)| value.options.clone())
+                .unwrap_or_default();
+            for option in &mut options {
+                if let Some(value) = chosen(option) {
                     option.current_value = value;
                 }
             }
-            normalize_agent_options(&summary.agent_id, &mut result.options);
-            result
+            normalize_agent_options(&summary.agent_id, &mut options);
+            let result = AgentOptionsResult {
+                options,
+                commands,
+                needs_session: false,
+            };
+            (result, false)
         })
     }
 

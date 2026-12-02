@@ -1655,5 +1655,26 @@ mod tests {
             serde_json::from_value(json!([model("opus"), effort])).unwrap();
         core.store.set_thread_options("kiro:idle", &own).unwrap();
         assert_eq!(ids(&core).await, ["model=opus", "effortLevel=medium"]);
+
+        // The session's own report is shown as reported, even where a saved choice differs.
+        core.home
+            .change_state(|state| {
+                let overlay = state.threads.entry("kiro:idle".into()).or_default();
+                overlay.options.insert("effortLevel".into(), "high".into());
+            })
+            .unwrap();
+        assert_eq!(ids(&core).await, ["model=opus", "effortLevel=medium"]);
+
+        // An agent that reports no options keeps showing none.
+        core.store.set_thread_options("kiro:idle", &[]).unwrap();
+        assert!(ids(&core).await.is_empty());
+
+        // Remembered options outlive a restart, and go away with the thread.
+        drop(core);
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let index = crate::storage::Index::open(home.root()).unwrap();
+        assert_eq!(index.thread_options("kiro:idle").unwrap(), Some(Vec::new()));
+        index.remove(vec!["kiro:idle".into()]).unwrap();
+        assert_eq!(index.thread_options("kiro:idle").unwrap(), None);
     }
 }

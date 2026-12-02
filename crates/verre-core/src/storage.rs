@@ -189,24 +189,23 @@ impl Index {
         Ok(data.and_then(|data| serde_json::from_str(&data).ok()))
     }
 
+    /// Records the options a thread's session reported. An empty list is kept: the agent said it
+    /// has no options, which must not fall back to an older cached set.
     pub fn set_thread_options(
         &self,
         id: &str,
         options: &[verre_proto::ConfigOption],
     ) -> Result<()> {
-        let conn = self.0.lock().unwrap();
-        if options.is_empty() {
-            conn.execute("DELETE FROM thread_options WHERE thread=?1", [id])
-                .map_err(internal)?;
-        } else {
-            conn.execute(
+        self.0
+            .lock()
+            .unwrap()
+            .execute(
                 "INSERT INTO thread_options(thread,options) VALUES (?1,?2)
                  ON CONFLICT(thread) DO UPDATE SET options=excluded.options
                  WHERE options<>excluded.options",
                 params![id, json(&options)?],
             )
             .map_err(internal)?;
-        }
         Ok(())
     }
 
@@ -707,10 +706,12 @@ fn migrate_internal(conn: &mut Connection) -> rusqlite::Result<()> {
     if version < 5 {
         tx.execute_batch("UPDATE threads SET indexed=NULL; PRAGMA user_version=5;")?;
     }
-    // An older version may have rewritten a thread's documents without touching message_items.
+    // An older version may have rewritten a thread's documents without touching message_items,
+    // or removed threads without their remembered options.
     tx.execute_batch(
         "DELETE FROM message_items WHERE NOT EXISTS(SELECT 1 FROM documents d
              WHERE d.thread=message_items.thread AND d.row_id=message_items.row_id);
+         DELETE FROM thread_options WHERE thread NOT IN (SELECT id FROM threads);
          UPDATE threads SET indexed=NULL WHERE indexed IS NOT NULL AND EXISTS(
              SELECT 1 FROM documents d WHERE d.thread=threads.id AND d.row_id>0
              AND NOT EXISTS(SELECT 1 FROM message_items i WHERE i.row_id=d.row_id
