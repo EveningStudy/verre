@@ -1,3 +1,4 @@
+mod autostart;
 mod core;
 mod fonts;
 mod updater;
@@ -32,21 +33,44 @@ const MAIN_WINDOW: &str = "main";
 
 pub(crate) struct CoreShutdown(pub(crate) Mutex<Option<ShutdownHandle>>);
 
-struct FontOrigin(String);
+struct LocalOrigin(String);
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-#[tauri::command]
-async fn list_font_families(window: WebviewWindow) -> std::result::Result<Vec<String>, String> {
+fn require_local_window(window: &WebviewWindow) -> std::result::Result<(), String> {
     let url = window.url().map_err(|error| error.to_string())?;
-    let allowed = window.try_state::<FontOrigin>();
+    let allowed = window.try_state::<LocalOrigin>();
     if window.label() != MAIN_WINDOW
         || !allowed.is_some_and(|origin| origin.0 == url.origin().ascii_serialization())
     {
-        return Err("Font enumeration is only available in the local Verre window".into());
+        return Err("Only available in the local Verre window".into());
     }
+    Ok(())
+}
 
+#[tauri::command]
+async fn list_font_families(window: WebviewWindow) -> std::result::Result<Vec<String>, String> {
+    require_local_window(&window)?;
     tauri::async_runtime::spawn_blocking(fonts::family_names)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn launch_at_login(window: WebviewWindow) -> std::result::Result<bool, String> {
+    require_local_window(&window)?;
+    tauri::async_runtime::spawn_blocking(autostart::is_enabled)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn set_launch_at_login(
+    window: WebviewWindow,
+    enabled: bool,
+) -> std::result::Result<bool, String> {
+    require_local_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || autostart::set_enabled(enabled))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -56,12 +80,18 @@ pub fn run() -> Result<()> {
     let tag = side_by_side_tag();
     let mut builder = tauri::Builder::default();
     if tag.is_none() {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app);
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !args.iter().any(|arg| arg == autostart::LOGIN_ARG) {
+                show_main_window(app);
+            }
         }));
     }
     let app = builder
-        .invoke_handler(tauri::generate_handler![list_font_families])
+        .invoke_handler(tauri::generate_handler![
+            list_font_families,
+            launch_at_login,
+            set_launch_at_login
+        ])
         .plugin(
             tauri_plugin_opener::Builder::new()
                 .open_js_links_on_click(false)
@@ -203,7 +233,7 @@ fn core_window(
     let url = Url::parse(&handle.url)?;
     let origin = url.origin();
     if url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost")) {
-        app.manage(FontOrigin(origin.ascii_serialization()));
+        app.manage(LocalOrigin(origin.ascii_serialization()));
     }
     #[cfg(target_os = "windows")]
     let allowed_mic_origin = origin.ascii_serialization();
@@ -213,6 +243,7 @@ fn core_window(
         .map(|theme| theme.borrow_and_update().clone())
         .unwrap_or_default();
     let builder = window_builder(app, WebviewUrl::External(url), tag)
+        .visible(!autostart::launched_at_login())
         .theme(native_theme(initial_theme.theme.as_deref()));
     let builder = if let Some(background) = window_background(&initial_theme) {
         builder.background_color(background)

@@ -32,7 +32,7 @@ import type {
 } from "~/api/types";
 import type { RemoteSetParams } from "~/api/bindings/RemoteSetParams";
 import { htmlLangTag, LOCALE_LABELS, LOCALES, useT } from "~/i18n";
-import { useDesktopChrome } from "~/lib/desktopChrome";
+import { getLaunchAtLogin, setLaunchAtLogin, useDesktopChrome } from "~/lib/desktopChrome";
 import { relativeTime, shortVersion } from "~/lib/format";
 import {
   hasPopup,
@@ -675,6 +675,34 @@ function CloseToTraySetting() {
   );
 }
 
+/** The system's login items are the only record; Verre keeps no copy of this choice. */
+function LaunchAtLoginSetting() {
+  const t = useT();
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    void getLaunchAtLogin().then(setEnabled);
+  }, []);
+  if (enabled === null) return null;
+  const label = t("settings.launchAtLogin");
+  return (
+    <Row label={label} hint={t("settings.launchAtLoginHint")}>
+      <Switch
+        aria-label={label}
+        checked={enabled}
+        disabled={saving}
+        onCheckedChange={(next) => {
+          setSaving(true);
+          setLaunchAtLogin(next)
+            .then(setEnabled)
+            .catch((error) => toast.error(errorMessage(error)))
+            .finally(() => setSaving(false));
+        }}
+      />
+    </Row>
+  );
+}
+
 function RemoteSection() {
   const t = useT();
   const { embeddedCore } = useDesktopChrome();
@@ -748,7 +776,6 @@ function RemoteSection() {
         <SectionTitle title={t("settings.remote")} />
         {error ? <p role="alert" className="mb-3 rounded-lg border border-destructive/30 bg-error-surface px-3 py-2 text-sm text-destructive-foreground">{error}</p> : null}
         <Group>
-          {embeddedCore ? <CloseToTraySetting /> : null}
           {remote.enabled ? <Row
             label={t("settings.remoteActive")}
             hint={address ? <span className="break-all font-mono">{address}</span> : t("settings.tailscaleStopped")}
@@ -863,6 +890,14 @@ function RemoteSection() {
           ))}
         </Group>
       </div>
+
+      {!remoteClient && embeddedCore ? <div>
+        <SectionTitle title={t("settings.background")} />
+        <Group>
+          <CloseToTraySetting />
+          <LaunchAtLoginSetting />
+        </Group>
+      </div> : null}
     </section>
   );
 }

@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-launch-at-login"
+description = "Read and change whether Verre starts in the tray when the user signs in."
+commands.allow = ["launch_at_login", "set_launch_at_login"]

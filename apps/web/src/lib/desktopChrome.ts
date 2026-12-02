@@ -107,6 +107,26 @@ export function listSystemFontFamilies(): Promise<string[]> {
   return fontFamilies;
 }
 
+/** Whether the desktop app starts in the tray at sign-in; null outside the desktop shell. */
+export async function getLaunchAtLogin(): Promise<boolean | null> {
+  if (state.chrome === "web") return null;
+  const invoke = window.__TAURI_INTERNALS__?.invoke;
+  if (!invoke) return null;
+  try {
+    const result = await invoke("launch_at_login");
+    return typeof result === "boolean" ? result : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Returns the state the system reports after the change. */
+export async function setLaunchAtLogin(enabled: boolean): Promise<boolean> {
+  const invoke = window.__TAURI_INTERNALS__?.invoke;
+  if (state.chrome === "web" || !invoke) throw new Error("Only available in the desktop app");
+  return (await invoke("set_launch_at_login", { enabled })) === true;
+}
+
 export async function pickSystemFolder(defaultPath?: string): Promise<string | null> {
   if (state.chrome === "web") return null;
   const invoke = window.__TAURI_INTERNALS__?.invoke;
