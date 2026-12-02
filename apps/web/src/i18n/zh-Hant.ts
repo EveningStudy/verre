@@ -611,6 +611,8 @@ export const zhHant: Record<MessageKey, string> = {
   "update.upToDate": "目前已是最新版本。",
   "update.notChecked": "從 GitHub Releases 檢查最新版本。",
   "update.available": "有新版本 v{version} 可用",
+  "update.whatsNew": "{version} 更新內容",
+  "update.viewRelease": "在 GitHub 上檢視",
   "update.availableToast": "Verre {version} 已發布，請前往「設定 → 關於」更新。",
   "update.installRestart": "安裝並重新啟動",
   "update.downloadPage": "開啟發布頁面",

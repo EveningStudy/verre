@@ -611,6 +611,8 @@ export const zh: Record<MessageKey, string> = {
   "update.upToDate": "已是最新版本。",
   "update.notChecked": "从 GitHub Releases 检查新版本。",
   "update.available": "发现新版本 v{version}",
+  "update.whatsNew": "{version} 更新内容",
+  "update.viewRelease": "在 GitHub 上查看",
   "update.availableToast": "发现新版本 {version}，可前往「设置 → 关于」更新。",
   "update.installRestart": "安装并重启",
   "update.downloadPage": "打开发布页",

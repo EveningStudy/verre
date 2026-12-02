@@ -611,6 +611,8 @@ export const ja: Record<MessageKey, string> = {
   "update.upToDate": "最新バージョンです。",
   "update.notChecked": "GitHub Releases で新しいバージョンを確認します。",
   "update.available": "v{version} が利用可能です",
+  "update.whatsNew": "{version} の新機能",
+  "update.viewRelease": "GitHub で見る",
   "update.availableToast": "Verre {version} が「設定 → バージョン情報」から利用できます。",
   "update.installRestart": "インストールして再起動",
   "update.downloadPage": "リリースを開く",

@@ -7,6 +7,7 @@ use verre_proto::rpc::{ErrorCode, ServerEvent, UpdateCheckResult, UpdateInstallR
 use crate::internal;
 
 const LATEST_RELEASE_API: &str = "https://api.github.com/repos/EveningStudy/verre/releases/latest";
+const RELEASE_BY_TAG_API: &str = "https://api.github.com/repos/EveningStudy/verre/releases/tags/v";
 const RELEASES_PAGE: &str = "https://github.com/EveningStudy/verre/releases/latest";
 const REPO_URL_PREFIX: &str = "https://github.com/EveningStudy/verre/";
 
@@ -63,12 +64,7 @@ impl UpdateDriver for GithubReleasesUpdater {
 
 pub async fn check_github_latest() -> Result<UpdateCheckResult> {
     let current = env!("CARGO_PKG_VERSION").to_owned();
-    let client = reqwest::Client::builder()
-        .user_agent(format!("verre/{current}"))
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(internal)?;
-    let response = client
+    let response = github_client()?
         .get(LATEST_RELEASE_API)
         .header("Accept", "application/vnd.github+json")
         .send()
@@ -114,10 +110,7 @@ pub async fn check_github_latest() -> Result<UpdateCheckResult> {
         .html_url
         .filter(|url| url.starts_with(REPO_URL_PREFIX))
         .or_else(|| Some(RELEASES_PAGE.to_owned()));
-    let notes = release
-        .body
-        .map(|text| text.trim().to_owned())
-        .filter(|text| !text.is_empty());
+    let notes = release.body.as_deref().and_then(release_highlights);
     Ok(UpdateCheckResult {
         current_version: current,
         latest_version: Some(latest),
@@ -127,6 +120,109 @@ pub async fn check_github_latest() -> Result<UpdateCheckResult> {
         notes,
         published_at: release.published_at,
     })
+}
+
+fn github_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(format!("verre/{}", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(internal)
+}
+
+/// The highlights of a published release, for updaters whose own feed carries no notes.
+pub async fn release_notes(version: &str) -> Option<String> {
+    let response = github_client()
+        .ok()?
+        .get(format!(
+            "{RELEASE_BY_TAG_API}{}",
+            normalize_version(version)
+        ))
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let release: GithubRelease = response.json().await.ok()?;
+    release.body.as_deref().and_then(release_highlights)
+}
+
+/// What a release changed, as Markdown: its "What's changed" (or "What's new", "Highlights",
+/// "Changes") section, else everything before the download table. HTML blocks such as the
+/// collapsed asset list and "Full Changelog" compare lines are dropped.
+pub fn release_highlights(body: &str) -> Option<String> {
+    let mut text = String::new();
+    let mut rest = body;
+    while let Some(start) = rest.to_ascii_lowercase().find("<details") {
+        text.push_str(&rest[..start]);
+        let end = rest[start..]
+            .to_ascii_lowercase()
+            .find("</details>")
+            .map_or(rest.len(), |end| start + end + "</details>".len());
+        rest = &rest[end..];
+    }
+    text.push_str(rest);
+    let heading = |line: &str| {
+        let trimmed = line.trim_start();
+        let level = trimmed.chars().take_while(|&c| c == '#').count();
+        (1..=6)
+            .contains(&level)
+            .then(|| {
+                trimmed[level..]
+                    .trim()
+                    .trim_matches('*')
+                    .trim()
+                    .to_lowercase()
+            })
+            .filter(|_| trimmed[level..].starts_with(' '))
+            .map(|title| (level, title))
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let section = lines.iter().enumerate().find_map(|(index, line)| {
+        heading(line)
+            .filter(|(_, title)| {
+                matches!(
+                    title.replace(['\'', '’'], "").as_str(),
+                    "whats changed" | "whats new" | "highlights" | "changes" | "changelog"
+                )
+            })
+            .map(|(level, _)| (index, level))
+    });
+    let selected: &[&str] = match section {
+        Some((index, level)) => {
+            let body = &lines[index + 1..];
+            let end = body
+                .iter()
+                .position(|line| heading(line).is_some_and(|(next, _)| next <= level))
+                .unwrap_or(body.len());
+            &body[..end]
+        }
+        None => {
+            let end = lines
+                .iter()
+                .position(|line| {
+                    heading(line).is_some_and(|(_, title)| {
+                        title.starts_with("download")
+                            || title.starts_with("install")
+                            || title == "assets"
+                    })
+                })
+                .unwrap_or(lines.len());
+            &lines[..end]
+        }
+    };
+    let notes = selected
+        .iter()
+        .filter(|line| {
+            let lower = line.to_lowercase();
+            !lower.contains("full changelog") && !lower.contains("/compare/")
+        })
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+    let notes = notes.trim();
+    (!notes.is_empty()).then(|| notes.to_owned())
 }
 
 pub fn normalize_version(version: &str) -> &str {
@@ -214,5 +310,32 @@ mod tests {
         assert!(!is_newer_version("0.3.0", "0.3.0-rc.1"));
         assert!(!is_newer_version("0.3.1", "0.3.0"));
         assert!(!is_newer_version("0.3.0", "not-a-version"));
+    }
+
+    #[test]
+    fn release_highlights_keep_the_changes_and_drop_downloads() {
+        let published = "## What's changed\n\n- Keep the timeline pinned.\n- Add **find** in `thread`.\n\n## Downloads\n\n| Platform | Download |\n|---|---|\n| **Windows** | [setup.exe](https://example.com) |\n\n<details>\n<summary>CLI</summary>\n\n- **Windows CLI:** [cli.exe](https://example.com)\n\n</details>\n";
+        assert_eq!(
+            release_highlights(published).as_deref(),
+            Some("- Keep the timeline pinned.\n- Add **find** in `thread`.")
+        );
+        let nested = "Intro line.\n\n## What’s New\n### Search\n- Prefix matching.\n### Links\n- Open on click.\n\n**Full Changelog**: https://github.com/o/r/compare/v1...v2\n## Downloads\n- file";
+        assert_eq!(
+            release_highlights(nested).as_deref(),
+            Some("### Search\n- Prefix matching.\n### Links\n- Open on click.")
+        );
+        assert_eq!(
+            release_highlights("Fixed a crash.\n\n## Downloads\n| a | b |").as_deref(),
+            Some("Fixed a crash.")
+        );
+        assert_eq!(
+            release_highlights("## Downloads\n| a | b |\n<details>x</details>"),
+            None
+        );
+        assert_eq!(release_highlights("   "), None);
+        assert_eq!(
+            release_highlights("#hashtag stays\n- item").as_deref(),
+            Some("#hashtag stays\n- item")
+        );
     }
 }

@@ -779,15 +779,27 @@ export class MockTransport implements Transport {
     "app.ping": () => ({}),
     "app.notify": () => ({}),
     "app.setBadge": () => ({}),
-    "app.checkUpdate": () => ({
-      currentVersion: "0.4.3",
-      latestVersion: "0.4.3",
-      available: false,
-      canAutoInstall: false,
-      releaseUrl: "https://github.com/EveningStudy/verre/releases/latest",
-      notes: null,
-      publishedAt: null,
-    }),
+    "app.checkUpdate": () =>
+      new URLSearchParams(location.search).has("update")
+        ? {
+            currentVersion: "0.4.3",
+            latestVersion: "0.4.4",
+            available: true,
+            canAutoInstall: true,
+            releaseUrl: "https://github.com/EveningStudy/verre/releases/tag/v0.4.4",
+            notes:
+              "- **Find in thread:** Ctrl+F opens a find bar that counts matches across the whole thread, including history not loaded yet, and opens folded tool groups to show them.\n- **Search:** Ctrl+K matches every word as you type it and jumps to the matching message.\n- **Links and files:** links open in your browser on click; file paths open a preview, Ctrl+click opens them in your editor.\n- Fixed the scroll bar jumping at the bottom of long agent runs.",
+            publishedAt: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+          }
+        : {
+            currentVersion: "0.4.3",
+            latestVersion: "0.4.3",
+            available: false,
+            canAutoInstall: false,
+            releaseUrl: "https://github.com/EveningStudy/verre/releases/latest",
+            notes: null,
+            publishedAt: null,
+          },
     "app.installUpdate": () => ({ restarting: false, openedExternal: true }),
     "settings.get": () => this.settings,
     "settings.update": (params) => {

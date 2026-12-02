@@ -611,6 +611,8 @@ export const fr: Record<MessageKey, string> = {
   "update.upToDate": "Vous avez la dernière version.",
   "update.notChecked": "Vérifier les nouvelles versions sur GitHub Releases.",
   "update.available": "v{version} disponible",
+  "update.whatsNew": "Nouveautés de {version}",
+  "update.viewRelease": "Voir sur GitHub",
   "update.availableToast": "Verre {version} est disponible dans Paramètres → À propos.",
   "update.installRestart": "Installer et redémarrer",
   "update.downloadPage": "Ouvrir la version",

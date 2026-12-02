@@ -73,12 +73,14 @@ impl UpdateDriver for DesktopUpdater {
                             match checked {
                                 Some(update) => {
                                     let version = update.version.clone();
-                                    let notes = update
+                                    let notes = match update
                                         .body
                                         .as_deref()
-                                        .map(str::trim)
-                                        .filter(|text| !text.is_empty())
-                                        .map(str::to_owned);
+                                        .and_then(verre_core::updater::release_highlights)
+                                    {
+                                        Some(notes) => Some(notes),
+                                        None => verre_core::updater::release_notes(&version).await,
+                                    };
                                     let published_at = update.date.map(|d| d.to_string());
                                     *self.pending.lock().await = Some(update);
                                     return Ok(UpdateCheckResult {

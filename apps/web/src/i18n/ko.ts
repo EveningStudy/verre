@@ -611,6 +611,8 @@ export const ko: Record<MessageKey, string> = {
   "update.upToDate": "최신 버전입니다.",
   "update.notChecked": "GitHub Releases에서 새 버전을 확인합니다.",
   "update.available": "v{version} 사용 가능",
+  "update.whatsNew": "{version}의 새로운 기능",
+  "update.viewRelease": "GitHub에서 보기",
   "update.availableToast": "Verre {version}이(가) 설정 → 정보에 준비되었습니다.",
   "update.installRestart": "설치 및 재시작",
   "update.downloadPage": "릴리스 열기",

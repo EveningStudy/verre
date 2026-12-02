@@ -3,6 +3,7 @@ import {
   BotIcon,
   ChevronDownIcon,
   DownloadIcon,
+  ExternalLinkIcon,
   GlobeIcon,
   InfoIcon,
   KeyRoundIcon,
@@ -78,6 +79,7 @@ import { AgentIcon } from "../AgentIcon";
 import { BUILTIN_AGENT_IDS, CustomAgents } from "./CustomAgents";
 import { SignInMethods } from "../SignIn";
 import { voiceModelDescription, voiceModelLabel } from "../chat/VoiceButton";
+import { Markdown } from "../chat/Markdown";
 import { limitBarTone, limitTone, resetLabel, shortLimitLabel, shownPercent, snapshotAge } from "../chat/RateLimits";
 import { QrCodeSvg } from "../QrCode";
 import { MobileSidebarButton } from "../Shell";
@@ -1489,9 +1491,25 @@ function AboutSection() {
         ) : null}
         {updateCheck?.available && updateCheck.notes ? (
           <div className="px-4 py-3">
-            <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap font-sans text-xs leading-relaxed text-muted-foreground">
-              {updateCheck.notes}
-            </pre>
+            <div className="mb-2 flex items-baseline justify-between gap-3">
+              <div className="text-sm font-medium text-foreground">
+                {t("update.whatsNew", { version: `v${updateCheck.latestVersion ?? ""}` })}
+              </div>
+              {updateCheck.releaseUrl ? (
+                <a
+                  href={updateCheck.releaseUrl}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                >
+                  {t("update.viewRelease")}
+                  <ExternalLinkIcon aria-hidden className="size-3" />
+                </a>
+              ) : null}
+            </div>
+            <div className="max-h-72 overflow-y-auto pe-1">
+              <Markdown text={updateCheck.notes} className="text-sm leading-relaxed text-foreground/90" />
+            </div>
           </div>
         ) : null}
         <Row label={t("settings.dataDir")}>

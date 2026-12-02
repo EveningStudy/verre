@@ -609,6 +609,8 @@ export const en = {
   "update.upToDate": "You are on the latest version.",
   "update.notChecked": "Check GitHub Releases for newer versions.",
   "update.available": "v{version} available",
+  "update.whatsNew": "What's new in {version}",
+  "update.viewRelease": "View on GitHub",
   "update.availableToast": "Verre {version} is available in Settings → About.",
   "update.installRestart": "Install & restart",
   "update.downloadPage": "Open release",
