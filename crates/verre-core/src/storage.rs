@@ -340,7 +340,17 @@ impl Index {
                 summary
             });
         let chosen = deepseek.as_ref().unwrap_or(chosen);
-        if projection.is_some()
+        let new_calls = projection
+            .filter(|(mark, _)| mark.is_none() || !chosen.live)
+            .map(|(_, projection)| call_rows(&projection.calls))
+            .transpose()?;
+        // Re-projecting an unchanged transcript leaves every link as it was; skipping the relink
+        // keeps bulk reindexing from rescanning all possible children of each parent.
+        let calls_changed = match &new_calls {
+            Some(rows) => *rows != stored_call_rows(&tx, &thread.id)?,
+            None => false,
+        };
+        if calls_changed
             || old
                 .as_ref()
                 .is_none_or(|old| old.created_at != chosen.created_at)
@@ -378,37 +388,27 @@ impl Index {
                 )
                 .map_err(internal)?;
                 replace_documents(&tx, &thread.id, mark, &projection.messages)?;
-                tx.execute("DELETE FROM calls WHERE parent=?1", [&thread.id])
-                    .map_err(internal)?;
-                tx.execute("DELETE FROM call_sessions WHERE parent=?1", [&thread.id])
-                    .map_err(internal)?;
-                for call in &projection.calls {
-                    let evidence = json(call)?;
-                    let targets = call.targets.iter().map(|target| Some(target.as_str()));
-                    for target in call
-                        .targets
-                        .is_empty()
-                        .then_some(None)
-                        .into_iter()
-                        .chain(targets)
-                    {
-                        let prefix = target.unwrap_or_default();
-                        let key = format!("{prefix}:{}", call.id);
+                if let Some(rows) = new_calls.as_ref().filter(|_| calls_changed) {
+                    tx.execute("DELETE FROM calls WHERE parent=?1", [&thread.id])
+                        .map_err(internal)?;
+                    tx.execute("DELETE FROM call_sessions WHERE parent=?1", [&thread.id])
+                        .map_err(internal)?;
+                    for (key, target, evidence) in &rows.calls {
                         tx.execute(
                             "INSERT INTO calls VALUES (?1,?2,?3,?4)",
                             params![thread.id, key, target, evidence],
                         )
                         .map_err(internal)?;
-                        for child in &call.ids {
-                            tx.execute(
-                                "INSERT OR IGNORE INTO call_sessions VALUES (?1,?2,?3)",
-                                params![format!("{prefix}:{child}"), thread.id, key],
-                            )
-                            .map_err(internal)?;
-                        }
                     }
+                    for (child, key) in &rows.sessions {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO call_sessions VALUES (?1,?2,?3)",
+                            params![child, thread.id, key],
+                        )
+                        .map_err(internal)?;
+                    }
+                    affected.extend(dependents(&tx, &thread.id)?);
                 }
-                affected.extend(dependents(&tx, &thread.id)?);
             }
         }
         set_title(&tx, &thread.id, title)?;
@@ -711,6 +711,63 @@ fn parent(conn: &Connection, id: &str) -> rusqlite::Result<Option<ThreadParent>>
         decode(row, 0)
     })
     .optional()
+}
+
+/// The `calls` and `call_sessions` rows one parent's projection stores, in a stable order.
+#[derive(PartialEq, Eq)]
+struct CallRows {
+    calls: Vec<(String, Option<String>, String)>,
+    sessions: Vec<(String, String)>,
+}
+
+fn call_rows(calls: &[Call]) -> Result<CallRows> {
+    let mut rows = CallRows {
+        calls: Vec::new(),
+        sessions: Vec::new(),
+    };
+    for call in calls {
+        let evidence = json(call)?;
+        let targets = call.targets.iter().map(|target| Some(target.as_str()));
+        for target in call
+            .targets
+            .is_empty()
+            .then_some(None)
+            .into_iter()
+            .chain(targets)
+        {
+            let prefix = target.unwrap_or_default();
+            let key = format!("{prefix}:{}", call.id);
+            rows.sessions.extend(
+                call.ids
+                    .iter()
+                    .map(|child| (format!("{prefix}:{child}"), key.clone())),
+            );
+            rows.calls
+                .push((key, target.map(str::to_owned), evidence.clone()));
+        }
+    }
+    rows.calls.sort();
+    rows.sessions.sort();
+    rows.sessions.dedup();
+    Ok(rows)
+}
+
+fn stored_call_rows(conn: &Connection, parent: &str) -> Result<CallRows> {
+    let mut calls = conn
+        .prepare_cached("SELECT call, target, evidence FROM calls WHERE parent=?1")
+        .map_err(internal)?;
+    let mut calls = collect(&mut calls, [parent], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    let mut sessions = conn
+        .prepare_cached("SELECT child, call FROM call_sessions WHERE parent=?1")
+        .map_err(internal)?;
+    let mut sessions = collect(&mut sessions, [parent], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    calls.sort();
+    sessions.sort();
+    Ok(CallRows { calls, sessions })
 }
 
 fn dependents(conn: &Connection, id: &str) -> Result<Vec<String>> {
@@ -1488,6 +1545,77 @@ mod tests {
             [("codex:first".to_string(), Some("first:b".to_string()))]
         );
         assert!(search("\"bottom timeline\"").is_empty());
+    }
+
+    #[test]
+    fn reindexing_unchanged_calls_keeps_links_without_relinking_children() {
+        let index = Index::temporary();
+        let make = |native: &str, source: ThreadSource, created: i64| {
+            crate::service::summary(
+                "codex",
+                verre_agent_api::SessionRecord {
+                    native_id: native.into(),
+                    title: native.into(),
+                    preview: None,
+                    cwd: None,
+                    created_at: Some(created),
+                    updated_at: created,
+                    source,
+                    origin: None,
+                    model: None,
+                    resumable: true,
+                    parent_native_id: None,
+                    internal: false,
+                },
+            )
+        };
+        let parent = make("parent", ThreadSource::Cli, 10);
+        let child = make("child", ThreadSource::Exec, 20);
+        index.mark(&child, None, "child-mark", "child").unwrap();
+        let call: Call = serde_json::from_value(serde_json::json!({
+            "id": "spawn", "targets": ["codex"], "ids": ["child"],
+            "command": "codex exec", "cwd": null, "start": 15, "end": null
+        }))
+        .unwrap();
+        let projection = |calls: Vec<Call>| Projection {
+            calls,
+            ..Projection::default()
+        };
+        index
+            .index(
+                &parent,
+                Some("p1"),
+                &projection(vec![call.clone()]),
+                "parent",
+            )
+            .unwrap();
+        let linked = || {
+            index
+                .links()
+                .unwrap()
+                .into_iter()
+                .map(|(child, link)| (child, link.thread_id))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(linked(), [("codex:child".into(), "codex:parent".into())]);
+
+        let changes = index
+            .index(&parent, Some("p2"), &projection(vec![call]), "parent")
+            .unwrap();
+        assert!(changes
+            .upserted
+            .iter()
+            .all(|thread| thread.id != "codex:child"));
+        assert_eq!(linked(), [("codex:child".into(), "codex:parent".into())]);
+
+        let changes = index
+            .index(&parent, Some("p3"), &projection(Vec::new()), "parent")
+            .unwrap();
+        assert!(changes
+            .upserted
+            .iter()
+            .any(|thread| thread.id == "codex:child"));
+        assert!(linked().is_empty());
     }
 
     #[test]
