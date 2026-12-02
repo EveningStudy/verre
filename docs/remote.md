@@ -13,9 +13,11 @@ Host-only actions (adding or removing projects, changing settings, running agent
 
 ## Tailscale Serve
 
-1. Install Tailscale on both devices on the same tailnet, with MagicDNS and HTTPS enabled.
-2. In Verre, click **Start Tailscale Serve** → **Pair a device**.
-3. Scan the QR code, open the copied link, or visit the shown address and enter the one-time code (expires in 10 minutes).
+Tailscale puts your devices on a private network (a *tailnet*) that works across Wi-Fi, mobile data, and NAT without opening router ports. The free personal plan is enough. Settings → Remote access shows these steps until it detects the first two are done, and rechecks when you switch back to Verre.
+
+1. **Both devices on one tailnet.** Install Tailscale from [tailscale.com/download](https://tailscale.com/download) on the computer running Verre and on your phone (App Store or Google Play), and sign in to the same account on both. Keep the phone's Tailscale VPN switched on while you use Verre remotely.
+2. **HTTPS certificates.** In the [admin console's DNS page](https://login.tailscale.com/admin/dns), turn on **MagicDNS** (on by default for new tailnets) and, under **HTTPS Certificates**, click **Enable HTTPS**. This is a one-time setting for the tailnet; it publishes your machine names in the public certificate transparency log.
+3. **Start and pair.** In Verre, click **Start Tailscale Serve**, then **Pair a device**. On the phone, scan the QR code (or open the copied link, or visit the shown `https://<machine>.<tailnet>.ts.net:8443` address and enter the code). The code works once and expires in 10 minutes.
 
 Verre serves over HTTPS port `8443` and leaves any existing service on that port untouched. Stopping remote access or quitting Verre tears down its Serve entry. Previously paired devices reconnect automatically once Serve is started again.
 

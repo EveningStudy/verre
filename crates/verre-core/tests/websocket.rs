@@ -168,7 +168,7 @@ fn fake_tailscale(port: &str) {
     match args.as_slice() {
         ["status", "--json"] => println!(
             "{}",
-            json!({"BackendState": "Running", "Self": {"DNSName": "verre.example.test."}})
+            json!({"BackendState": "Running", "Self": {"DNSName": "verre.example.test."}, "CurrentTailnet": {"MagicDNSEnabled": true}, "CertDomains": ["verre.example.test"]})
         ),
         ["serve", "status", "--json"] => {
             let existing = json!({"TCP":{"443":{"HTTPS":true}}});
@@ -393,6 +393,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     let before = first.call("remote.status", json!({})).await;
     assert_eq!(before["enabled"], false);
     assert_eq!(before["tailscale"]["running"], true);
+    assert_eq!(before["tailscale"]["httpsReady"], true);
     let settings = json!({"enabled": true, "tailscaleServe": true});
     let enabled = first.call("remote.set", settings.clone()).await;
     assert_eq!(enabled["tailscale"]["serveUrl"], REMOTE_ORIGIN);

@@ -215,6 +215,7 @@ impl Auth {
                     installed: tailscale.is_some(),
                     running: false,
                     dns_name: None,
+                    https_ready: false,
                     serve_url: None,
                 },
                 external: None,

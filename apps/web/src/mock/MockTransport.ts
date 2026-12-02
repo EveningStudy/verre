@@ -92,6 +92,8 @@ function textOf(item: Item): string {
 }
 
 const remoteClient = new URLSearchParams(location.search).has("remote");
+/** `?setup` starts with remote access off, on a tailnet without HTTPS certificates. */
+const tailscaleSetup = new URLSearchParams(location.search).has("setup");
 /** Agents that report options only from a live session, like ACP agents without a cache. */
 const SESSION_OPTIONS = new Set(["devin"]);
 
@@ -126,7 +128,11 @@ export class MockTransport implements Transport {
   private agents: AgentInfo[] = structuredClone(agentFixtures);
   private projects: Project[] = structuredClone(projectFixtures);
   private settings = structuredClone(settingsFixture);
-  private remote = structuredClone(remoteFixture);
+  private remote = structuredClone(
+    tailscaleSetup
+      ? { ...remoteFixture, enabled: false, tailscale: { ...remoteFixture.tailscale, httpsReady: false, serveUrl: null } }
+      : remoteFixture,
+  );
   private nextOrdinal = new Map<string, number>();
   private runs = new Map<string, Run>();
   private counter = 0;

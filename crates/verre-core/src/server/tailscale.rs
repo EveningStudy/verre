@@ -50,10 +50,15 @@ impl Tailscale {
                                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
                     })
             });
+        let https_ready = info["CurrentTailnet"]["MagicDNSEnabled"] == true
+            && info["CertDomains"]
+                .as_array()
+                .is_some_and(|domains| !domains.is_empty());
         TailscaleStatus {
             installed: true,
             running: info["BackendState"] == "Running",
             dns_name,
+            https_ready,
             serve_url: None,
         }
     }

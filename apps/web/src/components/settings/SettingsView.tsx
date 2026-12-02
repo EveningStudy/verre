@@ -2,6 +2,7 @@ import {
   BellIcon,
   BotIcon,
   ChevronDownIcon,
+  CircleCheckIcon,
   DownloadIcon,
   ExternalLinkIcon,
   GlobeIcon,
@@ -31,6 +32,7 @@ import type {
   Settings,
 } from "~/api/types";
 import type { RemoteSetParams } from "~/api/bindings/RemoteSetParams";
+import type { TailscaleStatus } from "~/api/bindings/TailscaleStatus";
 import { htmlLangTag, LOCALE_LABELS, LOCALES, useT } from "~/i18n";
 import { getLaunchAtLogin, setLaunchAtLogin, useDesktopChrome } from "~/lib/desktopChrome";
 import { relativeTime, shortVersion } from "~/lib/format";
@@ -754,6 +756,18 @@ function RemoteSection() {
   };
 
   const address = remote?.externalUrl ?? remote?.tailscale.serveUrl;
+  const tailscaleSetup = !!remote && !remoteClient && !address && !tailscaleReady(remote.tailscale);
+  useEffect(() => {
+    if (!tailscaleSetup) return;
+    const recheck = () => {
+      void client()
+        .request("remote.status", {})
+        .then((status) => useStore.setState({ remote: status }))
+        .catch(() => undefined);
+    };
+    window.addEventListener("focus", recheck);
+    return () => window.removeEventListener("focus", recheck);
+  }, [tailscaleSetup]);
   useEffect(() => {
     if (address && !remoteClient && !requestedPairing.current && new URLSearchParams(location.search).get("pairing") === "1") {
       requestedPairing.current = true;
@@ -796,6 +810,7 @@ function RemoteSection() {
               {t("settings.remoteRefresh")}
             </Button>}
           </Row> : null}
+          {tailscaleSetup ? <TailscaleSetup tailscale={tailscale} /> : null}
           {!address ? <form className="grid gap-3 px-4 py-3" onSubmit={(event) => {
             event.preventDefault();
             if (!busy && externalUrl.trim()) set({ enabled: true, tailscaleServe: false, externalUrl: externalUrl.trim() });
@@ -890,6 +905,61 @@ function RemoteSection() {
         </Group>
       </div>
     </section>
+  );
+}
+
+function tailscaleReady(tailscale: TailscaleStatus) {
+  return tailscale.installed && tailscale.running && tailscale.httpsReady;
+}
+
+/** First-run checklist; Verre can see whether the first two steps are done. */
+function TailscaleSetup({ tailscale }: { tailscale: TailscaleStatus }) {
+  const t = useT();
+  const steps = [
+    {
+      done: tailscale.installed && tailscale.running,
+      text: t("settings.tailscaleStepInstall"),
+      link: { href: "https://tailscale.com/download", label: t("settings.tailscaleDownload") },
+    },
+    {
+      done: tailscale.httpsReady,
+      text: t("settings.tailscaleStepHttps"),
+      link: { href: "https://login.tailscale.com/admin/dns", label: t("settings.tailscaleDnsSettings") },
+    },
+    {
+      done: false,
+      text: t("settings.tailscaleStepServe", { serve: t("settings.tailscaleServe"), pair: t("settings.pairDevice") }),
+    },
+  ];
+  return (
+    <ol className="grid gap-2 px-4 py-3 text-xs text-muted-foreground">
+      {steps.map((step, index) => (
+        <li key={index} className="flex items-start gap-2">
+          {step.done ? (
+            <CircleCheckIcon role="img" aria-label={t("settings.tailscaleStepDone")} className="mt-px size-3.5 shrink-0 text-success" />
+          ) : (
+            <span aria-hidden className="mt-px flex size-3.5 shrink-0 items-center justify-center rounded-full border border-border text-[0.5625rem] font-medium tabular-nums">
+              {index + 1}
+            </span>
+          )}
+          <span className="min-w-0 text-pretty">
+            {step.text}
+            {step.link ? <>
+              {" "}
+              <a
+                href={step.link.href}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="inline-flex items-center gap-1 whitespace-nowrap text-foreground underline-offset-2 hover:underline"
+              >
+                {step.link.label}
+                <ExternalLinkIcon aria-hidden className="size-3" />
+              </a>
+            </> : null}
+          </span>
+        </li>
+      ))}
+    </ol>
   );
 }
 

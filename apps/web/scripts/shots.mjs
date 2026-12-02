@@ -26,6 +26,10 @@ const READONLY = id("antigravity:conv-3f9e-landing");
 
 const desktop = { width: 1440, height: 900, scale: 1, mobile: false };
 const phone = { width: 390, height: 844, scale: 2, mobile: true };
+/** The desktop app's window, with its embedded core and a stand-in for the Tauri commands. */
+const app = { ...desktop, app: true };
+const APP_SHIM = `window.__VERRE_DESKTOP__ = { platform: "windows", chrome: "custom", embeddedCore: true };
+window.__TAURI_INTERNALS__ = { invoke: async (command) => (command === "launch_at_login" ? true : command === "list_font_families" ? [] : null) };`;
 
 const send = (text, waitMs) => [
   { type: "focus", selector: "textarea" },
@@ -55,6 +59,8 @@ const shots = [
   ["new-thread-options-loaded", `/new?theme=light&agent=devin`, desktop, [{ type: "click", text: "Load options from Devin" }, { type: "wait", ms: 800 }]],
   ["remote-client-new-thread", `/new?theme=dark&remote=1&agent=antigravity`, desktop],
   ["settings-remote", `/settings/remote?theme=light&pairing=1`, desktop],
+  ["settings-remote-setup-zh", `/settings/remote?theme=dark&setup=1&lang=zh`, desktop],
+  ["settings-general-app-zh", `/settings/general?theme=light&lang=zh`, app],
   ["settings-about-zh", `/settings/about?theme=dark&lang=zh`, desktop],
   ["permission-request", `/t/${PENDING}?theme=dark`, desktop],
   ["question-request", `/t/${QUESTION}?theme=light`, desktop],
@@ -75,6 +81,7 @@ const shots = [
   ["phone-new-thread", `/new?theme=light`, phone],
   ["phone-raw-log", `/t/${MAIN}?theme=dark&panel=raw`, phone],
   ["phone-settings", `/settings/remote?theme=dark&pairing=1`, phone],
+  ["phone-remote-setup", `/settings/remote?theme=light&setup=1`, phone],
   ["theme-appearance-paper", `/settings/appearance?theme=light&palette=paper&chrome=windows`, desktop],
   ["theme-appearance-zh-dark", `/settings/appearance?theme=dark&palette=parchment&chrome=windows&lang=zh`, desktop],
   ["theme-thread-parchment", `/t/${MAIN}?theme=light&palette=parchment&chrome=windows`, desktop],
@@ -197,6 +204,7 @@ async function capture(name, path, view, actions = []) {
     await cdp("Emulation.setDeviceMetricsOverride", { width: view.width, height: view.height, deviceScaleFactor: view.scale, mobile: view.mobile }, sessionId);
     if (view.mobile) await cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }, sessionId);
     const loaded = once("Page.loadEventFired", sessionId);
+    if (view.app) await cdp("Page.addScriptToEvaluateOnNewDocument", { source: APP_SHIM }, sessionId);
     await cdp("Page.navigate", { url }, sessionId);
     await loaded;
     await sleep(1200);

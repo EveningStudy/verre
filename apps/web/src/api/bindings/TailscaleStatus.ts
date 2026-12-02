@@ -6,6 +6,10 @@ export type TailscaleStatus = { installed: boolean, running: boolean,
  */
 dnsName: string | null, 
 /**
+ * The tailnet has MagicDNS and HTTPS certificates turned on, which Serve needs.
+ */
+httpsReady: boolean, 
+/**
  * The `https://` address when `tailscale serve` is forwarding to Verre.
  */
 serveUrl: string | null, };

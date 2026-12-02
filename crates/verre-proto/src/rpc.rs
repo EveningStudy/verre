@@ -1037,6 +1037,8 @@ pub struct TailscaleStatus {
     pub running: bool,
     /// This machine's MagicDNS name, e.g. `host.tailnet.ts.net`.
     pub dns_name: Option<String>,
+    /// The tailnet has MagicDNS and HTTPS certificates turned on, which Serve needs.
+    pub https_ready: bool,
     /// The `https://` address when `tailscale serve` is forwarding to Verre.
     pub serve_url: Option<String>,
 }
