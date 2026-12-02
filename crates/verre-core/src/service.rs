@@ -18,6 +18,7 @@ use crate::{
     bad_request, files,
     home::{AgentState, Home},
     internal, not_found, now, page_limit,
+    rate_limits::{self, ExternalAgentRateLimits},
     registry::Registry,
     sessions::Sessions,
     storage::{Filter, Index},
@@ -57,6 +58,7 @@ pub struct Core {
 struct Detection {
     agents: Option<Vec<AgentInfo>>,
     pending_rate_limits: BTreeSet<String>,
+    external_rate_limits: BTreeMap<String, ExternalAgentRateLimits>,
 }
 
 impl Core {
@@ -87,6 +89,7 @@ impl Core {
                 crate::voice::cleanup_stale_temp(&voice_root, Some(Duration::from_secs(1800)));
             }
         }
+        let external_rate_limits = rate_limits::load(home.root());
         Arc::new(Self {
             home,
             registry: RwLock::new(Arc::new(registry)),
@@ -99,7 +102,10 @@ impl Core {
             sessions: Sessions::default(),
             history_edits: tokio::sync::RwLock::default(),
             events: broadcast::channel(1024).0,
-            detection: RwLock::default(),
+            detection: RwLock::new(Detection {
+                external_rate_limits,
+                ..Detection::default()
+            }),
             detection_refresh: Mutex::new(()),
             history_requested: Notify::new(),
             project_refresh_requested: AtomicBool::new(false),
@@ -430,6 +436,7 @@ impl Core {
             .unwrap_or_default();
         let mut tasks = tokio::task::JoinSet::new();
         let mut disabled_agents = Vec::new();
+        let mut disabled_ids = BTreeSet::new();
         let mut seed_map: BTreeMap<String, AgentInfo> = BTreeMap::new();
         let registry = self.registry();
         for agent in registry.all() {
@@ -444,8 +451,11 @@ impl Core {
                     error: info.error.filter(|msg| msg != "Disabled in settings"),
                     rate_limits: Vec::new(),
                     rate_limits_updated_at: None,
+                    rate_limits_source: None,
+                    rate_limits_override: false,
                     ..info
                 };
+                disabled_ids.insert(entry.id.clone());
                 seed_map.insert(entry.id.clone(), entry.clone());
                 disabled_agents.push(entry);
                 continue;
@@ -474,7 +484,9 @@ impl Core {
         if stream_progress {
             let mut seeded: Vec<_> = seed_map.values().cloned().collect();
             for info in &mut seeded {
-                self.merge_agent_rate_limits(info);
+                if !disabled_ids.contains(&info.id) {
+                    self.merge_agent_rate_limits(info);
+                }
             }
             let seeded = self.current_auth(seeded);
             self.publish(ServerEvent::AgentsUpdated { agents: seeded });
@@ -487,7 +499,9 @@ impl Core {
                         seed_map.insert(info.id.clone(), info.clone());
                         let mut partial: Vec<_> = seed_map.values().cloned().collect();
                         for entry in &mut partial {
-                            self.merge_agent_rate_limits(entry);
+                            if !disabled_ids.contains(&entry.id) {
+                                self.merge_agent_rate_limits(entry);
+                            }
                         }
                         let partial = self.current_auth(partial);
                         self.publish(ServerEvent::AgentsUpdated { agents: partial });
@@ -501,7 +515,10 @@ impl Core {
         let mut agents = self.current_auth(agents);
         let mut detection = self.detection.write().unwrap();
         for info in &mut agents {
-            self.merge_agent_rate_limits(info);
+            let disabled = disabled_ids.contains(&info.id);
+            if !disabled {
+                self.apply_agent_rate_limits(info, &detection.external_rate_limits);
+            }
             if detection.pending_rate_limits.remove(&info.id) {
                 self.publish(ServerEvent::AgentChanged {
                     agent: info.clone(),
@@ -516,19 +533,66 @@ impl Core {
     }
 
     fn merge_agent_rate_limits(&self, info: &mut AgentInfo) {
+        let external = self.detection.read().unwrap().external_rate_limits.clone();
+        self.apply_agent_rate_limits(info, &external);
+    }
+
+    fn apply_agent_rate_limits(
+        &self,
+        info: &mut AgentInfo,
+        external: &BTreeMap<String, ExternalAgentRateLimits>,
+    ) {
         let cached = self
             .home
             .read_state(|state| state.agents.get(&info.id).cloned())
             .unwrap_or_default();
         let observed_at = info.rate_limits_updated_at.unwrap_or_else(now);
-        if !info.rate_limits.is_empty()
+        let (native_limits, native_updated_at) = if !info.rate_limits.is_empty()
+            && !info.rate_limits_override
+            && info.rate_limits_source.is_none()
             && Some(observed_at) >= cached.rate_limits_updated_at
             && self.save_agent_rate_limits(&info.id, &info.rate_limits, observed_at)
         {
-            info.rate_limits_updated_at = Some(observed_at);
+            (std::mem::take(&mut info.rate_limits), Some(observed_at))
         } else {
-            info.rate_limits = cached.rate_limits;
-            info.rate_limits_updated_at = cached.rate_limits_updated_at;
+            (cached.rate_limits, cached.rate_limits_updated_at)
+        };
+        rate_limits::resolve(
+            info,
+            native_limits,
+            native_updated_at,
+            external.get(&info.id),
+        );
+    }
+
+    pub(crate) fn reload_external_rate_limits(&self) {
+        let next = rate_limits::load(self.home.root());
+        let mut detection = self.detection.write().unwrap();
+        if detection.external_rate_limits == next {
+            return;
+        }
+        detection.external_rate_limits = next;
+        let detection = &mut *detection;
+        let Some(agents) = detection.agents.as_mut() else {
+            return;
+        };
+        let mut changed = false;
+        for agent in agents.iter_mut() {
+            if self.check_agent_enabled(&agent.id).is_err() {
+                continue;
+            }
+            let before = agent.clone();
+            agent.rate_limits.clear();
+            agent.rate_limits_updated_at = None;
+            agent.rate_limits_source = None;
+            agent.rate_limits_override = false;
+            self.apply_agent_rate_limits(agent, &detection.external_rate_limits);
+            changed |= *agent != before;
+        }
+        if changed {
+            self.publish(ServerEvent::AgentsUpdated {
+                agents: agents.clone(),
+            });
         }
     }
 
@@ -541,16 +605,24 @@ impl Core {
         if !self.save_agent_rate_limits(agent_id, &limits, observed_at) {
             return;
         }
+        let detection = &mut *detection;
         if let Some(agents) = detection.agents.as_mut() {
             if let Some(agent) = agents.iter_mut().find(|agent| agent.id == agent_id) {
-                agent.rate_limits = limits;
-                agent.rate_limits_updated_at = Some(observed_at);
-                self.publish(ServerEvent::AgentChanged {
-                    agent: agent.clone(),
-                });
-                self.publish(ServerEvent::AgentsUpdated {
-                    agents: agents.clone(),
-                });
+                let before = agent.clone();
+                rate_limits::resolve(
+                    agent,
+                    limits,
+                    Some(observed_at),
+                    detection.external_rate_limits.get(agent_id),
+                );
+                if *agent != before {
+                    self.publish(ServerEvent::AgentChanged {
+                        agent: agent.clone(),
+                    });
+                    self.publish(ServerEvent::AgentsUpdated {
+                        agents: agents.clone(),
+                    });
+                }
                 return;
             }
         }

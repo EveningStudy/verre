@@ -13,6 +13,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use verre_agent_api::{
     async_trait,
     jsonrpc::{Error, Id, RemoteError},
+    process::SpawnSpec,
     AgentError, AgentOptions, EventSink, ItemDraft, Result, Session, SessionEvent, Transcript,
     WireLog,
 };
@@ -58,6 +59,8 @@ pub(crate) struct AcpSession {
     steering: bool,
     kiro_steering: bool,
     pub can_close: bool,
+    /// The agent's own quota command, read again after each turn.
+    quota: Option<(Arc<crate::quota::QuotaReader>, SpawnSpec)>,
     outbound: AsyncMutex<()>,
     responses: AsyncMutex<()>,
     state: Mutex<State>,
@@ -169,6 +172,7 @@ impl AcpSession {
             steering: capabilities.steering,
             kiro_steering: capabilities.kiro_steering,
             can_close: capabilities.close,
+            quota: capabilities.quota.clone(),
             outbound: AsyncMutex::new(()),
             responses: AsyncMutex::new(()),
             initial_options: OnceLock::new(),
@@ -523,6 +527,8 @@ impl AcpSession {
                 })
             {
                 Self::finish_prompt(&mut state, StopReason::EndTurn);
+                drop(state);
+                session.refresh_quota();
             }
         });
     }
@@ -591,6 +597,33 @@ impl AcpSession {
         if confirmed {
             state.emit(SessionEvent::TurnConfirmed { end_item_id });
         }
+        drop(state);
+        self.refresh_quota();
+    }
+
+    /// Reads the agent's quota again after a turn and reports it as this thread's usage.
+    fn refresh_quota(&self) {
+        let Some((reader, spec)) = self.quota.clone() else {
+            return;
+        };
+        let Some(session) = self.connection.session(&self.id) else {
+            return;
+        };
+        let session = Arc::downgrade(&session);
+        tokio::spawn(async move {
+            let Some((limits, _)) = reader.read(&spec, crate::QUOTA_MAX_AGE).await else {
+                return;
+            };
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            let mut state = session.state.lock().unwrap();
+            if !state.closed && state.usage.rate_limits != limits {
+                state.usage.rate_limits = limits;
+                let usage = state.usage.clone();
+                state.emit(SessionEvent::Usage(usage));
+            }
+        });
     }
 
     fn finish_prompt(state: &mut State, reason: StopReason) -> String {

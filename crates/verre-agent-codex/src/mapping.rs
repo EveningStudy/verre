@@ -568,6 +568,7 @@ pub(crate) fn rate_limits(buckets: &BTreeMap<String, Value>) -> Vec<RateLimit> {
                     label: format!("{label} ({duration})"),
                     used_percent: used_percent.clamp(0.0, 100.0),
                     resets_at: millis(&window["resetsAt"]),
+                    detail: None,
                 })
             })
         })

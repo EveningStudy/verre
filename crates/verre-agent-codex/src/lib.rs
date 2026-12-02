@@ -139,6 +139,8 @@ impl Agent for CodexAgent {
             error: (!installed).then(|| "Codex executable not found".into()),
             rate_limits: Vec::new(),
             rate_limits_updated_at: None,
+            rate_limits_source: None,
+            rate_limits_override: false,
         })
     }
 

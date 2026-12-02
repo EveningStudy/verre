@@ -119,6 +119,7 @@ impl Server {
             .with_state(self.state);
         let history = tokio::spawn(core.clone().history_worker());
         let sessions = tokio::spawn(core.clone().session_worker());
+        let rate_limits = tokio::spawn(core.clone().rate_limits_worker());
         let serve_watch = tokio::spawn({
             let state = state.clone();
             async move { state.auth.watch_serve(&state).await }
@@ -137,8 +138,10 @@ impl Server {
         state.auth.stop().await;
         history.abort();
         sessions.abort();
+        rate_limits.abort();
         let _ = history.await;
         let _ = sessions.await;
+        let _ = rate_limits.await;
         if tokio::time::timeout(Duration::from_secs(5), core.shutdown())
             .await
             .is_err()

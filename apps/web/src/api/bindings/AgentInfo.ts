@@ -24,4 +24,12 @@ rateLimits?: Array<RateLimit>,
 /**
  * Unix timestamp (ms) when `rate_limits` were last observed.
  */
-rateLimitsUpdatedAt?: number | null, };
+rateLimitsUpdatedAt?: number | null, 
+/**
+ * Optional label describing where `rate_limits` came from (e.g. an external feed).
+ */
+rateLimitsSource?: string, 
+/**
+ * True when `rate_limits` came from an external feed marked as overriding native readings.
+ */
+rateLimitsOverride?: boolean, };

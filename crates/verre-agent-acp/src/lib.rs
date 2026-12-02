@@ -19,12 +19,14 @@ use verre_proto::{
 };
 
 pub use mapping::ensure_antigravity_turbo_option;
+pub use quota::QuotaCommand;
 pub use verre_agent_api::process::SpawnSpec;
 
 mod devin_history;
 mod interaction;
 mod kiro_history;
 mod mapping;
+mod quota;
 mod session;
 mod wire;
 
@@ -42,6 +44,7 @@ pub struct AcpAgent {
     directories: Mutex<HashMap<String, PathBuf>>,
     connection: Mutex<Weak<Connection>>,
     previous_method: Option<Arc<Mutex<Option<String>>>>,
+    quota: Option<Arc<quota::QuotaReader>>,
 }
 
 struct Runtime {
@@ -53,6 +56,8 @@ struct Runtime {
 }
 
 const PREPARED_TTL: Duration = Duration::from_secs(60);
+/// Quota changes with each turn; reading it at most this often keeps the agent's command cheap.
+pub(crate) const QUOTA_MAX_AGE: Duration = Duration::from_secs(30);
 const KIRO_PERMISSIONS: &str = "permissionPreset";
 const KIRO_DEFAULT_PERMISSIONS: &str = "native-default";
 const KIRO_ALLOW_ALL: &str = "allow-all";
@@ -70,6 +75,7 @@ pub(crate) struct Capabilities {
     close: bool,
     delete: bool,
     fork: bool,
+    quota: Option<(Arc<quota::QuotaReader>, SpawnSpec)>,
 }
 
 impl AcpAgent {
@@ -85,11 +91,13 @@ impl AcpAgent {
             runtime: AsyncMutex::new(None),
             directories: Mutex::new(HashMap::new()),
             connection: Mutex::new(Weak::new()),
+            quota: None,
         }
     }
 
     pub fn antigravity() -> Self {
         Self::new("antigravity", "Antigravity", standard_spec("agy"))
+            .with_quota(QuotaCommand::ANTIGRAVITY)
     }
 
     pub fn devin() -> Self {
@@ -101,6 +109,12 @@ impl AcpAgent {
 
     pub fn with_mid_turn_input(mut self, enabled: bool) -> Self {
         self.steering = enabled;
+        self
+    }
+
+    /// The agent reports account quota through its own command; ACP has no quota message.
+    pub fn with_quota(mut self, command: QuotaCommand) -> Self {
+        self.quota = Some(quota::QuotaReader::new(command));
         self
     }
 
@@ -178,6 +192,7 @@ impl AcpAgent {
                 close: supports("close"),
                 delete: supports("delete"),
                 fork: supports("fork"),
+                quota: self.quota.clone().zip(self.resolved_spec().ok()),
             },
             methods: array(&initial["authMethods"])
                 .filter_map(|method| {
@@ -504,6 +519,8 @@ impl Agent for AcpAgent {
                 .then(|| format!("ACP binary not found: {}", self.spec.program.display())),
             rate_limits: Vec::new(),
             rate_limits_updated_at: None,
+            rate_limits_source: None,
+            rate_limits_override: false,
         })
     }
 
@@ -526,7 +543,15 @@ impl Agent for AcpAgent {
             Ok(spec) if self.id == "devin" => devin_auth_status(spec).await,
             _ => (AuthState::Unknown, None),
         };
-        let runtime = self.runtime(None).await;
+        let quota = async {
+            match (&self.quota, &spec) {
+                (Some(reader), Ok(spec)) => reader.read(spec, QUOTA_MAX_AGE).await,
+                _ => None,
+            }
+        };
+        let (runtime, quota) = tokio::join!(self.runtime(None), quota);
+        let (rate_limits, rate_limits_updated_at) =
+            quota.map_or((Vec::new(), None), |(limits, at)| (limits, Some(at)));
         let mut info = AgentInfo {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -543,8 +568,10 @@ impl Agent for AcpAgent {
             },
             capabilities: AgentCapabilities::default(),
             error: None,
-            rate_limits: Vec::new(),
-            rate_limits_updated_at: None,
+            rate_limits,
+            rate_limits_updated_at,
+            rate_limits_source: None,
+            rate_limits_override: false,
         };
         match runtime {
             Ok(runtime) => {

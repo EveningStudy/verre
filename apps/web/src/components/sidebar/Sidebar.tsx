@@ -40,6 +40,7 @@ import { type SidebarScope, setSidebarGroupOpen, setSidebarScope, THREAD_SOURCES
 import { actions, compareActive, hasUnseenFailure, isActiveRootThread, isCatalogStub, needsThreadAttention, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
+import { UsageOverviewButton } from "../chat/RateLimits";
 import { FolderBrowser } from "../FolderBrowser";
 import { useNow } from "../hooks";
 import { ProjectMonogram } from "../ProjectMonogram";
@@ -1465,19 +1466,22 @@ export function SidebarContent() {
           onToggleChildren={toggleChildren}
         />
         <footer className="flex shrink-0 items-center justify-between gap-2 px-2 pt-1 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
-          <Tip label={t("sidebar.settings")}>
-            <button
-              type="button"
-              aria-label={t("sidebar.settings")}
-              onClick={() => actions.navigate({ view: "settings", section: "general" })}
-              className={cn(
-                "inline-flex size-8 shrink-0 cursor-pointer select-none items-center justify-center rounded-(--control-radius) text-sidebar-muted-foreground/80 outline-none transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:bg-sidebar-row-active focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                route.view === "settings" && "bg-sidebar-row-active text-sidebar-foreground",
-              )}
-            >
-              <SettingsIcon className="size-4 shrink-0" />
-            </button>
-          </Tip>
+          <div className="flex shrink-0 items-center gap-1">
+            <Tip label={t("sidebar.settings")}>
+              <button
+                type="button"
+                aria-label={t("sidebar.settings")}
+                onClick={() => actions.navigate({ view: "settings", section: "general" })}
+                className={cn(
+                  "inline-flex size-8 shrink-0 cursor-pointer select-none items-center justify-center rounded-(--control-radius) text-sidebar-muted-foreground/80 outline-none transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:bg-sidebar-row-active focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  route.view === "settings" && "bg-sidebar-row-active text-sidebar-foreground",
+                )}
+              >
+                <SettingsIcon className="size-4 shrink-0" />
+              </button>
+            </Tip>
+            <UsageOverviewButton />
+          </div>
           {!remoteClient && (updateInstalling || (updateCheck?.available && updateCheck.latestVersion)) ? (
             <button
               type="button"

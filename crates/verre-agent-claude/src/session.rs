@@ -1056,6 +1056,7 @@ impl State {
                 resets_at: window["resetsAt"]
                     .as_i64()
                     .map(|seconds| seconds.saturating_mul(1000)),
+                detail: None,
             });
             changed = true;
         }

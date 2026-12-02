@@ -73,6 +73,13 @@ export const agents: AgentInfo[] = [
     },
     capabilities: { imageInput: true, midTurnInput: false, resume: true, listSessions: true, fork: { whole: false, atTurn: false }, historyEdit: { rollbackConversation: false, rewindFiles: false, previewRewindFiles: false }, sideQuestion: false },
     error: null,
+    rateLimits: [
+      { label: "Gemini Models (7d)", usedPercent: 27, resetsAt: now + 5 * DAY },
+      { label: "Gemini Models (5h)", usedPercent: 66, resetsAt: now + 2 * HOUR },
+      { label: "Claude and GPT models (7d)", usedPercent: 0, resetsAt: null },
+      { label: "Claude and GPT models (5h)", usedPercent: 0, resetsAt: null },
+    ],
+    rateLimitsUpdatedAt: now - 3 * MIN,
   },
   {
     id: "devin",

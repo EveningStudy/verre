@@ -432,30 +432,34 @@ function AgentRateLimits({ agent }: { agent: AgentInfo }) {
   const now = useNow(30_000);
   const limits = agent.rateLimits ?? [];
   const age = snapshotAge(agent.rateLimitsUpdatedAt ?? null, now, t);
-  const provider = agent.auth.provider;
+  const source = agent.rateLimitsSource;
+  const provider = source ? null : agent.auth.provider;
   return (
     <div className="flex flex-col gap-1.5 px-4 py-2.5">
       {limits.map((limit) => {
         const percent = shownPercent(limit, display);
         const reset = resetLabel(limit, now, t);
         return (
-          <div key={limit.label} className="flex items-center gap-3 text-xs tabular-nums">
-            <span className="w-16 shrink-0 truncate text-muted-foreground" title={limit.label}>
-              {shortLimitLabel(limit.label)}
-            </span>
-            <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
-              <div className={cn("h-full rounded-full", limitBarTone(limit))} style={{ width: `${percent}%` }} />
+          <div key={limit.label} className="flex flex-col gap-0.5">
+            <div className="flex items-center gap-3 text-xs tabular-nums">
+              <span className="w-24 shrink-0 truncate text-muted-foreground" title={limit.label}>
+                {shortLimitLabel(limit.label)}
+              </span>
+              <div className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
+                <div className={cn("h-full rounded-full", limitBarTone(limit))} style={{ width: `${percent}%` }} />
+              </div>
+              <span className={cn("w-20 shrink-0 text-right", limitTone(limit))}>
+                {t(display === "used" ? "usage.used" : "usage.remaining", { n: percent })}
+              </span>
+              <span className="w-28 shrink-0 truncate text-right text-muted-foreground/80">{reset ?? ""}</span>
             </div>
-            <span className={cn("w-20 shrink-0 text-right", limitTone(limit))}>
-              {t(display === "used" ? "usage.used" : "usage.remaining", { n: percent })}
-            </span>
-            <span className="w-28 shrink-0 truncate text-right text-muted-foreground/80">{reset ?? ""}</span>
+            {limit.detail ? <div className="text-[11px] text-muted-foreground/75">{limit.detail}</div> : null}
           </div>
         );
       })}
-      {age || provider ? (
+      {age || source || provider ? (
         <div className="text-[11px] text-muted-foreground/80">
-          {[age, provider ? t("usage.viaLocal", { provider }) : null].filter(Boolean).join(" · ")}
+          {[source, age, provider ? t("usage.viaLocal", { provider }) : null].filter(Boolean).join(" · ")}
         </div>
       ) : null}
     </div>

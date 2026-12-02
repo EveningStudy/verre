@@ -79,14 +79,18 @@ impl Agent for Fake {
                     label: "five_hour".into(),
                     used_percent: 20.0,
                     resets_at: None,
+                    detail: None,
                 },
                 RateLimit {
                     label: "weekly".into(),
                     used_percent: 45.0,
                     resets_at: None,
+                    detail: None,
                 },
             ],
             rate_limits_updated_at: None,
+            rate_limits_source: None,
+            rate_limits_override: false,
         }
     }
 

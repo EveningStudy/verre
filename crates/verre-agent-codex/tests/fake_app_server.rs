@@ -675,6 +675,7 @@ async fn test_info_rate_limits() {
                 label: "Main (5h)".into(),
                 used_percent: 7.0,
                 resets_at: Some(60_000),
+                detail: None,
             }]
         );
         assert!(first.rate_limits_updated_at.is_some_and(|ts| ts > 0));

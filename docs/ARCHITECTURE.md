@@ -31,6 +31,16 @@ Everything Verre writes is under `~/.verre` (`VERRE_HOME` overrides):
 - `raw/<sha256(thread-id)>.jsonl`: wire log of each session attached in Verre (4 MiB per-session ring cap preserving the launch/handshake prefix; `spawn` env values and Codex `config/read` replies redacted).
 - `logs/core.log`: Verre's own diagnostic log (256 KiB rolling window).
 
+Verre also reads one optional file it never writes: `rate-limits.json`, a rate-limit feed that a separate local tool may keep up to date. Verre watches it and parses at most 512 KiB of it. Missing or malformed files are ignored, and entries for unknown agents are dropped.
+
+```json
+{ "version": 1, "updatedAt": 1796246350012,
+  "agents": { "codex": { "source": "Shown as the source", "override": true, "updatedAt": 1796246354535,
+    "limits": [ { "label": "5h", "usedPercent": 8.5, "resetsAt": 1796255130000, "detail": "Optional second line" } ] } } }
+```
+
+The core resolves each agent's limits with one rule. An entry with `"override": true` always wins. Otherwise the newer of the agent's own reading and the feed entry wins, and either one fills in when the other is missing. Fetching quota with an agent's credentials belongs to that separate tool; Verre itself only runs an agent's own read-only quota command (for example `agy usage --json`).
+
 See [SECURITY.md](../SECURITY.md) for the full local data boundary, redaction rules, and paired-device restrictions.
 
 ## Agent adapters

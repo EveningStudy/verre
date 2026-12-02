@@ -129,6 +129,14 @@ pub struct AgentInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number | null")]
     pub rate_limits_updated_at: Option<i64>,
+    /// Optional label describing where `rate_limits` came from (e.g. an external feed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rate_limits_source: Option<String>,
+    /// True when `rate_limits` came from an external feed marked as overriding native readings.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional = nullable)]
+    pub rate_limits_override: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -615,6 +623,9 @@ pub struct RateLimit {
     pub used_percent: f64,
     #[ts(type = "number | null")]
     pub resets_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]

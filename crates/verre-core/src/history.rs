@@ -1439,6 +1439,7 @@ mod tests {
             label: "five_hour".into(),
             used_percent: 42.0,
             resets_at: Some(1_795_392_000_000),
+            detail: None,
         }];
         let agent = Arc::new(InventoryAgent {
             id: "claude",
@@ -1498,6 +1499,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn external_rate_limits_feed_overrides_reloads_and_falls_back() {
+        let root = tempfile::tempdir().unwrap();
+        let app_dir = root.path().join(".verre");
+        let home = Home::open(app_dir.clone(), root.path().into()).unwrap();
+        let codex = Arc::new(InventoryAgent {
+            id: "codex",
+            auth: Mutex::new(None),
+            listing: Mutex::new(Ok(SessionPage::default())),
+            initial_usage: None,
+        });
+        let core = Core::new(home, Registry::new([codex as Arc<dyn Agent>]).unwrap());
+        core.record_agent_rate_limits(
+            "codex",
+            vec![RateLimit {
+                label: "codex (5h)".into(),
+                used_percent: 40.0,
+                resets_at: None,
+                detail: None,
+            }],
+        );
+        let initial = core.agents(false).await;
+        assert_eq!(initial[0].rate_limits[0].used_percent, 40.0);
+        assert!(!initial[0].rate_limits_override);
+
+        let feed_path = app_dir.join("rate-limits.json");
+        std::fs::write(
+            &feed_path,
+            serde_json::json!({
+                "version": 1,
+                "updatedAt": 1_796_250_000_000i64,
+                "agents": {
+                    "codex": {
+                        "source": "Magpie · 2 accounts",
+                        "override": true,
+                        "limits": [
+                            {
+                                "label": "5h",
+                                "usedPercent": 8.5,
+                                "resetsAt": 1_796_255_000_000i64,
+                                "detail": "Plus 1: 94% · Plus 2: 89%"
+                            }
+                        ]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut events = core.events.subscribe();
+        core.reload_external_rate_limits();
+        let broadcasted = match &*events.try_recv().unwrap() {
+            verre_proto::rpc::ServerEvent::AgentsUpdated { agents } => agents[0].clone(),
+            other => panic!("unexpected event: {other:?}"),
+        };
+        assert!(broadcasted.rate_limits_override);
+        assert_eq!(
+            broadcasted.rate_limits_source.as_deref(),
+            Some("Magpie · 2 accounts")
+        );
+        assert_eq!(broadcasted.rate_limits[0].used_percent, 8.5);
+        assert_eq!(
+            broadcasted.rate_limits[0].detail.as_deref(),
+            Some("Plus 1: 94% · Plus 2: 89%")
+        );
+
+        // Native updates keep persisting in state.json without clobbering the active override.
+        core.record_agent_rate_limits(
+            "codex",
+            vec![RateLimit {
+                label: "codex (5h)".into(),
+                used_percent: 75.0,
+                resets_at: None,
+                detail: None,
+            }],
+        );
+        let during_override = core.agents(false).await;
+        assert_eq!(during_override[0].rate_limits[0].used_percent, 8.5);
+
+        // Removing the external feed restores the persisted native snapshot cleanly.
+        std::fs::remove_file(&feed_path).unwrap();
+        core.reload_external_rate_limits();
+        let after_remove = core.agents(false).await;
+        assert!(!after_remove[0].rate_limits_override);
+        assert_eq!(after_remove[0].rate_limits_source, None);
+        assert_eq!(after_remove[0].rate_limits[0].used_percent, 75.0);
+    }
+
+    #[tokio::test]
     async fn empty_rate_limit_probe_keeps_the_persisted_snapshot() {
         let root = tempfile::tempdir().unwrap();
         let app_dir = root.path().join(".verre");
@@ -1518,6 +1608,7 @@ mod tests {
                 label: "codex (5h)".into(),
                 used_percent: 25.0,
                 resets_at: None,
+                detail: None,
             }],
         );
         let mut events = core.events.subscribe();

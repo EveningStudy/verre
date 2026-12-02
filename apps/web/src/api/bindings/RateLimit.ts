@@ -3,4 +3,4 @@
 /**
  * Account-level limits the agent reported (five-hour window, weekly window, ...).
  */
-export type RateLimit = { label: string, usedPercent: number, resetsAt: number | null, };
+export type RateLimit = { label: string, usedPercent: number, resetsAt: number | null, detail?: string, };
