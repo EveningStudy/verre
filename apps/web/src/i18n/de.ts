@@ -372,6 +372,8 @@ export const de: Record<MessageKey, string> = {
   "open.reveal": "Im Dateimanager zeigen",
   "open.copyFilePath": "Pfad kopieren",
   "open.preview": "Vorschau",
+  "open.browser": "Im Browser öffnen",
+  "open.copyLink": "Link kopieren",
   "preview.mode": "Ansicht",
   "preview.rendered": "Vorschau",
   "preview.source": "Quelltext",

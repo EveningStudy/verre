@@ -62,7 +62,11 @@ pub fn run() -> Result<()> {
     }
     let app = builder
         .invoke_handler(tauri::generate_handler![list_font_families])
-        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin({

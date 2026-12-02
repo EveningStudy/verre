@@ -973,7 +973,11 @@ function longThread(): MockThread {
         title: "cargo test -p verre-core index",
         content: [{ type: "terminal", command: "cargo test -p verre-core index", cwd: VERRE, output: `running ${4 + (turn % 5)} tests\ntest result: ok. ${4 + (turn % 5)} passed; 0 failed`, exitCode: 0 }],
       })
-      .agent(`Replaced the \`unwrap()\` in \`${file}\` with \`?\`; the caller already maps the error into \`RpcError::internal\`. Tests pass.`)
+      .agent(
+        `Replaced the \`unwrap()\` in \`${file}\` with \`?\`; the caller already maps the error into \`RpcError::internal\`. Tests pass.${
+          turn === 90 ? " See the [rusqlite release notes](https://github.com/rusqlite/rusqlite/releases) and the [index sources](crates/verre-core/src/index/)." : ""
+        }`,
+      )
       .end(20_000 + turn * 300, usage(20_000 + turn * 900, 300 + turn));
   }
   return {

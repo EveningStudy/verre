@@ -1,11 +1,11 @@
-import { CheckIcon, CodeIcon, CopyIcon, EyeIcon, FolderOpenIcon } from "lucide-react";
+import { CheckIcon, CodeIcon, CopyIcon, ExternalLinkIcon, EyeIcon, FolderOpenIcon } from "lucide-react";
 import { type Token, type Tokens } from "marked";
-import { Fragment, memo, type ReactNode, useMemo, useState } from "react";
+import { Fragment, memo, type MouseEvent, type ReactNode, useMemo, useState } from "react";
 import { useT } from "~/i18n";
 import { cn, copyText } from "~/lib/utils";
 import { actions, useIsLocalDesktop, useStore } from "~/state/store";
 import { toast } from "~/state/toast";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/overlay";
+import { ContextMenu, MenuItem, MenuSeparator } from "../ui/overlay";
 import { useHighlighter } from "./highlight";
 import { type FileRefToken, isClosedFence, isMathCodeLang, lexMarkdown, type MathRenderFn, type MathToken, tokensContainMath, useMathRenderer } from "./math";
 import { useThreadCwd } from "./threadContext";
@@ -174,38 +174,78 @@ function FileRef({ target, variant, children }: { target: FileTarget; variant: "
   }
   const path = resolveHome(target.path, home);
   const openCwd = isAbsolutePath(target.path) ? "" : (cwd ?? "");
+  const directory = /[\\/]$/.test(target.path);
+  const name = target.path.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) ?? "";
+  const preview = () => actions.openPreviewDrawer(openCwd, path, target.line);
+  const reveal = () => void actions.openExternal(openCwd, "folder", path);
+  const edit = () => void actions.openExternal(openCwd, "editor", path, target.line);
+  const open = (event: MouseEvent) => {
+    if (previewable && (event.ctrlKey || event.metaKey)) edit();
+    else if (previewable && !directory && hasExtension(name)) preview();
+    else reveal();
+  };
   return (
-    <Menu>
-      <MenuTrigger title={label} className={className}>
+    <ContextMenu
+      className="max-w-[min(24rem,calc(100vw-2rem))]"
+      content={() => (
+        <>
+          <div title={label} dir="rtl" className="truncate px-2 pt-1 pb-1.5 text-left font-mono text-2xs text-muted-foreground">
+            <bdi>{label}</bdi>
+          </div>
+          {previewable && !directory ? (
+            <MenuItem onClick={preview}>
+              <EyeIcon />
+              {t("open.preview")}
+            </MenuItem>
+          ) : null}
+          {previewable ? (
+            <MenuItem onClick={edit}>
+              <CodeIcon />
+              {t("open.editor")}
+            </MenuItem>
+          ) : null}
+          <MenuItem onClick={reveal}>
+            <FolderOpenIcon />
+            {t("open.reveal")}
+          </MenuItem>
+          <MenuSeparator />
+          <MenuItem onClick={copy}>
+            <CopyIcon />
+            {t("open.copyFilePath")}
+          </MenuItem>
+        </>
+      )}
+    >
+      <button type="button" title={label} className={className} onClick={open}>
         {children}
-      </MenuTrigger>
-      <MenuPopup className="max-w-[min(24rem,calc(100vw-2rem))]">
-        <div title={label} dir="rtl" className="truncate px-2 pt-1 pb-1.5 text-left font-mono text-2xs text-muted-foreground">
-          <bdi>{label}</bdi>
-        </div>
-        {previewable ? (
-          <MenuItem onClick={() => actions.openPreviewDrawer(openCwd, path, target.line)}>
-            <EyeIcon />
-            {t("open.preview")}
+      </button>
+    </ContextMenu>
+  );
+}
+
+/** Opens in the system browser; right-click offers the same and copying the address. */
+function WebLink({ href, children }: { href: string; children: ReactNode }) {
+  const t = useT();
+  const copy = () => void copyText(href).then(() => toast.success(t("common.copied")));
+  return (
+    <ContextMenu
+      content={() => (
+        <>
+          <MenuItem onClick={() => window.open(href, "_blank", "noopener,noreferrer")}>
+            <ExternalLinkIcon />
+            {t("open.browser")}
           </MenuItem>
-        ) : null}
-        <MenuItem onClick={() => void actions.openExternal(openCwd, "folder", path)}>
-          <FolderOpenIcon />
-          {t("open.reveal")}
-        </MenuItem>
-        {previewable ? (
-          <MenuItem onClick={() => void actions.openExternal(openCwd, "editor", path, target.line)}>
-            <CodeIcon />
-            {t("open.editor")}
+          <MenuItem onClick={copy}>
+            <CopyIcon />
+            {t("open.copyLink")}
           </MenuItem>
-        ) : null}
-        <MenuSeparator />
-        <MenuItem onClick={copy}>
-          <CopyIcon />
-          {t("open.copyFilePath")}
-        </MenuItem>
-      </MenuPopup>
-    </Menu>
+        </>
+      )}
+    >
+      <a href={href} title={href} target="_blank" rel="noreferrer noopener">
+        {children}
+      </a>
+    </ContextMenu>
   );
 }
 
@@ -303,9 +343,9 @@ function inline(tokens: Token[] | undefined, renderMath: MathRenderFn | null, ke
         const href = safeHref(link.href);
         if (href) {
           return (
-            <a key={key} href={href} target="_blank" rel="noreferrer noopener">
+            <WebLink key={key} href={href}>
               {inline(link.tokens, renderMath, `${key}.`, true)}
-            </a>
+            </WebLink>
           );
         }
         if (plain) return <code key={key}>{link.text}</code>;

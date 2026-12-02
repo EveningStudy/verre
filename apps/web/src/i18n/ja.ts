@@ -372,6 +372,8 @@ export const ja: Record<MessageKey, string> = {
   "open.reveal": "ファイルマネージャーで表示",
   "open.copyFilePath": "パスをコピー",
   "open.preview": "プレビュー",
+  "open.browser": "ブラウザで開く",
+  "open.copyLink": "リンクをコピー",
   "preview.mode": "表示モード",
   "preview.rendered": "プレビュー",
   "preview.source": "ソース",

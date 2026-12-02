@@ -372,6 +372,8 @@ export const fr: Record<MessageKey, string> = {
   "open.reveal": "Afficher dans l’explorateur",
   "open.copyFilePath": "Copier le chemin",
   "open.preview": "Aperçu",
+  "open.browser": "Ouvrir dans le navigateur",
+  "open.copyLink": "Copier le lien",
   "preview.mode": "Mode d’affichage",
   "preview.rendered": "Aperçu",
   "preview.source": "Source",

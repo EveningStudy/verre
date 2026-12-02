@@ -372,6 +372,8 @@ export const zhHant: Record<MessageKey, string> = {
   "open.reveal": "在檔案管理員中顯示",
   "open.copyFilePath": "複製路徑",
   "open.preview": "預覽",
+  "open.browser": "在瀏覽器中開啟",
+  "open.copyLink": "複製連結",
   "preview.mode": "檢視模式",
   "preview.rendered": "預覽",
   "preview.source": "原始碼",

@@ -372,6 +372,8 @@ export const ko: Record<MessageKey, string> = {
   "open.reveal": "파일 관리자에서 보기",
   "open.copyFilePath": "경로 복사",
   "open.preview": "미리 보기",
+  "open.browser": "브라우저에서 열기",
+  "open.copyLink": "링크 복사",
   "preview.mode": "보기 모드",
   "preview.rendered": "미리 보기",
   "preview.source": "원본",

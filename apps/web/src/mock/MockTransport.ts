@@ -771,8 +771,9 @@ export class MockTransport implements Transport {
         ],
       };
     },
-    "workspace.openExternal": () => {
+    "workspace.openExternal": (params) => {
       this.desktopOnly();
+      console.info("[mock] workspace.openExternal", JSON.stringify(params));
       return {};
     },
     "app.ping": () => ({}),

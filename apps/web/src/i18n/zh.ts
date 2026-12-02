@@ -578,6 +578,8 @@ export const zh: Record<MessageKey, string> = {
   "voice.model.funasr-nano": "高准度 · Fun-ASR-Nano",
   "voice.model.funasr-nano.desc": "约 803 MB，原生标点、抗噪强",
   "open.preview": "预览",
+  "open.browser": "在浏览器中打开",
+  "open.copyLink": "复制链接",
   "preview.mode": "查看方式",
   "preview.rendered": "预览",
   "preview.source": "源码",

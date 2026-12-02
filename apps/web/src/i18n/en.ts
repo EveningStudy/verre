@@ -370,6 +370,8 @@ export const en = {
   "open.reveal": "Reveal in file manager",
   "open.copyFilePath": "Copy path",
   "open.preview": "Preview",
+  "open.browser": "Open in browser",
+  "open.copyLink": "Copy link",
   "preview.mode": "View mode",
   "preview.rendered": "Preview",
   "preview.source": "Source",
