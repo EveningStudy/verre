@@ -126,7 +126,10 @@ fn read_session(db: &Connection, id: &str) -> rusqlite::Result<Option<Transcript
         "SELECT tool_call_json, tool_call_update_json FROM tool_call_state
          WHERE session_id = ?1 AND tool_call_id = ?2",
     )?;
-    let mut transcript = Transcript::default();
+    let mut transcript = Transcript {
+        store_ids: true,
+        ..Transcript::default()
+    };
     let mut tools = HashMap::new();
     let mut turn = None;
     let mut rows = nodes.query(rusqlite::params![id, head])?;

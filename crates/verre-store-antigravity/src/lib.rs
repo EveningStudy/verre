@@ -528,6 +528,7 @@ impl Store {
         let items = read_steps(&path).map_err(read_error)?;
         Ok(Transcript {
             items,
+            store_ids: true,
             ..Transcript::default()
         })
     }

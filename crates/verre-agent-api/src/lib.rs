@@ -331,6 +331,9 @@ pub struct Transcript {
     /// Oldest first. IDs should match live item IDs when the native protocol allows it.
     pub items: Vec<ItemDraft>,
     pub usage: ThreadUsage,
+    /// The items come from a store that names them differently from the live session, so they
+    /// replace a session's items instead of merging with them.
+    pub store_ids: bool,
 }
 
 #[derive(Debug, Clone)]

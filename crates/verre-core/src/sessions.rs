@@ -62,6 +62,8 @@ struct Timeline {
     options_dirty: bool,
     history_reload_needed: bool,
     side_questions: usize,
+    /// A live session added items since the timeline was last built from stored history.
+    session_items: bool,
 }
 
 impl Sessions {
@@ -505,7 +507,11 @@ impl Thread {
             return;
         };
         let mut state = self.state.lock().unwrap();
-        if state.session.is_some() || state.index_dirty || state.history_reload_needed {
+        if state.session.is_some()
+            || state.index_dirty
+            || state.history_reload_needed
+            || state.store_behind(&transcript)
+        {
             return;
         }
         state.set_children(children);
@@ -517,6 +523,12 @@ impl Thread {
         state.status = summary.status;
         summary.unseen_failure_id.clone_from(&old.unseen_failure_id);
         state.summary = summary;
+        if transcript.store_ids && state.session_items {
+            state.rebuild(transcript);
+            let thread = core.overlay(state.summary.clone());
+            state.emit(&core, ThreadEvent::Summary { thread });
+            return;
+        }
         for event in state.merge_history(transcript.items) {
             state.emit(&core, event);
         }
@@ -712,6 +724,7 @@ impl Thread {
                 return true;
             }
             SessionEvent::Item(draft) => {
+                state.session_items = true;
                 state.index_dirty |= matches!(
                     draft.kind,
                     ItemKind::UserMessage { .. }
@@ -1403,14 +1416,7 @@ impl Thread {
             .await;
         let mut state = self.state.lock().unwrap();
         if transcript.is_ok() || !state.history_reload_needed {
-            state.items.clear();
-            state.by_id.clear();
-            state.pending.clear();
-            state.native_children.clear();
-            state.native_user_ids.clear();
-            state.confirmed_turn_ends.clear();
-            state.usage = ThreadUsage::default();
-            state.status = ThreadStatus::Idle;
+            state.clear_items();
             let error = match transcript {
                 Ok(transcript) => {
                     for draft in transcript.items {
@@ -1699,6 +1705,7 @@ impl Timeline {
             options_dirty: false,
             history_reload_needed: false,
             side_questions: 0,
+            session_items: false,
         }
     }
 
@@ -1766,6 +1773,45 @@ impl Timeline {
                 .cloned()
                 .unwrap_or_default();
         }
+    }
+
+    fn clear_items(&mut self) {
+        self.items.clear();
+        self.by_id.clear();
+        self.pending.clear();
+        self.native_children.clear();
+        self.native_user_ids.clear();
+        self.confirmed_turn_ends.clear();
+        self.usage = ThreadUsage::default();
+        self.status = ThreadStatus::Idle;
+        self.session_items = false;
+    }
+
+    /// A store with its own item IDs has not yet recorded every prompt of the session that just
+    /// ended, so replacing the session's items with it would hide the latest turns.
+    fn store_behind(&self, transcript: &Transcript) -> bool {
+        let prompts = |kinds: &mut dyn Iterator<Item = &ItemKind>| {
+            kinds
+                .filter(|kind| matches!(kind, ItemKind::UserMessage { .. }))
+                .count()
+        };
+        transcript.store_ids
+            && self.session_items
+            && prompts(&mut transcript.items.iter().map(|draft| &draft.kind))
+                < prompts(&mut self.items.iter().map(|item| &item.kind))
+    }
+
+    /// Replaces the timeline with stored history whose IDs cannot be matched to the session's.
+    /// The sequence number it skips makes clients reopen the thread rather than patch it.
+    fn rebuild(&mut self, transcript: Transcript) {
+        self.clear_items();
+        for draft in transcript.items {
+            self.item(draft);
+        }
+        self.merge_history_usage(transcript.usage);
+        self.update_status();
+        self.events.clear();
+        self.seq += 1;
     }
 
     fn merge_history_usage(&mut self, usage: ThreadUsage) {
@@ -2300,6 +2346,70 @@ mod tests {
         assert_eq!(state.items[1].kind, ItemKind::ToolCall(call));
     }
 
+    #[test]
+    fn store_history_with_its_own_ids_replaces_session_items_once_complete() {
+        let mut state = Timeline::new(new_summary("antigravity", "c1", "c1".into(), None));
+        let session = |turn: usize, prompt: &str| {
+            let turn_id = format!("acp:1:turn:{turn}");
+            [
+                user(&format!("acp:1:user:{turn}"), Some(&turn_id), prompt),
+                assistant(&format!("acp:1:message:{turn}"), Some(&turn_id), "answer"),
+                ItemDraft::turn_end(&turn_id, StopReason::EndTurn, None, Some(5), None),
+            ]
+        };
+        let store = |turns: &[&str]| Transcript {
+            items: turns
+                .iter()
+                .enumerate()
+                .flat_map(|(index, prompt)| {
+                    let turn_id = format!("turn-{index}");
+                    [
+                        user(&format!("step-{index}"), Some(&turn_id), prompt),
+                        assistant(&format!("step-{index}-text"), Some(&turn_id), "answer"),
+                        ItemDraft::turn_end(&turn_id, StopReason::EndTurn, None, None, None),
+                    ]
+                })
+                .collect(),
+            store_ids: true,
+            ..Transcript::default()
+        };
+        for item in session(1, "first").into_iter().chain(session(2, "second")) {
+            state.item(item);
+        }
+        state.session_items = true;
+        let seq = state.seq;
+
+        assert!(state.store_behind(&store(&["first"])));
+        assert!(!state.store_behind(&Transcript {
+            store_ids: false,
+            ..store(&["first"])
+        }));
+        let complete = store(&["first", "second"]);
+        assert!(!state.store_behind(&complete));
+        state.rebuild(complete.clone());
+        assert_eq!(
+            state.seq,
+            seq + 1,
+            "the skipped number makes clients reopen"
+        );
+        assert!(!state.session_items);
+        let ids: Vec<_> = state.items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "step-0",
+                "step-0-text",
+                "turn-0:end",
+                "step-1",
+                "step-1-text",
+                "turn-1:end"
+            ]
+        );
+        assert_eq!(user_count(&state), 2);
+        assert_eq!(state.items[3].turn_id.as_deref(), Some("turn-1"));
+        assert!(!state.store_behind(&store(&["first"])));
+        assert!(state.merge_history(complete.items).is_empty());
+    }
     #[test]
     fn history_user_message_reuses_live_local_id() {
         let mut state = Timeline::new(new_summary("codex", "t1", "t1".into(), None));

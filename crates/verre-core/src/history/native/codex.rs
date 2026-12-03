@@ -561,7 +561,11 @@ fn read_rollouts(parts: &[PathBuf], id: &str, include_items: bool) -> Result<Tra
             });
         }
     }
-    Ok(Transcript { items, usage })
+    Ok(Transcript {
+        items,
+        usage,
+        ..Transcript::default()
+    })
 }
 
 fn rollout_usage(info: &Value) -> Option<ThreadUsage> {

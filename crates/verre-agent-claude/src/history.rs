@@ -153,6 +153,7 @@ pub(crate) fn read(root: &Path, id: &str) -> Result<Transcript> {
     Ok(Transcript {
         items: transcript.items,
         usage,
+        ..Transcript::default()
     })
 }
 
