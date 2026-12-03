@@ -55,6 +55,8 @@ export type { UpdateInstallResult } from "./bindings/UpdateInstallResult";
 export type { VoiceModelInfo } from "./bindings/VoiceModelInfo";
 export type { VoiceModelParams } from "./bindings/VoiceModelParams";
 export type { VoiceSettings } from "./bindings/VoiceSettings";
+export type { VoiceCleanupParams } from "./bindings/VoiceCleanupParams";
+export type { VoiceCleanupResult } from "./bindings/VoiceCleanupResult";
 export type { VoiceStatus } from "./bindings/VoiceStatus";
 export type { VoiceTranscribeParams } from "./bindings/VoiceTranscribeParams";
 export type { VoiceTranscribeResult } from "./bindings/VoiceTranscribeResult";

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useT } from "~/i18n";
 import { getDesktopChrome } from "~/lib/desktopChrome";
 import { samePath } from "~/lib/format";
-import { cn, isMac } from "~/lib/utils";
+import { cn, isMac, overlayOpen } from "~/lib/utils";
 import { clampSidebarWidth, SIDEBAR_DEFAULT, SIDEBAR_MIN, setSidebarCollapsed, setSidebarWidth, setUiZoom, usePrefs } from "~/state/prefs";
 import { actions, useStore } from "~/state/store";
 import { dismiss, toast, useToasts } from "~/state/toast";
@@ -138,10 +138,6 @@ function Toasts() {
       })}
     </div>
   );
-}
-
-function overlayOpen() {
-  return document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]') !== null;
 }
 
 export function Shell() {

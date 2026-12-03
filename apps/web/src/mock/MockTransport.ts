@@ -392,6 +392,7 @@ export class MockTransport implements Transport {
       error: null,
       activeModelId,
       models,
+      cleanup: !!this.settings.voice.cleanupUrl,
     };
   }
 
@@ -878,6 +879,7 @@ export class MockTransport implements Transport {
       return this.voiceStatus();
     },
     "voice.transcribe": () => ({ text: "Mock voice transcript", durationMs: 120 }),
+    "voice.cleanup": (params) => ({ text: params.text }),
     "voice.warmup": () => ({}),
   };
 }

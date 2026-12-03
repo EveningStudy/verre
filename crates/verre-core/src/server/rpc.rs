@@ -543,6 +543,7 @@ async fn call(
             output(core.voice_uninstall(parse(params)?).await?)
         }
         "voice.transcribe" => output(core.voice_transcribe(parse(params)?).await?),
+        "voice.cleanup" => output(core.voice_cleanup(parse(params)?).await?),
         "voice.warmup" => {
             core.voice_warmup();
             empty()

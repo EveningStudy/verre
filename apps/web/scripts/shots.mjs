@@ -63,6 +63,8 @@ const shots = [
   ["settings-general-app-zh", `/settings/general?theme=light&lang=zh`, app],
   ["settings-remote-lan-zh", `/settings/remote?theme=light&setup=1&lang=zh`, desktop, [{ type: "click", text: "启动" }, { type: "wait", ms: 400 }]],
   ["settings-about-zh", `/settings/about?theme=dark&lang=zh`, desktop],
+  ["settings-voice-zh", `/settings/voice?theme=light&lang=zh`, { ...desktop, height: 1500 }],
+  ["settings-voice-narrow", `/settings/voice?theme=dark`, { width: 320, height: 1900, scale: 2, mobile: true }],
   ["permission-request", `/t/${PENDING}?theme=dark`, desktop],
   ["question-request", `/t/${QUESTION}?theme=light`, desktop],
   ["child-session-expanded", `/t/${PARENT}?theme=dark&expand=children`, desktop],

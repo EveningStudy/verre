@@ -5,6 +5,23 @@
  */
 export type VoiceSettings = { modelId: string | null, 
 /**
+ * Recognition language (`zh`, `en`, `ja`, `ko`, `yue`). None detects it.
+ */
+language: string | null, 
+/**
+ * One entry per line: a word the model should favour, or `spoken = written` to replace
+ * `spoken` after recognition.
+ */
+terms: Array<string>, 
+/**
+ * Favour common developer terms when the model supports hotwords.
+ */
+developerTerms: boolean, 
+/**
+ * Drop standalone hesitation sounds such as "um" and "uh".
+ */
+removeFillers: boolean, 
+/**
  * Optional local OpenAI-compatible `/v1/audio/transcriptions` URL.
  */
 endpointUrl: string | null, 
@@ -13,6 +30,14 @@ endpointUrl: string | null,
  */
 endpointModel: string | null, 
 /**
- * Deterministic post-ASR term replacements (spoken -> written).
+ * Optional local OpenAI-compatible `/v1/chat/completions` URL that tidies transcripts.
  */
-replacements: { [key in string]: string }, };
+cleanupUrl: string | null, 
+/**
+ * Model name sent to `cleanup_url`.
+ */
+cleanupModel: string | null, 
+/**
+ * Extra instructions appended to the built-in cleanup instructions.
+ */
+cleanupInstructions: string | null, };

@@ -1,10 +1,10 @@
 import { DownloadIcon, MicIcon, SettingsIcon, SquareIcon, XIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { VoiceModelInfo } from "~/api/types";
 import { type Translate, useT } from "~/i18n";
 import { type RecordingSession, startRecording } from "~/lib/audioRecorder";
-import { cn, isMac } from "~/lib/utils";
+import { cn, isMac, overlayOpen } from "~/lib/utils";
 import { actions, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { Button } from "../ui/button";
@@ -32,6 +32,14 @@ export function voiceModelDescription(t: Translate, model: Pick<VoiceModelInfo, 
   return [model.description, formatMb(model.downloadBytes)].filter(Boolean).join(" · ");
 }
 
+const HOLD_MS = 300;
+const shortcutLabel = isMac ? "⌘⇧M" : "Ctrl Shift M";
+
+function isShortcut(event: KeyboardEvent) {
+  const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  return mod && event.shiftKey && !event.altKey && event.code === "KeyM";
+}
+
 function formatClock(seconds: number) {
   const mins = Math.floor(seconds / 60);
   const secs = seconds % 60;
@@ -54,6 +62,7 @@ export function VoiceButton({
   const [level, setLevel] = useState(0);
   const [inFlight, setInFlight] = useState(0);
   const [setupOpen, setSetupOpen] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
   const recorderRef = useRef<RecordingSession | null>(null);
   const requestRef = useRef<AbortController | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -61,6 +70,8 @@ export function VoiceButton({
   const queueRef = useRef<Promise<void>>(Promise.resolve());
   const insertedAnyRef = useRef(false);
   const hadErrorRef = useRef(false);
+  const skipCleanupRef = useRef<(() => void) | null>(null);
+  const holdRef = useRef<{ startedAt: number; key: boolean } | null>(null);
 
   const stopTimer = useCallback(() => {
     if (timerRef.current) {
@@ -86,6 +97,23 @@ export function VoiceButton({
     setInFlight(0);
   }, [releaseRecording]);
 
+  const cleanUp = useCallback(async (sessionId: number, text: string) => {
+    setCleaning(true);
+    try {
+      const skipped = new Promise<null>((resolve) => {
+        skipCleanupRef.current = () => resolve(null);
+      });
+      const result = await Promise.race([client().request("voice.cleanup", { text }), skipped]);
+      return result?.text.trim() || text;
+    } catch (error) {
+      if (sessionIdRef.current === sessionId) toast.error(errorMessage(error));
+      return text;
+    } finally {
+      skipCleanupRef.current = null;
+      setCleaning(false);
+    }
+  }, []);
+
   const enqueueSegment = useCallback(
     (sessionId: number, base64: string) => {
       setInFlight((count) => count + 1);
@@ -94,7 +122,11 @@ export function VoiceButton({
         try {
           const result = await client().request("voice.transcribe", { audioBase64: base64 });
           if (sessionIdRef.current !== sessionId) return;
-          const text = result.text.trim();
+          let text = result.text.trim();
+          if (text && useStore.getState().voice?.cleanup) {
+            text = await cleanUp(sessionId, text);
+            if (sessionIdRef.current !== sessionId) return;
+          }
           if (text) {
             insertedAnyRef.current = true;
             onTranscript(text);
@@ -112,7 +144,7 @@ export function VoiceButton({
       queueRef.current = task;
       return task;
     },
-    [onTranscript],
+    [cleanUp, onTranscript],
   );
 
   const stopAndTranscribe = useCallback(async () => {
@@ -191,16 +223,73 @@ export function VoiceButton({
   useEffect(() => releaseRecording, [releaseRecording]);
 
   useEffect(() => {
-    if (phase !== "starting" && phase !== "recording") return;
+    if (phase !== "starting" && phase !== "recording" && !cleaning) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        cancel();
-      }
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      if (phase === "starting" || phase === "recording") cancel();
+      else skipCleanupRef.current?.();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [phase, cancel]);
+  }, [phase, cleaning, cancel]);
+
+  // Tap to start or stop; hold for at least HOLD_MS and release to transcribe.
+  const press = (key: boolean) => {
+    if (phase === "recording") {
+      void stopAndTranscribe();
+      return;
+    }
+    if (phase !== "idle" || disabled || !voice?.ready) return;
+    holdRef.current = { startedAt: performance.now(), key };
+    void begin();
+  };
+  const release = () => {
+    const hold = holdRef.current;
+    holdRef.current = null;
+    if (hold && recorderRef.current && performance.now() - hold.startedAt >= HOLD_MS) void stopAndTranscribe();
+  };
+  const pressRef = useRef(press);
+  const releaseRef = useRef(release);
+  useEffect(() => {
+    pressRef.current = press;
+    releaseRef.current = release;
+  });
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isShortcut(event) || event.isComposing) return;
+      event.preventDefault();
+      if (!event.repeat && !overlayOpen()) pressRef.current(true);
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (holdRef.current?.key && (event.code === "KeyM" || ["Shift", "Control", "Meta"].includes(event.key))) releaseRef.current();
+    };
+    const onBlur = () => {
+      if (holdRef.current) releaseRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, []);
+
+  const pressPointer = (event: PointerEvent) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const up = () => {
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      releaseRef.current();
+    };
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    pressRef.current(false);
+  };
 
   const installing = !!voice?.installing || (!!progress && !progress.done);
   const ready = !!voice?.ready;
@@ -244,20 +333,24 @@ export function VoiceButton({
     return (
       <span className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground">
         <Spinner className="size-3.5" />
-        <span className="max-sm:hidden">{t("voice.transcribing")}</span>
+        <span className="max-sm:hidden">{t(cleaning ? "voice.cleaning" : "voice.transcribing")}</span>
       </span>
     );
   }
 
   if (ready || phase === "starting") {
     return (
-      <Tip label={t("voice.dictate")}>
+      <Tip label={`${t("voice.dictate")} · ${shortcutLabel}`}>
         <button
           type="button"
           disabled={disabled || phase === "starting"}
           aria-label={t("voice.dictate")}
-          onClick={() => void begin()}
-          className={cn(composerControlClass, "px-1.5")}
+          onPointerDown={pressPointer}
+          onClick={(event) => {
+            if (event.detail === 0) void begin();
+          }}
+          onContextMenu={(event) => event.preventDefault()}
+          className={cn(composerControlClass, "touch-none px-1.5 select-none")}
         >
           {phase === "starting" ? <Spinner className="size-3.5" /> : <MicIcon />}
         </button>

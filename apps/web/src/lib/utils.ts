@@ -32,3 +32,7 @@ export async function copyText(text: string) {
     return ok;
   }
 }
+
+export function overlayOpen() {
+  return document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]') !== null;
+}

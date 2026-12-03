@@ -22,6 +22,10 @@ request requires the local token or a paired-device bearer session token
 cookies). Remote access turns itself back on at launch only when the user
 enabled **Resume remote access at launch** and it was on when Verre last quit.
 
+Voice input stays on the machine unless the user sets a transcription or
+cleanup endpoint under Settings → Voice; Verre then sends the recording or the
+transcript to that URL and nowhere else. Endpoint URLs cannot carry credentials.
+
 ## Local data & raw wire logs (`~/.verre`)
 
 - **`config.json`**: application settings (`Settings`), including agent paths,

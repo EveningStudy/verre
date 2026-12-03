@@ -78,6 +78,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `remote.createPairing` | `Empty` | `Pairing` | Desktop client only. |
 | `remote.revokeDevice` | `RemoteRevokeParams` | `RemoteStatus` | Remote clients can revoke their own device. |
 | `voice.warmup` | `Empty` | `Empty` | Preloads the configured local voice model in memory when recording begins. |
+| `voice.cleanup` | `VoiceCleanupParams` | `VoiceCleanupResult` | Sends a transcript to the chat endpoint in `voice.cleanupUrl` and returns the corrected text. Returns the input unchanged when no endpoint is set or the reply does not look like a corrected copy. Clients call it when `VoiceStatus.cleanup` is true. |
 
 ## Events
 

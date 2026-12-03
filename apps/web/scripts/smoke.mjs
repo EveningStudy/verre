@@ -605,11 +605,18 @@ try {
   await waitFor(() => evaluate(`!document.querySelector('[data-docked-request], button[aria-label="Stop"]')`), "cancelled approval and idle composer");
 
   const recordings = [];
+  const cleanups = [];
   voiceServer = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    recordings.push({ method: request.method, path: request.url, body: Buffer.concat(chunks) });
     response.writeHead(200, { "Content-Type": "application/json" });
+    if (request.url === "/v1/chat/completions") {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      cleanups.push(body);
+      response.end(JSON.stringify({ choices: [{ message: { content: `${body.messages[1].content}.` } }] }));
+      return;
+    }
+    recordings.push({ method: request.method, path: request.url, body: Buffer.concat(chunks) });
     response.end(JSON.stringify({ text: "verre voice input" }));
   }).listen(0, "127.0.0.1");
   await once(voiceServer, "listening");
@@ -630,16 +637,17 @@ try {
   await click('input[placeholder*="/v1/audio/transcriptions"]');
   await send("Input.insertText", { text: transcriptionUrl });
   assert.equal(await evaluate("document.activeElement.value"), transcriptionUrl, "Entered transcription URL");
-  await click('textarea[placeholder*="Claude Code"]');
-  await send("Input.insertText", { text: "verre = Verre" });
-  assert.equal(await evaluate("document.activeElement.value"), "verre = Verre", "Entered glossary");
-  await click("button", "Save");
+  await click('textarea[aria-label="Terms"]');
   await textOnScreen("Local endpoint");
+  await send("Input.insertText", { text: "verre = Verre" });
+  assert.equal(await evaluate("document.activeElement.value"), "verre = Verre", "Entered terms");
+  await press("Tab", 9);
+  await waitFor(() => evaluate(`document.activeElement?.getAttribute("aria-label") !== "Terms"`), "left the terms field");
   await send("Page.reload");
   await waitFor(() => evaluate(`(() => {
     const endpoint = document.querySelector('input[placeholder*="/v1/audio/transcriptions"]');
-    const glossary = document.querySelector('textarea[placeholder*="Claude Code"]');
-    return endpoint?.value === ${JSON.stringify(transcriptionUrl)} && glossary?.value === "verre = Verre";
+    const terms = document.querySelector('textarea[aria-label="Terms"]');
+    return endpoint?.value === ${JSON.stringify(transcriptionUrl)} && terms?.value === "verre = Verre";
   })()`), "saved voice settings after reload");
   await textOnScreen("Local endpoint");
   await click('button[aria-label="New thread"]');
@@ -670,19 +678,55 @@ try {
   assert.equal(wav.readUInt32LE(24), 16000, "The uploaded audio is resampled to 16 kHz");
   assert(wav.readUInt32LE(40) > 0, "The recording contains PCM samples");
   assert.equal(await evaluate(`testMicrophone[1].tracks[0].readyState`), "ended");
-  await click(dictate);
-  await waitFor(() => evaluate(`testMicrophone.length === 3`), "microphone request before cancellation");
+
+  await click('button[aria-label="Settings"]');
+  await click("button", "Voice");
+  await click('input[placeholder*="/v1/chat/completions"]');
+  await send("Input.insertText", { text: `http://127.0.0.1:${voiceServer.address().port}/v1/chat/completions` });
+  await press("Tab", 9);
+  await waitFor(() => evaluate(`document.querySelector('input[placeholder*="/v1/chat/completions"]')?.value.endsWith("/v1/chat/completions")`), "saved cleanup endpoint");
+  await click('button[aria-label="New thread"]');
+  const holdModifiers = process.platform === "darwin" ? 4 | 8 : 2 | 8;
+  const shortcut = { key: "M", code: "KeyM", windowsVirtualKeyCode: 77, modifiers: holdModifiers };
+  await evaluate(`(() => { const draft = document.querySelector("textarea"); draft.focus(); draft.select(); })()`);
+  await press("Backspace", 8);
+  await waitFor(() => evaluate(`document.querySelector("textarea")?.value === ""`), "cleared draft");
+  await send("Input.dispatchKeyEvent", { type: "keyDown", ...shortcut });
+  await waitFor(() => evaluate(`testMicrophone.length === 3`), "microphone request from the dictation shortcut");
   await evaluate(`testMicrophone[2].allow()`);
   await visiblePoint(finish);
+  await delay(800);
+  await send("Input.dispatchKeyEvent", { type: "keyUp", ...shortcut });
+  await waitFor(() => evaluate(`document.querySelector("textarea")?.value === "Verre voice input."`), "held shortcut transcribed and cleaned up");
+  assert.equal(await evaluate(`document.querySelector("textarea")?.value`), "Verre voice input.", "The shortcut must not type into the draft");
+  assert.equal(recordings.length, 2);
+  assert.equal(cleanups.length, 1);
+  assert.equal(cleanups[0].messages[1].content, "Verre voice input");
+  assert.equal(await evaluate(`testMicrophone[2].tracks[0].readyState`), "ended");
+
+  const mic = await visiblePoint(dictate);
+  await send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...mic });
+  await waitFor(() => evaluate(`testMicrophone.length === 4`), "microphone request from holding the button");
+  await evaluate(`testMicrophone[3].allow()`);
+  await visiblePoint(finish);
+  await delay(800);
+  await send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...mic });
+  await waitFor(() => evaluate(`document.querySelector("textarea")?.value === "Verre voice input. Verre voice input."`), "held button transcribed");
+  assert.equal(recordings.length, 3);
+  assert.equal(await evaluate(`testMicrophone[3].tracks[0].readyState`), "ended");
+  await click(dictate);
+  await waitFor(() => evaluate(`testMicrophone.length === 5`), "microphone request before cancellation");
+  await evaluate(`testMicrophone[4].allow()`);
+  await visiblePoint(finish);
   await press("Escape", 27);
-  await waitFor(() => evaluate(`testMicrophone[2].tracks[0].readyState === "ended"`), "cancelled recording released");
-  assert.equal(recordings.length, 1, "Cancelling a recording must never submit audio");
+  await waitFor(() => evaluate(`testMicrophone[4].tracks[0].readyState === "ended"`), "cancelled recording released");
+  assert.equal(recordings.length, 3, "Cancelling a recording must never submit audio");
   await evaluate(`window.AudioContext = class { constructor() { throw new Error("Audio engine unavailable"); } }`);
   await click(dictate);
-  await waitFor(() => evaluate(`testMicrophone.length === 4`), "microphone request before audio setup failure");
-  await evaluate(`testMicrophone[3].allow()`);
+  await waitFor(() => evaluate(`testMicrophone.length === 6`), "microphone request before audio setup failure");
+  await evaluate(`testMicrophone[5].allow()`);
   await textOnScreen("Audio engine unavailable");
-  assert.equal(await evaluate(`testMicrophone[3].tracks[0].readyState`), "ended", "Audio setup failure must release the microphone");
+  assert.equal(await evaluate(`testMicrophone[5].tracks[0].readyState`), "ended", "Audio setup failure must release the microphone");
   console.log("Production browser smoke passed: options, attachments, draft switching, streaming, approval, queue, stop, copy, release/resume, search, settings, reload, active filters, mobile layout, and voice recording");
 
   if (remoteProxy) {

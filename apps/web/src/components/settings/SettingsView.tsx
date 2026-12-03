@@ -30,6 +30,7 @@ import type {
   NotificationSettings,
   Pairing,
   Settings,
+  VoiceSettings,
 } from "~/api/types";
 import type { RemoteSetParams } from "~/api/bindings/RemoteSetParams";
 import type { TailscaleStatus } from "~/api/bindings/TailscaleStatus";
@@ -477,16 +478,8 @@ function VoiceSection() {
   const progress = useStore((s) => s.voiceProgress);
   const { settings, update } = useSettings();
   const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
-  const [draftUrl, setDraftUrl] = useState<string | null>(null);
-  const [draftModel, setDraftModel] = useState<string | null>(null);
-  const [draftGlossary, setDraftGlossary] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
   const [pendingModel, setPendingModel] = useState<string | null>(null);
-  const endpointUrl = draftUrl ?? settings?.voice.endpointUrl ?? "";
-  const endpointModel = draftModel ?? settings?.voice.endpointModel ?? "";
-  const glossary = draftGlossary ?? Object.entries(settings?.voice.replacements ?? {})
-    .map(([from, to]) => `${from} = ${to}`).join("\n");
-  const endpointDisabled = remoteClient || !settings || saving;
+  const editable = !remoteClient && !!settings;
 
   useEffect(() => {
     void actions.refreshVoice();
@@ -495,32 +488,10 @@ function VoiceSection() {
   const installing = !!voice?.installing || (!!progress && !progress.done);
   const percent = progress && progress.totalBytes > 0 ? Math.min(100, Math.round((progress.downloadedBytes / progress.totalBytes) * 100)) : 0;
 
-  const saveVoice = async () => {
-    const replacements: Record<string, string> = {};
-    for (const line of glossary.split("\n")) {
-      const idx = line.indexOf("=");
-      if (idx > 0) {
-        const from = line.slice(0, idx).trim();
-        const to = line.slice(idx + 1).trim();
-        if (from) replacements[from] = to;
-      }
-    }
-    setSaving(true);
-    const next = await update({
-      voice: {
-        endpointUrl: endpointUrl.trim() || null,
-        endpointModel: endpointModel.trim() || null,
-        replacements,
-      },
-    });
-    if (next) {
-      setDraftUrl(null);
-      setDraftModel(null);
-      setDraftGlossary(null);
-      await actions.refreshVoice();
-    }
-    setSaving(false);
+  const saveVoice = async (patch: Partial<VoiceSettings>) => {
+    if (await update({ voice: patch })) await actions.refreshVoice();
   };
+  const optional = (value: string) => value.trim() || null;
 
   const models = voice?.models ?? [];
   const busy = remoteClient || installing;
@@ -530,7 +501,7 @@ function VoiceSection() {
       <div>
         <SectionTitle title={t("settings.voice")} action={voice?.mode === "endpoint" ? <Badge variant="info">{t("voice.endpointActive")}</Badge> : undefined} />
         {remoteClient ? <p className="mb-3 text-xs text-muted-foreground">{t("settings.desktopOnly")}</p> : null}
-        <h3 className="mb-2 text-sm font-medium text-muted-foreground">{t("voice.models")}</h3>
+        <SubTitle first>{t("voice.models")}</SubTitle>
         <Group>
           {models.length === 0 ? (
             <Row label={<span className="text-muted-foreground">{voice ? voice.modelName : t("common.loading")}</span>} />
@@ -609,51 +580,186 @@ function VoiceSection() {
         </Group>
       </div>
       <div>
-        <h3 className="mb-2 text-sm font-medium text-muted-foreground">{t("voice.endpointSection")}</h3>
+        <SubTitle first>{t("voice.recognition")}</SubTitle>
         <Group>
-          <div className="flex flex-col gap-3 px-4 py-3">
-            <div className="flex flex-col gap-1.5">
-              <Label>{t("voice.endpointUrl")}</Label>
-              <Input
-                value={endpointUrl}
-                disabled={endpointDisabled}
-                placeholder="http://127.0.0.1:8080/v1/audio/transcriptions"
-                onChange={(event) => setDraftUrl(event.target.value)}
-                className="font-mono text-xs sm:text-xs"
-              />
-              <span className="text-xs text-muted-foreground">{t("voice.endpointUrlHint")}</span>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label>{t("voice.endpointModel")}</Label>
-              <Input
-                value={endpointModel}
-                disabled={endpointDisabled}
-                placeholder="whisper-1"
-                onChange={(event) => setDraftModel(event.target.value)}
-                className="font-mono text-xs sm:text-xs"
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label>{t("voice.glossary")}</Label>
-              <Textarea
-                rows={4}
-                value={glossary}
-                disabled={endpointDisabled}
-                placeholder={"claude code = Claude Code\n维尔 = Verre"}
-                onChange={(event) => setDraftGlossary(event.target.value)}
-                className="font-mono text-xs sm:text-xs"
-              />
-              <span className="text-xs text-muted-foreground">{t("voice.glossaryHint")}</span>
-            </div>
-            <div className="flex justify-end">
-              <Button size="sm" disabled={endpointDisabled} onClick={() => void saveVoice()}>
-                {t("common.save")}
-              </Button>
-            </div>
-          </div>
+          <Row label={t("voice.language")} labelId="voice-language">
+            <VoiceLanguageSelect value={settings?.voice.language ?? null} disabled={!editable} onChange={(language) => void saveVoice({ language })} />
+          </Row>
+          <Row label={t("voice.developerTerms")} hint={t("voice.developerTermsHint")}>
+            <Switch
+              checked={settings?.voice.developerTerms ?? true}
+              disabled={!editable}
+              aria-label={t("voice.developerTerms")}
+              onCheckedChange={(developerTerms) => void saveVoice({ developerTerms })}
+            />
+          </Row>
+          <Row label={t("voice.removeFillers")} hint={t("voice.removeFillersHint")}>
+            <Switch
+              checked={settings?.voice.removeFillers ?? false}
+              disabled={!editable}
+              aria-label={t("voice.removeFillers")}
+              onCheckedChange={(removeFillers) => void saveVoice({ removeFillers })}
+            />
+          </Row>
+        </Group>
+      </div>
+      <div>
+        <SubTitle first>{t("voice.terms")}</SubTitle>
+        <Group>
+          <Field hint={t("voice.termsHint")}>
+            <CommitText
+              multiline
+              rows={5}
+              label={t("voice.terms")}
+              value={(settings?.voice.terms ?? []).join("\n")}
+              disabled={!editable}
+              placeholder={"Tailscale\n克劳德 = Claude"}
+              onCommit={(text) => void saveVoice({ terms: text.split("\n").map((line) => line.trim()).filter(Boolean) })}
+            />
+          </Field>
+        </Group>
+      </div>
+      <div>
+        <SubTitle first>{t("voice.cleanup")}</SubTitle>
+        <Group>
+          <Field label={t("voice.cleanupUrl")} hint={t("voice.cleanupUrlHint")}>
+            <CommitText
+              label={t("voice.cleanupUrl")}
+              value={settings?.voice.cleanupUrl ?? ""}
+              disabled={!editable}
+              placeholder="http://127.0.0.1:11434/v1/chat/completions"
+              onCommit={(value) => void saveVoice({ cleanupUrl: optional(value) })}
+            />
+          </Field>
+          <Field label={t("voice.modelName")}>
+            <CommitText
+              label={t("voice.modelName")}
+              value={settings?.voice.cleanupModel ?? ""}
+              disabled={!editable}
+              placeholder="qwen2.5:3b"
+              onCommit={(value) => void saveVoice({ cleanupModel: optional(value) })}
+            />
+          </Field>
+          <Field label={t("voice.cleanupInstructions")}>
+            <CommitText
+              multiline
+              rows={2}
+              label={t("voice.cleanupInstructions")}
+              prose
+              value={settings?.voice.cleanupInstructions ?? ""}
+              disabled={!editable}
+              placeholder={t("voice.cleanupInstructionsPlaceholder")}
+              onCommit={(value) => void saveVoice({ cleanupInstructions: optional(value) })}
+            />
+          </Field>
+        </Group>
+      </div>
+      <div>
+        <SubTitle first>{t("voice.endpointSection")}</SubTitle>
+        <Group>
+          <Field label={t("voice.endpointUrl")} hint={t("voice.endpointUrlHint")}>
+            <CommitText
+              label={t("voice.endpointUrl")}
+              value={settings?.voice.endpointUrl ?? ""}
+              disabled={!editable}
+              placeholder="http://127.0.0.1:8080/v1/audio/transcriptions"
+              onCommit={(value) => void saveVoice({ endpointUrl: optional(value) })}
+            />
+          </Field>
+          <Field label={t("voice.modelName")}>
+            <CommitText
+              label={t("voice.modelName")}
+              value={settings?.voice.endpointModel ?? ""}
+              disabled={!editable}
+              placeholder="whisper-1"
+              onCommit={(value) => void saveVoice({ endpointModel: optional(value) })}
+            />
+          </Field>
         </Group>
       </div>
     </section>
+  );
+}
+
+const VOICE_LANGUAGES = ["zh", "en", "ja", "ko", "yue"] as const;
+const VOICE_LANGUAGE_NAMES: Record<(typeof VOICE_LANGUAGES)[number], string> = {
+  zh: "中文",
+  en: "English",
+  ja: "日本語",
+  ko: "한국어",
+  yue: "粵語",
+};
+
+function VoiceLanguageSelect({ value, disabled, onChange }: { value: string | null; disabled: boolean; onChange: (value: string | null) => void }) {
+  const t = useT();
+  const current = (VOICE_LANGUAGES as readonly string[]).includes(value ?? "") ? (value as (typeof VOICE_LANGUAGES)[number]) : null;
+  return (
+    <Menu>
+      <MenuTrigger disabled={disabled} aria-labelledby="voice-language" render={<Button size="sm" variant="outline" className="min-w-32 justify-between" />}>
+        <span className="truncate">{current ? VOICE_LANGUAGE_NAMES[current] : t("voice.languageAuto")}</span>
+        <ChevronDownIcon className="size-3.5 opacity-70" />
+      </MenuTrigger>
+      <MenuPopup align="end" className="w-40">
+        <MenuRadioGroup value={current ?? "auto"} onValueChange={(next: string) => onChange(next === "auto" ? null : next)}>
+          <MenuRadioItem value="auto">{t("voice.languageAuto")}</MenuRadioItem>
+          {VOICE_LANGUAGES.map((id) => (
+            <MenuRadioItem key={id} value={id}>
+              {VOICE_LANGUAGE_NAMES[id]}
+            </MenuRadioItem>
+          ))}
+        </MenuRadioGroup>
+      </MenuPopup>
+    </Menu>
+  );
+}
+
+function Field({ label, hint, children }: { label?: string; hint?: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1.5 px-4 py-3">
+      {label ? <Label>{label}</Label> : null}
+      {children}
+      {hint ? <span className="text-xs text-muted-foreground">{hint}</span> : null}
+    </div>
+  );
+}
+
+/** A text setting that saves when it loses focus. */
+function CommitText({
+  label,
+  value,
+  disabled,
+  placeholder,
+  multiline,
+  prose,
+  rows,
+  onCommit,
+}: {
+  label: string;
+  value: string;
+  disabled: boolean;
+  placeholder: string;
+  multiline?: boolean;
+  prose?: boolean;
+  rows?: number;
+  onCommit: (value: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const commit = () => {
+    if (draft !== value) onCommit(draft);
+  };
+  const shared = {
+    value: draft,
+    disabled,
+    placeholder,
+    "aria-label": label,
+    onBlur: commit,
+    className: prose ? undefined : "font-mono text-xs sm:text-xs",
+  };
+  return multiline ? (
+    <Textarea {...shared} rows={rows} onChange={(event) => setDraft(event.target.value)} />
+  ) : (
+    <Input {...shared} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => event.key === "Enter" && !event.nativeEvent.isComposing && event.currentTarget.blur()} />
   );
 }
 

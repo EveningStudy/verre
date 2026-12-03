@@ -123,6 +123,7 @@ impl Home {
                 if !has_notifications && !settings.notifications_enabled {
                     settings.notifications.mode = NotificationMode::Off;
                 }
+                crate::voice::fold_legacy_terms(&mut settings.voice);
                 settings
             }
             None => {
@@ -289,6 +290,7 @@ impl Home {
         merge(&mut value, patch);
         let mut next: Settings = serde_json::from_value(value)
             .map_err(|error| crate::bad_request(format!("Invalid settings: {error}")))?;
+        crate::voice::fold_legacy_terms(&mut next.voice);
         if patched_mode {
             next.notifications_enabled = next.notifications.mode != NotificationMode::Off;
         } else if patched_legacy {

@@ -137,7 +137,7 @@ export function Composer(props: ComposerProps) {
     const end = focused ? area.selectionEnd : Math.min(current.length, remembered?.end ?? start);
     const before = current.slice(0, start);
     const after = current.slice(end);
-    const needLeadSpace = before.length > 0 && /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(spoken);
+    const needLeadSpace = before.length > 0 && /[A-Za-z0-9.,!?;:]$/.test(before) && /^[A-Za-z0-9]/.test(spoken);
     const needTrailSpace = after.length > 0 && /[A-Za-z0-9]$/.test(spoken) && /^[A-Za-z0-9]/.test(after);
     const inserted = `${needLeadSpace ? " " : ""}${spoken}${needTrailSpace ? " " : ""}`;
     const next = before + inserted + after;

@@ -1053,7 +1053,8 @@ impl Core {
             self.home
                 .update_settings(params.patch, |previous, current| {
                     crate::voice::validate_settings(&current.voice)?;
-                    let voice_changed = previous.voice != current.voice;
+                    let voice_changed =
+                        crate::voice::engine_changed(&previous.voice, &current.voice);
                     let replacement = agents_changed
                         .then(|| self.registry().reconfigure(previous, current))
                         .transpose()?;
@@ -1595,6 +1596,14 @@ impl Core {
         let root = self.home.voice_root()?;
         let settings = self.home.settings();
         self.voice.transcribe(&root, &settings.voice, params).await
+    }
+
+    pub(crate) async fn voice_cleanup(
+        &self,
+        params: VoiceCleanupParams,
+    ) -> Result<VoiceCleanupResult> {
+        let settings = self.home.settings();
+        self.voice.cleanup(&settings.voice, params.text).await
     }
 
     pub fn voice_warmup(&self) {

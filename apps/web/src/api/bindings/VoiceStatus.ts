@@ -5,4 +5,8 @@ export type VoiceStatus = { supported: boolean, installed: boolean, installing: 
 /**
  * `local`, `endpoint`, or `uninstalled`.
  */
-mode: string, modelName: string, downloadBytes: number, installedBytes: number, error: string | null, activeModelId: string, models: Array<VoiceModelInfo>, };
+mode: string, modelName: string, downloadBytes: number, installedBytes: number, error: string | null, activeModelId: string, models: Array<VoiceModelInfo>, 
+/**
+ * Transcripts go through `voice.cleanup` before they are inserted.
+ */
+cleanup: boolean, };

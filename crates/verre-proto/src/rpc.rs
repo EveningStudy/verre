@@ -906,18 +906,52 @@ pub struct CustomAcpAgent {
 }
 
 /// Voice dictation configuration. No API keys or credentials are ever stored.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(export)]
 pub struct VoiceSettings {
-    #[serde(default)]
     pub model_id: Option<String>,
+    /// Recognition language (`zh`, `en`, `ja`, `ko`, `yue`). None detects it.
+    pub language: Option<String>,
+    /// One entry per line: a word the model should favour, or `spoken = written` to replace
+    /// `spoken` after recognition.
+    pub terms: Vec<String>,
+    /// Favour common developer terms when the model supports hotwords.
+    pub developer_terms: bool,
+    /// Drop standalone hesitation sounds such as "um" and "uh".
+    pub remove_fillers: bool,
     /// Optional local OpenAI-compatible `/v1/audio/transcriptions` URL.
     pub endpoint_url: Option<String>,
     /// Optional model name sent to `endpoint_url`.
     pub endpoint_model: Option<String>,
-    /// Deterministic post-ASR term replacements (spoken -> written).
+    /// Optional local OpenAI-compatible `/v1/chat/completions` URL that tidies transcripts.
+    pub cleanup_url: Option<String>,
+    /// Model name sent to `cleanup_url`.
+    pub cleanup_model: Option<String>,
+    /// Extra instructions appended to the built-in cleanup instructions.
+    pub cleanup_instructions: Option<String>,
+    /// Spoken -> written map from older versions, folded into `terms` when loaded.
+    #[serde(skip_serializing)]
+    #[ts(skip)]
     pub replacements: BTreeMap<String, String>,
+}
+
+impl Default for VoiceSettings {
+    fn default() -> Self {
+        Self {
+            model_id: None,
+            language: None,
+            terms: Vec::new(),
+            developer_terms: true,
+            remove_fillers: false,
+            endpoint_url: None,
+            endpoint_model: None,
+            cleanup_url: None,
+            cleanup_model: None,
+            cleanup_instructions: None,
+            replacements: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -954,6 +988,8 @@ pub struct VoiceStatus {
     pub error: Option<String>,
     pub active_model_id: String,
     pub models: Vec<VoiceModelInfo>,
+    /// Transcripts go through `voice.cleanup` before they are inserted.
+    pub cleanup: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -980,6 +1016,20 @@ pub struct VoiceTranscribeResult {
     pub text: String,
     #[ts(type = "number")]
     pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct VoiceCleanupParams {
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct VoiceCleanupResult {
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
