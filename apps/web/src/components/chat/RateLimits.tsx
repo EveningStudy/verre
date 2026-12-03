@@ -212,19 +212,6 @@ export function UsageOverviewButton() {
   const entries = agents.filter((agent) => agent.installed && agent.rateLimits && agent.rateLimits.length > 0);
   if (entries.length === 0) return null;
 
-  let worst: UsageTone = null;
-  for (const agent of entries) {
-    for (const limit of agent.rateLimits ?? []) {
-      const level = limitLevel(limit);
-      if (level === "error") {
-        worst = "error";
-        break;
-      }
-      if (level === "warning") worst = "warning";
-    }
-    if (worst === "error") break;
-  }
-
   const primaryKey = display === "used" ? "usage.used" : "usage.remaining";
 
   return (
@@ -233,15 +220,9 @@ export function UsageOverviewButton() {
         <PopoverTrigger
           type="button"
           aria-label={t("usage.limits")}
-          className="relative inline-flex size-8 shrink-0 cursor-pointer select-none items-center justify-center rounded-(--control-radius) text-sidebar-muted-foreground/80 outline-none transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:bg-sidebar-row-active focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-sidebar-row-active data-popup-open:text-sidebar-foreground"
+          className="inline-flex size-8 shrink-0 cursor-pointer select-none items-center justify-center rounded-(--control-radius) text-sidebar-muted-foreground/80 outline-none transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:bg-sidebar-row-active focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-sidebar-row-active data-popup-open:text-sidebar-foreground"
         >
           <GaugeIcon className="size-4 shrink-0" />
-          {worst ? (
-            <span
-              aria-hidden
-              className={cn("absolute end-1.5 top-1.5 size-1.5 rounded-full", worst === "error" ? "bg-error" : "bg-warning")}
-            />
-          ) : null}
         </PopoverTrigger>
       </Tip>
       <PopoverPopup side="top" align="start" sideOffset={8} className="w-[min(24rem,calc(100vw-2rem))] overflow-hidden p-0">
