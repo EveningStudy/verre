@@ -535,7 +535,7 @@ impl VoiceManager {
                     files: files.paths(),
                     punct_model,
                     language,
-                    hotwords: glossary_hotwords(&settings.replacements),
+                    hotwords: model_hotwords(&files, &settings.replacements),
                     threads: default_threads(),
                 };
                 match self
@@ -566,7 +566,7 @@ impl VoiceManager {
             }
         };
 
-        let cleaned = strip_sensevoice_tags(&raw_text);
+        let cleaned = join_spelled_letters(&strip_sensevoice_tags(&raw_text));
         let text = apply_replacements(&cleaned, &settings.replacements);
         Ok(VoiceTranscribeResult {
             text,
@@ -716,7 +716,7 @@ fn warm_key(
         files: files.paths(),
         punct_model,
         language,
-        hotwords: glossary_hotwords(&settings.replacements),
+        hotwords: model_hotwords(&files, &settings.replacements),
         threads: default_threads(),
     };
     Some((key, files))
@@ -1039,7 +1039,7 @@ fn transcription_args(
         }
     };
     if let Some(flag) = hotwords_flag {
-        let words = glossary_hotwords(&settings.replacements);
+        let words = model_hotwords(files, &settings.replacements);
         if !words.is_empty() {
             args.push(format!("{flag}={words}").into());
         }
@@ -1047,18 +1047,110 @@ fn transcription_args(
     args
 }
 
-fn glossary_hotwords(replacements: &BTreeMap<String, String>) -> String {
-    replacements
+/// Developer terms Qwen3-ASR tends to mishear inside Chinese speech. Fun-ASR-Nano cuts long
+/// transcripts short when given a long list, so it only gets the user's glossary.
+const DEVELOPER_HOTWORDS: &[&str] = &[
+    "Claude Code",
+    "Codex",
+    "Gemini",
+    "Antigravity",
+    "Devin",
+    "Kiro",
+    "Verre",
+    "GitHub",
+    "GitHub Actions",
+    "commit",
+    "push",
+    "pull request",
+    "diff",
+    "merge",
+    "rebase",
+    "branch",
+    "README",
+    "API",
+    "API key",
+    "JSON",
+    "CLI",
+    "bug",
+    "debug",
+    "refactor",
+    "typecheck",
+    "TypeScript",
+    "JavaScript",
+    "React",
+    "useEffect",
+    "useState",
+    "hook",
+    "Rust",
+    "cargo",
+    "pnpm",
+    "npm",
+    "Node",
+    "Python",
+    "WebSocket",
+    "HTTPS",
+    "Tailscale",
+    "Tauri",
+    "Docker",
+    "SQLite",
+    "Windows",
+    "macOS",
+    "Linux",
+];
+
+fn model_hotwords(files: &ModelFiles, replacements: &BTreeMap<String, String>) -> String {
+    let defaults = match files {
+        ModelFiles::Qwen3Asr { .. } => DEVELOPER_HOTWORDS,
+        _ => &[],
+    };
+    let glossary = replacements
         .values()
         .map(|word| word.trim())
         .filter(|word| {
             !word.is_empty() && word.len() <= 96 && !word.contains([',', '\r', '\n', '\0'])
         })
-        .collect::<BTreeSet<_>>()
+        .collect::<BTreeSet<_>>();
+    let mut words: Vec<&str> = Vec::new();
+    for word in glossary
         .into_iter()
         .take(32)
-        .collect::<Vec<_>>()
-        .join(",")
+        .chain(defaults.iter().copied())
+    {
+        if !words.iter().any(|seen| seen.eq_ignore_ascii_case(word)) {
+            words.push(word);
+        }
+    }
+    words.join(",")
+}
+
+/// Joins capitals the model spelled out one by one, such as "P N P M" or "H T T P S".
+fn join_spelled_letters(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let single = |at: usize| {
+        chars[at].is_ascii_uppercase()
+            && (at == 0 || !chars[at - 1].is_ascii_alphanumeric())
+            && chars
+                .get(at + 1)
+                .is_none_or(|next| !next.is_ascii_alphanumeric())
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while at < chars.len() {
+        if single(at) {
+            let mut end = at;
+            while end + 2 < chars.len() && chars[end + 1] == ' ' && single(end + 2) {
+                end += 2;
+            }
+            if end > at {
+                out.extend((at..=end).step_by(2).map(|index| chars[index]));
+                at = end + 1;
+                continue;
+            }
+        }
+        out.push(chars[at]);
+        at += 1;
+    }
+    out
 }
 
 async fn punctuate(_root: &Path, runtime: &Runtime, dir: &Path, text: String) -> String {
@@ -1458,6 +1550,12 @@ mod tests {
         let decoder = asset_file(&qwen, "archive/decoder.q4.onnx");
         assert!(find_model(&qwen, ModelKind::Qwen3Asr).is_none());
         let tokenizer = asset_file(&qwen, "archive/tokenizer/tokenizer.json");
+        let qwen_defaults = DEVELOPER_HOTWORDS
+            .iter()
+            .filter(|word| !["Kiro", "Verre"].contains(word))
+            .copied()
+            .collect::<Vec<_>>()
+            .join(",");
         let qwen_args = transcription_args(
             &find_model(&qwen, ModelKind::Qwen3Asr).unwrap(),
             &settings,
@@ -1472,7 +1570,7 @@ mod tests {
                 arg_kv("--qwen3-asr-tokenizer=", tokenizer.parent().unwrap()),
                 "--qwen3-asr-max-new-tokens=512".into(),
                 "--qwen3-asr-max-total-len=1024".into(),
-                "--qwen3-asr-hotwords=Kiro,Verre".into(),
+                format!("--qwen3-asr-hotwords=Kiro,Verre,{qwen_defaults}").into(),
             ]
         );
 
@@ -1499,6 +1597,26 @@ mod tests {
             transcription_args(&files, &VoiceSettings::default(), None).len(),
             6
         );
+    }
+
+    #[test]
+    fn joins_spelled_out_capitals_only() {
+        assert_eq!(join_spelled_letters("用P N P M装一下"), "用PNPM装一下");
+        assert_eq!(
+            join_spelled_letters("检查一下T L S的H T T P S证书"),
+            "检查一下TLS的HTTPS证书"
+        );
+        assert_eq!(join_spelled_letters("A B testing"), "AB testing");
+        for unchanged in [
+            "Plan A",
+            "I am here",
+            "Run A, then B",
+            "use X Ray",
+            "pnpm",
+            "I/O",
+        ] {
+            assert_eq!(join_spelled_letters(unchanged), unchanged);
+        }
     }
 
     #[test]
