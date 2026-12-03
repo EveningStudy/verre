@@ -3,6 +3,7 @@ const PREROLL_CHUNKS = 3;
 const TAIL_KEEP_CHUNKS = 2;
 const TRAILING_SILENCE_MS = 650;
 const MAX_PAUSE_MS = 1_000;
+const LONG_PAUSE_MS = 1_200;
 const MAX_SEGMENT_MS = 25_000;
 const CUT_WINDOW_MS = 10_000;
 
@@ -26,7 +27,7 @@ interface Chunk {
 
 /** Captures microphone audio as 16 kHz mono 16-bit PCM WAV. An utterance of up to 25 seconds stays
  * whole, because the models transcribe a full sentence more accurately than its fragments; longer
- * recordings are cut at the longest pause in the last seconds before that limit. */
+ * recordings are cut at a pause when they reach that limit. */
 export async function startRecording(
   signal: AbortSignal,
   onLevel: (level: number) => void,
@@ -193,9 +194,21 @@ export class Segmenter {
     return this.pending.slice(0, this.pending.length - trailing).map((chunk) => chunk.samples);
   }
 
-  /** Cuts in the middle of the longest pause near the end, or after the quietest chunk without one.
-   * Ties go to the later pause so the first part stays as long as possible. */
+  /** Cuts in the middle of the last long pause after some speech. Without one it takes the longest
+   * pause near the end (the later one on ties), and without any pause the quietest chunk there. */
   private cutIndex(): number {
+    let lastLong = -1;
+    let spoke = false;
+    for (let index = 0, run = 0; index < this.pending.length; index += 1) {
+      const chunk = this.pending[index]!;
+      spoke ||= chunk.speech;
+      run = chunk.speech ? 0 : run + 1;
+      if (spoke && run > 0 && this.ms(chunk.quietFor * chunk.samples.length) >= LONG_PAUSE_MS) {
+        lastLong = index - Math.floor(run / 2);
+      }
+    }
+    if (lastLong > 0) return lastLong;
+
     let windowStart = this.pending.length;
     for (let samples = 0; windowStart > 1 && this.ms(samples) < CUT_WINDOW_MS; ) {
       windowStart -= 1;
