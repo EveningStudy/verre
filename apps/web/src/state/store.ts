@@ -1089,9 +1089,10 @@ export const actions = {
     void client().request("threads.close", { threadId }).catch(() => undefined);
   },
 
+  /** Fetches the previous page of items. Resolves false when nothing was requested or it failed. */
   async loadOlder(threadId: string) {
     const thread = get().open[threadId];
-    if (!thread || !thread.hasMore || thread.loadingOlder) return;
+    if (!thread || !thread.hasMore || thread.loadingOlder) return false;
     const before = thread.items[0]?.ordinal ?? Number.MAX_SAFE_INTEGER;
     patchOpen(threadId, () => ({ loadingOlder: true }));
     try {
@@ -1104,9 +1105,11 @@ export const actions = {
           loadingOlder: false,
         };
       });
+      return true;
     } catch (error) {
       patchOpen(threadId, () => ({ loadingOlder: false }));
       toast.error(errorMessage(error));
+      return false;
     }
   },
 

@@ -75,7 +75,16 @@ fn main() {
         fs::create_dir(path.join(agent_dir)).unwrap();
         fs::write(path.join(agent_dir).join("sentinel"), agent_dir).unwrap();
     }
-    fs::write(path.join(".claude/fake-transcript"), "\n\n").unwrap();
+    let browser = std::env::args().nth(1).as_deref() == Some("--browser-fixture");
+    // The browser smoke scrolls a history longer than one page back to its first item.
+    let transcript = if browser {
+        (1..=450)
+            .map(|line| format!("History line {line}\n"))
+            .collect()
+    } else {
+        "\n\n".to_owned()
+    };
+    fs::write(path.join(".claude/fake-transcript"), transcript).unwrap();
     let fake_bin = path.join("bin");
     fs::create_dir(&fake_bin).unwrap();
     let exe = if cfg!(windows) {
@@ -93,7 +102,7 @@ fn main() {
         .build()
         .unwrap()
         .block_on(async {
-            if std::env::args().nth(1).as_deref() == Some("--browser-fixture") {
+            if browser {
                 browser_fixture(path, &cwd).await;
                 return;
             }

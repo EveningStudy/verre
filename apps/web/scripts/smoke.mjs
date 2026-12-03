@@ -491,6 +491,19 @@ try {
   await waitFor(() => evaluate(`!document.querySelector('[role="dialog"]')`), "closed search dialog");
   await click('button[aria-label="Settings"]');
   await waitFor(() => evaluate(`location.pathname.startsWith("/settings")`), "settings view");
+  await send("Page.navigate", { url: new URL("/t/fake%3Ahistory?lang=en", endpoint).href });
+  await textOnScreen("History line 450");
+  const timeline = await evaluate(`(() => {
+    const box = document.querySelector("[data-item-id]").closest(".overflow-y-auto").getBoundingClientRect();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  })()`);
+  const historyStart = `[...document.querySelectorAll("[data-item-id]")].some((node) => node.innerText.trim() === "History item 1")`;
+  for (let wheel = 0; wheel < 120 && !(await evaluate(historyStart)); wheel++) {
+    await send("Input.dispatchMouseEvent", { type: "mouseWheel", ...timeline, deltaX: 0, deltaY: -900 });
+    await delay(40);
+  }
+  await waitFor(() => evaluate(historyStart), "scrolling up reaches the first item without the load button");
+  assert.equal(await evaluate(`[...document.querySelectorAll("button")].some((node) => node.innerText.includes("Load older messages"))`), false);
   await send("Page.navigate", { url: new URL("/t/fake%3Alive?lang=en", endpoint).href });
   await textOnScreen("Resume after releasing");
   await send("Page.reload");

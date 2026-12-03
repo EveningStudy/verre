@@ -31,6 +31,8 @@ import { WorkLogRow } from "./WorkLog";
 /** The window counts rendered rows, not items: a long run of tool calls folds into one row. */
 const INITIAL_ROWS = 60;
 const PAGE_ROWS = 40;
+/** Older history starts loading this far (or one screen, if taller) before the reader reaches it. */
+const AUTO_LOAD_PX = 600;
 const BOTTOM_SLACK = 48;
 const USER_INTENT_MS = 320;
 const TOUCH_DRAG_PX = 10;
@@ -789,13 +791,16 @@ function ScrollingTimeline({
   const items = useMemo(() => thread?.items ?? [], [thread?.items]);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const sentinelRef = useRef<HTMLDivElement>(null);
   const [memory] = useState(() => scrollMemory.get(threadId));
   const initialFollowing = memory ? memory.following : true;
   const followRef = useRef<FollowMode>(initialFollowing ? "following" : "released");
   const atBottomRef = useRef(initialFollowing);
   const restoredRef = useRef(false);
   const prependAnchorRef = useRef<VisibleAnchor | null>(null);
+  const loadingOlderRef = useRef(false);
+  const [stalled, setStalled] = useState(false);
+  const stalledRef = useRef(stalled);
+  stalledRef.current = stalled;
   const backfillPagesRef = useRef(0);
   const backfillingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -929,7 +934,7 @@ function ScrollingTimeline({
   const revealOlder = useCallback(async () => {
     const current = useStore.getState().open[threadId];
     const scroller = scrollerRef.current;
-    if (!current || !scroller) return;
+    if (!current || !scroller || loadingOlderRef.current) return;
     const row = firstRowRef.current;
     if (row > 0) {
       const next = segmentsRef.current[Math.max(0, row - PAGE_ROWS)];
@@ -941,16 +946,34 @@ function ScrollingTimeline({
     }
     if (!current.hasMore || current.loadingOlder) return;
     const start = effectiveStartRef.current;
-    await actions.loadOlder(threadId);
+    const before = current.items.length;
+    loadingOlderRef.current = true;
+    const fetched = await actions.loadOlder(threadId);
+    loadingOlderRef.current = false;
     const currentScroller = scrollerRef.current;
     const after = useStore.getState().open[threadId];
     if (!mountedRef.current || !currentScroller || !after) return;
+    if (!fetched || after.items.length <= before) {
+      setStalled(true);
+      return;
+    }
     const rows = buildRows(after.items, isRunningStatus(after.summary.status), dockRequests).segments;
     const index = rows.findIndex((entry) => last(entry).ordinal >= start);
     if (index <= 0) return;
     prependAnchorRef.current = captureVisibleAnchor(currentScroller);
     setStartOrdinal(first(rows[Math.max(0, index - PAGE_ROWS)]!).ordinal);
   }, [threadId, dockRequests]);
+
+  /** Loads older history before the reader reaches the top, and again after each page while the
+   * top is still within reach: a page of folded tool calls can be only a few pixels tall. Stops
+   * after a failed or empty page, leaving the button to retry. */
+  const continueUpward = useCallback(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller || !restoredRef.current || prependAnchorRef.current || loadingOlderRef.current || stalledRef.current) return;
+    if (followRef.current === "following" && scroller.scrollHeight > scroller.clientHeight + 1) return;
+    if (scroller.scrollTop > Math.max(AUTO_LOAD_PX, scroller.clientHeight)) return;
+    void revealOlder();
+  }, [revealOlder]);
 
   const loaded = !!thread;
 
@@ -1342,18 +1365,10 @@ function ScrollingTimeline({
   }, [enterFollow, isPrimary, pinToBottom]);
 
   useEffect(() => {
-    const sentinel = sentinelRef.current;
-    const scroller = scrollerRef.current;
-    if (!sentinel || !scroller || !canLoadMore) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting) && scroller.scrollTop > 0) void revealOlder();
-      },
-      { root: scroller, rootMargin: "600px 0px 0px 0px" },
-    );
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  }, [canLoadMore, revealOlder]);
+    if (!canLoadMore || stalled) return;
+    const frame = requestAnimationFrame(continueUpward);
+    return () => cancelAnimationFrame(frame);
+  }, [canLoadMore, stalled, continueUpward, loaded, firstRow, segments.length, restoreTick, thread?.loadingOlder]);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -1399,6 +1414,7 @@ function ScrollingTimeline({
               upwardAccumRef.current = 0;
               if (userUp) {
                 commitRelease(el);
+                continueUpward();
               } else {
                 pinToBottom();
               }
@@ -1414,14 +1430,22 @@ function ScrollingTimeline({
           }
           syncAtBottom(nearBottom);
           persistMemory(el, false);
+          if (delta < 0) continueUpward();
         }}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none [overflow-anchor:none] [scrollbar-gutter:stable]"
       >
         <div ref={attachContent} className="mx-auto w-full max-w-(--chat-content-max-width) px-(--workspace-gutter) pt-4 pb-8">
-          <div ref={sentinelRef} />
           {canLoadMore ? (
             <div className="mb-4 flex justify-center">
-              <Button size="xs" variant="ghost-muted" onClick={() => void revealOlder()} disabled={thread?.loadingOlder}>
+              <Button
+                size="xs"
+                variant="ghost-muted"
+                onClick={() => {
+                  setStalled(false);
+                  void revealOlder();
+                }}
+                disabled={thread?.loadingOlder}
+              >
                 {thread?.loadingOlder ? <Spinner className="size-3" /> : null}
                 {thread?.loadingOlder ? t("thread.loadingOlder") : t("thread.loadOlder")}
               </Button>
