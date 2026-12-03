@@ -20,7 +20,13 @@ pub(crate) struct Catalog {
     default_permissions: Option<String>,
     default_approval: Option<String>,
     default_sandbox: Option<String>,
+    default_service_tier: Option<String>,
+    /// Codex's own `fast_mode` feature switch; off hides the speed choice as Codex does.
+    speed_disabled: bool,
 }
+
+/// The tier Codex documents as standard speed.
+const STANDARD_TIER: &str = "default";
 
 impl Catalog {
     pub(crate) async fn load(app: &App, cwd: Option<&Path>) -> Result<Self> {
@@ -40,6 +46,8 @@ impl Catalog {
             let config = &response["config"];
             catalog.default_approval = choice_id(&config["approval_policy"]);
             catalog.default_sandbox = string(config, "sandbox_mode");
+            catalog.default_service_tier = string(config, "service_tier");
+            catalog.speed_disabled = config["features"]["fast_mode"] == false;
             catalog.default_permissions = string(config, "default_permissions").or_else(|| {
                 match catalog.default_sandbox.as_deref()? {
                     "read-only" => Some(":read-only".into()),
@@ -82,6 +90,7 @@ impl Catalog {
                 let id = entry["reasoningEffort"].as_str()?;
                 Some(choice(id, id, string(entry, "description")))
             });
+        let speeds = self.speeds(model);
         let modes = self.modes.iter().filter_map(|entry| {
             let id = entry["mode"].as_str()?;
             Some(choice(id, entry["name"].as_str().unwrap_or(id), None))
@@ -162,6 +171,17 @@ impl Catalog {
                 efforts,
             ),
             option(
+                "serviceTier",
+                "Speed",
+                ConfigCategory::Other,
+                selected,
+                self.default_service_tier
+                    .as_deref()
+                    .or_else(|| model.and_then(|model| model["defaultServiceTier"].as_str()))
+                    .or(Some(STANDARD_TIER)),
+                speeds.into_iter(),
+            ),
+            option(
                 "mode",
                 "Collaboration mode",
                 ConfigCategory::Mode,
@@ -202,6 +222,45 @@ impl Catalog {
         .collect();
         verre_agent_api::normalize_option_danger(&mut options);
         options
+    }
+
+    /// Standard speed plus the service tiers the model offers, named as Codex names them. Empty when
+    /// the model offers none.
+    fn speeds(&self, model: Option<&Value>) -> Vec<ConfigChoice> {
+        let Some(model) = model.filter(|_| !self.speed_disabled) else {
+            return Vec::new();
+        };
+        let mut tiers: Vec<_> = array(&model["serviceTiers"])
+            .iter()
+            .filter_map(|tier| {
+                let id = tier["id"].as_str()?;
+                Some(choice(
+                    id,
+                    tier["name"].as_str().unwrap_or(id),
+                    string(tier, "description"),
+                ))
+            })
+            .collect();
+        if tiers.is_empty() && model.get("serviceTiers").is_none() {
+            tiers = array(&model["additionalSpeedTiers"])
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|id| choice(id, id, None))
+                .collect();
+        }
+        tiers.retain(|tier| tier.value != STANDARD_TIER);
+        if tiers.is_empty() {
+            return tiers;
+        }
+        let configured = self
+            .default_service_tier
+            .as_deref()
+            .filter(|tier| *tier != STANDARD_TIER && !tiers.iter().any(|t| t.value == *tier))
+            .map(|tier| choice(tier, tier, None));
+        std::iter::once(choice(STANDARD_TIER, "Standard", None))
+            .chain(tiers)
+            .chain(configured)
+            .collect()
     }
 
     fn sandbox_modes(&self) -> Vec<&str> {

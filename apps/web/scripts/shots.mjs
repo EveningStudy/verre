@@ -51,6 +51,7 @@ const shots = [
   ["mention-popup", `/new?theme=dark`, desktop, [{ type: "focus", selector: "textarea" }, { type: "text", text: "Explain @comp" }, { type: "wait", ms: 600 }]],
   ["settings-agents", `/settings/agents?theme=dark`, desktop],
   ["settings-agents-narrow", `/settings/agents?theme=light`, { width: 320, height: 900, scale: 2, mobile: true }],
+  ["composer-more-options", `/t/${MAIN}?theme=dark`, desktop, [{ type: "click", selector: 'button[aria-label="More options"]' }, { type: "wait", ms: 400 }]],
   ["usage-overview", `/t/${MAIN}?theme=dark`, desktop, [{ type: "click", selector: 'button[aria-label="Rate limits"]' }, { type: "wait", ms: 400 }]],
   ["settings-custom-agent", `/settings/agents?theme=light`, desktop, [{ type: "click", text: "Add agent" }, { type: "wait", ms: 400 }, { type: "focus", selector: "#custom-name" }, { type: "text", text: "Echo ACP" }, { type: "wait", ms: 300 }]],
   ["signin-device-code", `/new?theme=dark&agent=antigravity`, desktop, [{ type: "click", text: "Sign in with a code" }, { type: "wait", ms: 1500 }]],

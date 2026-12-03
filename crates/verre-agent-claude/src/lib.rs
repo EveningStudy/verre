@@ -374,11 +374,11 @@ impl Agent for ClaudeAgent {
     }
 
     fn resume_option_at_launch(&self, id: &str) -> bool {
-        matches!(id, "effort" | "model" | "mode")
+        matches!(id, "effort" | "model" | "mode" | "speed")
     }
 
     fn retry_option_on_resume(&self, id: &str, error: &AgentError) -> bool {
-        id == "effort"
+        matches!(id, "effort" | "speed")
             && error.code == ErrorCode::BadRequest
             && error.message == "Unsupported control request subtype: apply_flag_settings"
     }

@@ -47,6 +47,24 @@ Permission answers reference the original request ID. Allow-once returns the ori
 
 `result.usage` covers the main agent loop for that turn. The cumulative `result.modelUsage` includes subagents and auxiliary calls. The adapter uses it for the session total when available.
 
+## Native settings in Verre
+
+What a Claude Code user can choose, and where it is in Verre. Verre passes a choice only after
+the user changes it.
+
+| Setting | Claude Code switch | In Verre |
+|---|---|---|
+| Model | `--model`, `set_model`; list from `initialize.models` | Composer model picker |
+| Effort | `--effort`, `apply_flag_settings` `effortLevel`; per model `supportedEffortLevels` | Composer thinking level |
+| Permission mode | `--permission-mode`, `set_permission_mode` | Composer mode |
+| Fast mode | `--settings {"fastMode":true}`, `apply_flag_settings` `fastMode`; per model `supportsFastMode` | Composer → more options → Speed. Print mode needs this opt-in (`fast_mode_disabled_reason: sdk_opt_in_required`). Hidden when Claude reports any other block, unless Fast is already chosen; then the Fast choice shows the reason |
+| Fallback model | `--fallback-model` | Not offered; follows the Claude settings |
+| Thinking off | per model `supportsThinkingOff` | Not offered |
+
+`node scripts/check-native-options.mjs claude` compares the installed `claude --help` flags and
+the model fields of `initialize` with the decision recorded for each. Run it after Claude Code
+updates; a new flag or model field fails the check until it is recorded there.
+
 ## History and contract gaps
 
 Claude Code 2.1.330 supports `--resume <source-id> --fork-session --resume-session-at <assistant-uuid> --session-id <new-id>` and includes the selected transcript entry in the fork. Verre uses the last main-thread assistant entry's UUID at each turn boundary in live sessions and history.

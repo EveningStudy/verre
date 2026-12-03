@@ -68,6 +68,27 @@ after exit. The test now also checks the associated command item and prints a
 trimmed approval envelope on failure. Those diagnostics are pending a future
 live run.
 
+## Native settings in Verre
+
+What a Codex user can choose, and where it is in Verre. Verre passes a choice to Codex only
+after the user changes it.
+
+| Setting | Codex field | In Verre |
+|---|---|---|
+| Model | `model` | Composer model picker |
+| Reasoning effort | `effort`, per model `supportedReasoningEfforts` | Composer thinking level |
+| Speed | `serviceTier`, per model `serviceTiers` | Composer → more options → Speed. Standard sends `default`; the other choices and their names come from the model. Hidden for models without tiers and when the Codex `fast_mode` feature is off |
+| Collaboration mode | `collaborationMode`, `collaborationMode/list` | Composer mode |
+| Sandbox profile | `permissions`, `permissionProfile/list` | Composer mode |
+| Approval policy | `approvalPolicy` | Composer approval slot |
+| Sandbox (Codex without profiles) | `sandbox`, `sandboxPolicy` | Composer mode |
+| Reasoning summary | `summary` | Not offered; follows `model_reasoning_summary` in the Codex config |
+| Approval reviewer | `approvalsReviewer` | Not offered; approvals stay with the user |
+
+`node scripts/check-native-options.mjs codex` compares the installed app-server schema with the
+decision recorded for every request and model field. Run it after Codex updates; a new field
+fails the check until it is recorded there.
+
 ## Contract gaps
 
 - `Agent::authenticate` returns only success or error. The browser-based

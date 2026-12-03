@@ -120,7 +120,10 @@ fn app_server() {
                 json!({"requirements": {"allowedLoginMethods": ["chatgpt"]}})
             }
             "model/list" if params["cursor"] == "next-model" => {
-                json!({"data": [fake_model("alternative", false, "high")]})
+                let mut model = fake_model("alternative", false, "high");
+                model["serviceTiers"] =
+                    json!([{"id": "priority", "name": "Fast", "description": "2x speed"}]);
+                json!({"data": [model]})
             }
             "model/list" => {
                 json!({"data": [fake_model("fixture", true, "low")], "nextCursor": "next-model"})
@@ -147,7 +150,7 @@ fn app_server() {
                 } else {
                     assert_eq!(
                         params,
-                        &json!({"cwd": cwd, "model": "alternative",
+                        &json!({"cwd": cwd, "model": "alternative", "serviceTier": "priority",
                             "permissions": ":danger-full-access", "approvalPolicy": "never"})
                     );
                 }
@@ -357,6 +360,13 @@ fn app_server() {
                 ));
                 json!({})
             }
+            "thread/settings/update" if params.get("serviceTier").is_some() => {
+                assert_eq!(
+                    params,
+                    &json!({"threadId": "thread-1", "serviceTier": "priority"})
+                );
+                json!({})
+            }
             "thread/settings/update" => {
                 assert_eq!(
                     params,
@@ -407,9 +417,28 @@ async fn test_adapter() {
         .find(|option| option.id == "effort")
         .unwrap();
     assert_eq!(effort.choices[0].value, "high");
+    let speed = preview
+        .options
+        .iter()
+        .find(|option| option.id == "serviceTier")
+        .unwrap();
+    assert_eq!(speed.current_value, "default");
+    assert_eq!(
+        speed
+            .choices
+            .iter()
+            .map(|choice| (choice.value.as_str(), choice.name.as_str()))
+            .collect::<Vec<_>>(),
+        [("default", "Standard"), ("priority", "Fast")]
+    );
+    assert_eq!(speed.choices[1].description.as_deref(), Some("2x speed"));
     assert!(options
         .iter()
         .any(|option| option.id == "model" && option.choices.len() == 2));
+    assert!(
+        options.iter().all(|option| option.id != "serviceTier"),
+        "a model without service tiers offers no speed choice"
+    );
     assert!(options.iter().any(|option| option.id == "permissions"
         && option.current_value == ":read-only"
         && option.choices.len() == 2
@@ -498,6 +527,7 @@ async fn test_adapter() {
                     ("permissions".into(), ":danger-full-access".into()),
                     ("approvalPolicy".into(), "never".into()),
                     ("effort".into(), "high".into()),
+                    ("serviceTier".into(), "priority".into()),
                 ]
                 .into(),
                 content: vec![text("third")],
@@ -573,10 +603,15 @@ async fn test_adapter() {
     assert!(options
         .iter()
         .any(|option| option.id == "permissions" && option.current_value == ":read-only"));
+    assert!(first.set_option("serviceTier", "priority").await.is_err());
     let options = first.set_option("model", "alternative").await.unwrap();
     assert!(options
         .iter()
         .any(|option| option.id == "effort" && option.current_value == "high"));
+    let options = first.set_option("serviceTier", "priority").await.unwrap();
+    assert!(options
+        .iter()
+        .any(|option| option.id == "serviceTier" && option.current_value == "priority"));
     let options = first.set_option("mode", "plan").await.unwrap();
     assert!(options
         .iter()

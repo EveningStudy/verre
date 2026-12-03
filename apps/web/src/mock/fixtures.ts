@@ -157,6 +157,14 @@ export const agentOptions: Record<string, { options: ConfigOption[]; commands: S
           choice("never", "Never ask", "Run commands and edits without approval prompts", null, true),
         ],
       },
+      {
+        id: "serviceTier",
+        name: "Speed",
+        description: null,
+        category: "other",
+        currentValue: "default",
+        choices: [choice("default", "Standard"), choice("priority", "Fast", "2x speed, increased usage")],
+      },
     ],
     commands: [
       { name: "review", description: "Review my current changes", inputHint: null },
