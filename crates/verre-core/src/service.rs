@@ -1052,7 +1052,7 @@ impl Core {
         let (updated, (voice_changed, replacement)) =
             self.home
                 .update_settings(params.patch, |previous, current| {
-                    crate::voice::validate_settings(&current.voice)?;
+                    crate::voice::validate_settings(&previous.voice, &current.voice)?;
                     let voice_changed =
                         crate::voice::engine_changed(&previous.voice, &current.voice);
                     let replacement = agents_changed

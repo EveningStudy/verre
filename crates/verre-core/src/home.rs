@@ -43,6 +43,9 @@ pub(crate) struct State {
     /// The remote connection started from Settings, kept until the user stops it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteSetParams>,
+    /// The address local network access was turned on at, so it resumes only on that network.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lan_address: Option<String>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -58,6 +61,9 @@ pub(crate) struct AgentState {
 pub(crate) struct Device {
     #[serde(rename = "tokenHash", alias = "secret")]
     pub token_hash: String,
+    /// Paired over the unencrypted local network, so the session is accepted only there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lan: bool,
     pub details: RemoteDevice,
 }
 

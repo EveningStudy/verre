@@ -207,7 +207,7 @@ async fn check_origin(
         return StatusCode::FORBIDDEN.into_response();
     };
     let kind = if lan {
-        if !state.auth.lan_allows(&host) {
+        if !state.auth.allows(&host, true) {
             return StatusCode::FORBIDDEN.into_response();
         }
         RequestHost::Lan(host.clone())
@@ -216,7 +216,7 @@ async fn check_origin(
         "localhost" | "127.0.0.1" | "[::1]"
     ) {
         RequestHost::Local
-    } else if state.auth.allows(&host) {
+    } else if state.auth.allows(&host, false) {
         RequestHost::Remote(host.clone())
     } else {
         return StatusCode::FORBIDDEN.into_response();

@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     net::{IpAddr, SocketAddr},
-    sync::RwLock,
+    sync::{OnceLock, RwLock},
     time::{Duration, Instant},
 };
 
@@ -21,7 +21,7 @@ use verre_proto::rpc::{
 };
 
 use super::{
-    lan::LanServer,
+    lan::{self, LanServer},
     tailscale::{Serve, Tailscale},
     HttpState, RequestHost,
 };
@@ -39,9 +39,12 @@ const RESUME_ATTEMPTS: usize = 6;
 const RESUME_RETRY: Duration = Duration::from_secs(10);
 
 pub(super) struct Auth {
-    tailscale: Option<Tailscale>,
+    tailscale: OnceLock<Tailscale>,
     serve: AsyncMutex<Option<Serve>>,
     lan: AsyncMutex<Option<LanServer>>,
+    /// Serializes remote access changes with remembering them, so a resume at launch cannot undo
+    /// what the user did in the meantime.
+    transition: AsyncMutex<()>,
     remote: RwLock<Remote>,
     changes: watch::Sender<()>,
 }
@@ -113,11 +116,15 @@ impl Remote {
             .map(|authority| format!("http://{authority}"))
     }
 
-    fn allows(&self, host: &Authority) -> bool {
+    /// Whether requests for host are served, on the LAN listener when lan is set and through the
+    /// loopback listener otherwise.
+    fn allows(&self, host: &Authority, lan: bool) -> bool {
+        if lan {
+            return self.lan.as_ref() == Some(host);
+        }
         self.external
             .as_ref()
             .is_some_and(|origin| &origin.authority == host)
-            || self.lan.as_ref() == Some(host)
             || self.tailscale.serve_url.as_deref().is_some_and(|url| {
                 url.trim_start_matches("https://")
                     .eq_ignore_ascii_case(host.as_str())
@@ -134,6 +141,7 @@ pub(super) enum Client {
         id: String,
         token_hash: String,
         authority: Authority,
+        lan: bool,
     },
 }
 
@@ -156,13 +164,13 @@ impl Client {
                 id,
                 token_hash,
                 authority,
+                lan,
             } => {
-                state.auth.allows(authority)
+                state.auth.remote.read().unwrap().allows(authority, *lan)
                     && state.core.home.read_state(|state| {
-                        state
-                            .devices
-                            .get(id)
-                            .is_some_and(|device| equal(&device.token_hash, token_hash))
+                        state.devices.get(id).is_some_and(|device| {
+                            device.lan == *lan && equal(&device.token_hash, token_hash)
+                        })
                     })
             }
         }
@@ -177,12 +185,13 @@ impl Client {
             id,
             token_hash,
             authority,
+            lan,
         } = self
         else {
             return;
         };
         let remote = state.auth.remote.read().unwrap();
-        if !remote.allows(authority) {
+        if !remote.allows(authority, *lan) {
             return;
         }
         let timestamp = now();
@@ -225,11 +234,14 @@ impl Client {
 
 impl Auth {
     pub(super) fn new() -> Self {
-        let tailscale = Tailscale::find();
+        let tailscale = OnceLock::new();
+        if let Some(found) = Tailscale::find() {
+            let _ = tailscale.set(found);
+        }
         Self {
             remote: RwLock::new(Remote {
                 tailscale: TailscaleStatus {
-                    installed: tailscale.is_some(),
+                    installed: tailscale.get().is_some(),
                     running: false,
                     dns_name: None,
                     https_ready: false,
@@ -245,20 +257,27 @@ impl Auth {
             tailscale,
             serve: AsyncMutex::new(None),
             lan: AsyncMutex::new(None),
+            transition: AsyncMutex::new(()),
             changes: watch::channel(()).0,
         }
+    }
+
+    /// Tailscale may be installed while Verre runs, so a miss is looked up again.
+    fn tailscale(&self) -> Option<&Tailscale> {
+        if self.tailscale.get().is_none() {
+            if let Some(found) = Tailscale::find() {
+                let _ = self.tailscale.set(found);
+            }
+        }
+        self.tailscale.get()
     }
 
     pub(super) fn changes(&self) -> watch::Receiver<()> {
         self.changes.subscribe()
     }
 
-    pub(super) fn allows(&self, host: &Authority) -> bool {
-        self.remote.read().unwrap().allows(host)
-    }
-
-    pub(super) fn lan_allows(&self, host: &Authority) -> bool {
-        self.remote.read().unwrap().lan.as_ref() == Some(host)
+    pub(super) fn allows(&self, host: &Authority, lan: bool) -> bool {
+        self.remote.read().unwrap().allows(host, lan)
     }
 
     pub(super) fn enable_remote_proxy(&self, origin: &str) -> Result<()> {
@@ -312,7 +331,7 @@ impl Auth {
 
     pub(super) async fn refresh(&self, state: &HttpState) {
         let mut serve = self.serve.lock().await;
-        if let Some(tailscale) = &self.tailscale {
+        if let Some(tailscale) = self.tailscale() {
             let mut status = tailscale.status().await;
             self.reap_serve(state, &mut serve);
             if let Some(entry) = serve.as_ref().filter(|_| status.running) {
@@ -327,7 +346,24 @@ impl Auth {
         }
     }
 
-    pub(super) async fn set(&self, state: &HttpState, params: RemoteSetParams) -> Result<()> {
+    /// Applies a remote access change the user made and remembers it for the next launch.
+    pub(super) async fn change(&self, state: &HttpState, params: RemoteSetParams) -> Result<()> {
+        let _transition = self.transition.lock().await;
+        self.set(state, params.clone()).await?;
+        let lan_address = self
+            .remote
+            .read()
+            .unwrap()
+            .lan
+            .as_ref()
+            .map(|authority| authority.host().to_owned());
+        state.core.home.change_state(|home| {
+            home.remote = params.enabled.then_some(params);
+            home.lan_address = lan_address;
+        })
+    }
+
+    async fn set(&self, state: &HttpState, params: RemoteSetParams) -> Result<()> {
         let methods = [
             params.tailscale_serve,
             params.external_url.is_some(),
@@ -340,10 +376,18 @@ impl Auth {
             Some(url) => Some(ExternalOrigin::parse(url)?),
             None => None,
         };
+        let keep_serve = params.enabled && params.tailscale_serve;
+        let keep_lan = params.enabled && params.lan;
         let mut serve = self.serve.lock().await;
         let mut lan = self.lan.lock().await;
         self.reap_serve(state, &mut serve);
-        if params.enabled && params.lan && lan.is_none() {
+        let tailscale = self.tailscale();
+        let mut status = match tailscale {
+            Some(tailscale) => tailscale.status().await,
+            None => self.remote.read().unwrap().tailscale.clone(),
+        };
+        // Bring the chosen method up before taking the others down, so a failure changes nothing.
+        if keep_lan && lan.is_none() {
             let router = state
                 .lan_router
                 .lock()
@@ -352,33 +396,8 @@ impl Auth {
                 .ok_or_else(|| bad_request("Verre is not serving"))?;
             *lan = Some(LanServer::start(router, state.address.port()).await?);
         }
-        if !params.enabled {
-            let mut remote = self.remote.write().unwrap();
-            remote.pairing = None;
-            remote.tailscale.serve_url = None;
-            remote.external = None;
-            remote.lan = None;
-            self.changes.send_replace(());
-        }
-        if !params.enabled || !params.tailscale_serve {
-            if let Some(owned) = serve.take() {
-                owned.process.kill().await.map_err(crate::internal)?;
-            }
-        }
-        if !params.enabled || !params.lan {
-            if let Some(owned) = lan.take() {
-                owned.stop().await;
-            }
-        }
-        let mut status = match &self.tailscale {
-            Some(tailscale) => tailscale.status().await,
-            None => self.remote.read().unwrap().tailscale.clone(),
-        };
-        if params.enabled && params.tailscale_serve {
-            let tailscale = self
-                .tailscale
-                .as_ref()
-                .ok_or_else(|| bad_request("Tailscale CLI not found"))?;
+        if keep_serve {
+            let tailscale = tailscale.ok_or_else(|| bad_request("Tailscale CLI not found"))?;
             let dns = status
                 .dns_name
                 .as_deref()
@@ -388,22 +407,41 @@ impl Auth {
             if serve.is_none() {
                 *serve = Some(tailscale.start(dns, state.address).await?);
             }
-            status.serve_url = serve.as_ref().map(|entry| entry.url.clone());
         }
-        let lan = lan.as_ref().map(|server| server.authority.clone());
-        let mut remote = self.remote.write().unwrap();
-        if remote.tailscale.serve_url != status.serve_url
-            || remote.external.as_ref().map(|origin| &origin.url)
-                != external.as_ref().map(|origin| &origin.url)
-            || remote.lan != lan
+        status.serve_url = serve
+            .as_ref()
+            .filter(|_| keep_serve)
+            .map(|entry| entry.url.clone());
+        let lan_authority = lan
+            .as_ref()
+            .filter(|_| keep_lan)
+            .map(|server| server.authority.clone());
         {
-            remote.pairing = None;
+            let mut remote = self.remote.write().unwrap();
+            if remote.tailscale.serve_url != status.serve_url
+                || remote.external.as_ref().map(|origin| &origin.url)
+                    != external.as_ref().map(|origin| &origin.url)
+                || remote.lan != lan_authority
+            {
+                remote.pairing = None;
+            }
+            remote.tailscale = status;
+            remote.external = external;
+            remote.lan = lan_authority;
+            remote.resume_error = None;
+            self.changes.send_replace(());
         }
-        remote.tailscale = status;
-        remote.external = external;
-        remote.lan = lan;
-        remote.resume_error = None;
-        self.changes.send_replace(());
+        // Clients of the methods that went away are already rejected; now stop serving them.
+        if !keep_lan {
+            if let Some(owned) = lan.take() {
+                owned.stop().await;
+            }
+        }
+        if !keep_serve {
+            if let Some(owned) = serve.take() {
+                owned.process.kill().await.map_err(crate::internal)?;
+            }
+        }
         Ok(())
     }
 
@@ -415,12 +453,23 @@ impl Auth {
             if attempt > 0 {
                 tokio::time::sleep(RESUME_RETRY).await;
             }
-            let params = state.core.home.read_state(|home| home.remote.clone());
+            let _transition = self.transition.lock().await;
+            let (params, lan_address) = state
+                .core
+                .home
+                .read_state(|home| (home.remote.clone(), home.lan_address.clone()));
             let Some(params) = params.filter(|_| state.core.home.settings().remote_resume) else {
                 return;
             };
             if self.remote.read().unwrap().enabled() {
                 return;
+            }
+            if params.lan && lan::address().is_some_and(|ip| Some(ip.to_string()) != lan_address) {
+                failure = Some(
+                    "This computer is on a different network than when local network access was turned on"
+                        .to_owned(),
+                );
+                break;
             }
             match self.set(state, params).await {
                 Ok(()) => {
@@ -468,6 +517,7 @@ impl Auth {
                     id: id.into(),
                     token_hash: device_token_hash(token),
                     authority: authority.clone(),
+                    lan: matches!(host, RequestHost::Lan(_)),
                 }
             }
         };
@@ -501,6 +551,7 @@ impl Auth {
         request: PairRequest,
         peer: IpAddr,
         authority: &Authority,
+        lan: bool,
     ) -> Result<Option<String>> {
         let name = request.device_name.trim();
         if name.is_empty() || name.chars().count() > 100 {
@@ -512,7 +563,7 @@ impl Auth {
             .map(parse_proposed_session)
             .transpose()?;
         let mut remote = self.remote.write().unwrap();
-        if !remote.allows(authority) {
+        if !remote.allows(authority, lan) {
             return Err(AgentError::new(
                 ErrorCode::Unauthorized,
                 "Remote access is disabled",
@@ -524,7 +575,7 @@ impl Auth {
                 state
                     .devices
                     .get(id)
-                    .is_some_and(|device| equal(&device.token_hash, &hash))
+                    .is_some_and(|device| device.lan == lan && equal(&device.token_hash, &hash))
             }) {
                 return Ok(request.proposed_session);
             }
@@ -564,6 +615,7 @@ impl Auth {
         };
         let device = Device {
             token_hash: device_token_hash(&token),
+            lan,
             details: RemoteDevice {
                 id: id.clone(),
                 name: name.into(),
@@ -643,7 +695,7 @@ pub(super) async fn pair(
     headers: HeaderMap,
     Json(request): Json<PairRequest>,
 ) -> Response {
-    let (authority, peer) = match host {
+    let (authority, peer, lan) = match host {
         RequestHost::Remote(authority) => {
             let forwarded = headers
                 .get_all("x-forwarded-for")
@@ -652,14 +704,14 @@ pub(super) async fn pair(
                 .and_then(|header| header.to_str().ok())
                 .and_then(|value| value.rsplit(',').next())
                 .and_then(|value| value.trim().parse().ok());
-            (authority, forwarded.unwrap_or(peer.ip()))
+            (authority, forwarded.unwrap_or(peer.ip()), false)
         }
-        RequestHost::Lan(authority) => (authority, peer.ip()),
+        RequestHost::Lan(authority) => (authority, peer.ip(), true),
         RequestHost::Local => return StatusCode::FORBIDDEN.into_response(),
     };
     match state
         .auth
-        .exchange(&state.core.home, request, peer, &authority)
+        .exchange(&state.core.home, request, peer, &authority, lan)
     {
         Ok(Some(token)) => {
             state.core.publish(ServerEvent::RemoteUpdated {
@@ -805,6 +857,7 @@ mod tests {
                 },
                 peer(host),
                 &authority,
+                false,
             )
         };
         for host in 1..=u8::try_from(PAIR_GLOBAL_LIMIT / PAIR_PEER_LIMIT).unwrap() {

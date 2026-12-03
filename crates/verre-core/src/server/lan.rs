@@ -64,18 +64,21 @@ impl LanServer {
 }
 
 /// The private IPv4 address of the interface that carries the default route.
-fn address() -> Option<Ipv4Addr> {
-    if let Some(ip) = env::var("VERRE_TEST_LAN_ADDRESS")
+pub(super) fn address() -> Option<Ipv4Addr> {
+    let ip = match env::var("VERRE_TEST_LAN_ADDRESS")
         .ok()
         .and_then(|value| value.parse().ok())
     {
-        return Some(ip);
-    }
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    // Connecting a UDP socket only picks a route; nothing is sent to this documentation address.
-    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-    match socket.local_addr().ok()?.ip() {
-        IpAddr::V4(ip) if ip.is_private() => Some(ip),
-        _ => None,
-    }
+        Some(ip) => ip,
+        None => {
+            let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+            // Connecting a UDP socket only picks a route; nothing is sent to this documentation address.
+            socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+            match socket.local_addr().ok()?.ip() {
+                IpAddr::V4(ip) => ip,
+                IpAddr::V6(_) => return None,
+            }
+        }
+    };
+    (ip.is_private() || ip.is_loopback()).then_some(ip)
 }

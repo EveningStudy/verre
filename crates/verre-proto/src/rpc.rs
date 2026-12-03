@@ -988,6 +988,8 @@ pub struct VoiceStatus {
     pub error: Option<String>,
     pub active_model_id: String,
     pub models: Vec<VoiceModelInfo>,
+    /// The active engine accepts `VoiceSettings.language`; otherwise it always detects the language.
+    pub language_hint: bool,
     /// Transcripts go through `voice.cleanup` before they are inserted.
     pub cleanup: bool,
 }

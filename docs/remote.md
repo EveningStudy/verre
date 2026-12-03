@@ -31,7 +31,8 @@ For a phone on the same Wi-Fi as the computer, with nothing else to install. Cli
 - The connection is plain HTTP and **not encrypted**: anyone on the same network can read the traffic. Use it only on networks you trust, such as at home. The pairing code still keeps other devices from taking control.
 - Phone browsers allow the microphone only over HTTPS, so voice input is unavailable over the local network.
 - Verre listens on the computer's private IPv4 address only (the interface that carries its internet route, same port as the desktop app when free). Windows asks about the firewall the first time; allow private networks.
-- If the computer's address changes (another Wi-Fi network, a new DHCP lease), stop and start local network access again, and reopen the new address on the phone.
+- If the computer's address changes (another Wi-Fi network, a new DHCP lease), stop and start local network access again, and reopen the new address on the phone. **Resume remote access at launch** brings local network access back only at the address it was turned on at.
+- A phone paired over the local network works only there. To use Tailscale or a reverse proxy from it, pair it again over that connection.
 - Away from home, use Tailscale instead.
 
 ## Your own HTTPS reverse proxy

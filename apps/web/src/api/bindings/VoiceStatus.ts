@@ -7,6 +7,10 @@ export type VoiceStatus = { supported: boolean, installed: boolean, installing: 
  */
 mode: string, modelName: string, downloadBytes: number, installedBytes: number, error: string | null, activeModelId: string, models: Array<VoiceModelInfo>, 
 /**
+ * The active engine accepts `VoiceSettings.language`; otherwise it always detects the language.
+ */
+languageHint: boolean, 
+/**
  * Transcripts go through `voice.cleanup` before they are inserted.
  */
 cleanup: boolean, };

@@ -392,6 +392,7 @@ export class MockTransport implements Transport {
       error: null,
       activeModelId,
       models,
+      languageHint: !!this.settings.voice.endpointUrl || activeModelId !== "qwen3-asr",
       cleanup: !!this.settings.voice.cleanupUrl,
     };
   }

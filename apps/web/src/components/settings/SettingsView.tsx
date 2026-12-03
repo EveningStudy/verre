@@ -582,9 +582,11 @@ function VoiceSection() {
       <div>
         <SubTitle first>{t("voice.recognition")}</SubTitle>
         <Group>
-          <Row label={t("voice.language")} labelId="voice-language">
-            <VoiceLanguageSelect value={settings?.voice.language ?? null} disabled={!editable} onChange={(language) => void saveVoice({ language })} />
-          </Row>
+          {voice?.languageHint ? (
+            <Row label={t("voice.language")} labelId="voice-language">
+              <VoiceLanguageSelect value={settings?.voice.language ?? null} disabled={!editable} onChange={(language) => void saveVoice({ language })} />
+            </Row>
+          ) : null}
           <Row label={t("voice.developerTerms")} hint={t("voice.developerTermsHint")}>
             <Switch
               checked={settings?.voice.developerTerms ?? true}

@@ -16,15 +16,19 @@ the user's own Tailscale network (`tailscale serve`), a reverse proxy the user
 runs, or the local network. Only local network access adds a listener: it binds
 the computer's private IPv4 address (never `0.0.0.0` or a public address),
 serves plain HTTP, and is meant for trusted networks only. Requests on that
-listener are never treated as local, whatever their `Host` header says. Every
-request requires the local token or a paired-device bearer session token
-(`Authorization: Bearer` on HTTP and `app.hello` on WebSocket; Verre sets no
-cookies). Remote access turns itself back on at launch only when the user
-enabled **Resume remote access at launch** and it was on when Verre last quit.
+listener are never treated as local, whatever their `Host` header says, and a
+device paired there is accepted only there, because its session crossed the
+network unencrypted. Every request requires the local token or a paired-device
+bearer session token (`Authorization: Bearer` on HTTP and `app.hello` on
+WebSocket; Verre sets no cookies). Remote access turns itself back on at launch
+only when the user enabled **Resume remote access at launch** and it was on when
+Verre last quit; local network access resumes only at the address it was turned
+on at.
 
 Voice input stays on the machine unless the user sets a transcription or
 cleanup endpoint under Settings → Voice; Verre then sends the recording or the
-transcript to that URL and nowhere else. Endpoint URLs cannot carry credentials.
+transcript to that URL and nowhere else. Endpoint URLs cannot carry credentials,
+and redirects from them are not followed.
 
 ## Local data & raw wire logs (`~/.verre`)
 
