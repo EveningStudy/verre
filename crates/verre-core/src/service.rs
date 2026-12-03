@@ -822,7 +822,7 @@ impl Core {
         let cache_cwd = self.option_cache_cwd(cwd.as_deref());
         let info = self.agent_info(agent.id()).await?;
         let selected = params.selected.unwrap_or_default();
-        let version = info.version;
+        let version = options_version(info.version.as_deref());
         let key = option_key(
             agent.id(),
             version.as_deref(),
@@ -962,7 +962,8 @@ impl Core {
                         BTreeMap<String, String>,
                     ) = serde_json::from_str(key).ok()?;
                     (agent == summary.agent_id).then(|| {
-                        let current = info.is_none_or(|info| info.version == version);
+                        let current = info
+                            .is_none_or(|info| options_version(info.version.as_deref()) == version);
                         (current, cwd == summary.cwd, choices, value)
                     })
                 })
@@ -1023,7 +1024,7 @@ impl Core {
         cwd: &Path,
         mut options: verre_agent_api::AgentOptions,
     ) -> Result<()> {
-        let version = self.agent_info(agent_id).await?.version;
+        let version = options_version(self.agent_info(agent_id).await?.version.as_deref());
         let cache_cwd = self.option_cache_cwd(Some(cwd));
         let key = option_key(
             agent_id,
@@ -1642,6 +1643,12 @@ impl Core {
             .install(Arc::new(move |event| core.publish(event)))
             .await
     }
+}
+
+/// Cached options are keyed by the agent's version and Verre's own, because an adapter can report
+/// different options after Verre updates.
+fn options_version(agent: Option<&str>) -> Option<String> {
+    agent.map(|agent| format!("{agent} verre/{}", env!("CARGO_PKG_VERSION")))
 }
 
 fn option_key(

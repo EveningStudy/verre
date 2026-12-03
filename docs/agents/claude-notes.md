@@ -57,7 +57,7 @@ the user changes it.
 | Model | `--model`, `set_model`; list from `initialize.models` | Composer model picker |
 | Effort | `--effort`, `apply_flag_settings` `effortLevel`; per model `supportedEffortLevels` | Composer thinking level |
 | Permission mode | `--permission-mode`, `set_permission_mode` | Composer mode |
-| Fast mode | `--settings {"fastMode":true}`, `apply_flag_settings` `fastMode`; per model `supportsFastMode` | Composer → more options → Speed. Print mode needs this opt-in (`fast_mode_disabled_reason: sdk_opt_in_required`). Hidden when Claude reports any other block, unless Fast is already chosen; then the Fast choice shows the reason |
+| Fast mode | `apply_flag_settings` `fastMode`, right after `initialize` or when changed; per model `supportsFastMode` | Composer → more options → Speed. Print mode needs this opt-in (`fast_mode_disabled_reason: sdk_opt_in_required`). Hidden when Claude reports any other block, unless Fast is already chosen; then the Fast choice shows the reason |
 | Fallback model | `--fallback-model` | Not offered; follows the Claude settings |
 | Thinking off | per model `supportsThinkingOff` | Not offered |
 

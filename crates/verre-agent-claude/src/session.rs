@@ -154,7 +154,10 @@ impl ClaudeSession {
                 "model" => ("--model", value.clone()),
                 "mode" => ("--permission-mode", value.clone()),
                 "effort" => ("--effort", value.clone()),
-                "speed" => ("--settings", json!({"fastMode": fast(value)?}).to_string()),
+                "speed" => {
+                    fast(value)?;
+                    continue;
+                }
                 _ => return Err(bad_request(format!("Unknown Claude option: {key}"))),
             };
             spec.args.push(flag.into());
@@ -188,12 +191,30 @@ impl ClaudeSession {
         let reply = self
             .control(json!({"subtype":"initialize"}), Duration::from_secs(60))
             .await?;
-        let mut state = self.state.lock().unwrap();
-        if let Some(mode) = string(&reply, "current_permission_mode") {
-            state.mode = mode.into();
+        let speed = {
+            let mut state = self.state.lock().unwrap();
+            if let Some(mode) = string(&reply, "current_permission_mode") {
+                state.mode = mode.into();
+            }
+            state.commands = slash_commands(&reply["commands"]);
+            state.initialize = reply;
+            (!state.speed.is_empty()).then(|| state.speed.clone())
+        };
+        // Claude has no launch flag for fast mode other than `--settings`, which Verre never passes.
+        if let Some(speed) = speed {
+            let applied = self
+                .control(
+                    json!({"subtype":"apply_flag_settings","settings":{"fastMode":fast(&speed)?}}),
+                    Duration::from_secs(15),
+                )
+                .await;
+            if let Err(error) = applied {
+                if !error.message.starts_with("Unsupported control request") {
+                    return Err(error);
+                }
+            }
         }
-        state.commands = slash_commands(&reply["commands"]);
-        state.initialize = reply;
+        let state = self.state.lock().unwrap();
         self.emit(SessionEvent::Options(state.options()));
         self.emit(SessionEvent::Commands(state.commands.clone()));
         Ok(())

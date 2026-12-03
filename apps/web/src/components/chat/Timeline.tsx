@@ -952,8 +952,8 @@ function ScrollingTimeline({
     loadingOlderRef.current = false;
     const currentScroller = scrollerRef.current;
     const after = useStore.getState().open[threadId];
-    if (!mountedRef.current || !currentScroller || !after) return;
-    if (!fetched || after.items.length <= before) {
+    if (!mountedRef.current || !currentScroller || !after || fetched === "skipped") return;
+    if (fetched === "failed" || after.items.length <= before) {
       setStalled(true);
       return;
     }
@@ -974,6 +974,8 @@ function ScrollingTimeline({
     if (scroller.scrollTop > Math.max(AUTO_LOAD_PX, scroller.clientHeight)) return;
     void revealOlder();
   }, [revealOlder]);
+  const continueUpwardRef = useRef(continueUpward);
+  continueUpwardRef.current = continueUpward;
 
   const loaded = !!thread;
 
@@ -1200,6 +1202,7 @@ function ScrollingTimeline({
     if (!content || !scroller) return;
     const observer = new ResizeObserver(() => {
       if (!scroller.isConnected || !content.isConnected || !restoredRef.current || prependAnchorRef.current) return;
+      requestAnimationFrame(() => continueUpwardRef.current());
       if (followRef.current === "following") {
         if (!pointerScrollRef.current) pinToBottom();
         return;

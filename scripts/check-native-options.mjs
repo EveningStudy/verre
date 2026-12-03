@@ -65,6 +65,23 @@ const CODEX_REQUEST_FIELDS = {
   turnTrigger: "unused: analytics",
 };
 
+// The fields Verre sends or reads in each request; losing one from that request is a break.
+const CODEX_REQUIRED = {
+  ThreadStartParams: ["approvalPolicy", "cwd", "model", "permissions", "sandbox", "serviceTier"],
+  ThreadResumeParams: ["excludeTurns", "initialTurnsPage", "threadId"],
+  TurnStartParams: ["collaborationMode", "effort", "input", "threadId"],
+  ThreadSettingsUpdateParams: [
+    "approvalPolicy",
+    "collaborationMode",
+    "effort",
+    "model",
+    "permissions",
+    "sandboxPolicy",
+    "serviceTier",
+    "threadId",
+  ],
+};
+
 const CODEX_MODEL_FIELDS = {
   additionalSpeedTiers: "verre",
   availabilityNux: "unused",
@@ -144,7 +161,7 @@ const CLAUDE_FLAGS = {
   "--safe-mode": "unused: would drop the user's customizations",
   "--session-id": "verre",
   "--setting-sources": "unused: would drop settings sources",
-  "--settings": "verre: carries the fast mode choice",
+  "--settings": "never: would add settings the user did not write; fast mode uses apply_flag_settings",
   "--strict-mcp-config": "unused",
   "--system-prompt": "never: zero injection",
   "--system-prompt-snapshot": "unused",
@@ -193,12 +210,18 @@ function codex() {
     run("codex", ["app-server", "generate-json-schema", "--experimental", "--out", dir]);
     const schema = JSON.parse(readFileSync(join(dir, "codex_app_server_protocol.v2.schemas.json"), "utf8"));
     const fields = (name) => Object.keys(schema.definitions?.[name]?.properties ?? {});
-    const request = new Set(
-      ["ThreadStartParams", "ThreadResumeParams", "TurnStartParams", "ThreadSettingsUpdateParams"].flatMap(fields),
-    );
+    const request = new Set(Object.keys(CODEX_REQUIRED).flatMap(fields));
     const version = run("codex", ["--version"]).trim();
     console.log(version);
-    return compare("Codex request", request, CODEX_REQUEST_FIELDS) + compare("Codex model", new Set(fields("Model")), CODEX_MODEL_FIELDS);
+    let problems = 0;
+    for (const [name, required] of Object.entries(CODEX_REQUIRED)) {
+      const present = new Set(fields(name));
+      for (const field of required.filter((field) => !present.has(field))) {
+        console.log(`GONE  Codex ${name}.${field}: Verre uses it there; update the adapter`);
+        problems += 1;
+      }
+    }
+    return problems + compare("Codex request", request, CODEX_REQUEST_FIELDS) + compare("Codex model", new Set(fields("Model")), CODEX_MODEL_FIELDS);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -213,13 +236,17 @@ function executable(name) {
 
 async function claudeModels(cwd) {
   const program = executable("claude");
+  if (process.platform === "win32" && !/\.exe$/i.test(program)) {
+    throw new Error(`Run the check with the native claude.exe; ${program} is a wrapper that could outlive the check`);
+  }
   const child = spawn(program, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"], {
     cwd,
-    shell: !/\.exe$/i.test(program) && process.platform === "win32",
     windowsHide: true,
     stdio: ["pipe", "pipe", "ignore"],
   });
   const exited = once(child, "exit");
+  const timers = [];
+  const after = (ms, value) => new Promise((resolve) => timers.push(setTimeout(() => resolve(value), ms)));
   try {
     const reply = new Promise((resolve) => {
       createInterface({ input: child.stdout }).on("line", (line) => {
@@ -230,16 +257,17 @@ async function claudeModels(cwd) {
       });
     });
     child.stdin.write(`${JSON.stringify({ type: "control_request", request_id: "verre-check", request: { subtype: "initialize" } })}\n`);
-    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error("Claude Code did not answer initialize")), 60_000));
-    const initialize = await Promise.race([reply, timeout]);
-    return new Set((initialize?.models ?? []).flatMap((model) => Object.keys(model)));
+    const initialize = await Promise.race([reply, after(60_000, null)]);
+    if (!initialize) throw new Error("Claude Code did not answer initialize");
+    return new Set((initialize.models ?? []).flatMap((model) => Object.keys(model)));
   } finally {
     child.stdin.end();
-    const stopped = await Promise.race([exited.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 15_000))]);
+    const stopped = await Promise.race([exited.then(() => true), after(15_000, false)]);
     if (!stopped) {
       child.kill();
       await exited;
     }
+    for (const timer of timers) clearTimeout(timer);
   }
 }
 

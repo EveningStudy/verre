@@ -21,12 +21,22 @@ pub(super) struct LanServer {
 }
 
 impl LanServer {
-    pub(super) async fn start(router: Router, port: u16) -> Result<Self> {
+    /// Listens on the local network address, which must be `expected` when that is given.
+    pub(super) async fn start(
+        router: Router,
+        port: u16,
+        expected: Option<Ipv4Addr>,
+    ) -> Result<Self> {
         let ip = address().ok_or_else(|| {
             bad_request(
                 "No local network address found. Connect this computer to Wi-Fi or Ethernet; a VPN that carries all traffic also hides it.",
             )
         })?;
+        if expected.is_some_and(|expected| expected != ip) {
+            return Err(bad_request(
+                "This computer is on a different network than when local network access was turned on",
+            ));
+        }
         let listener = match TcpListener::bind((ip, port)).await {
             Ok(listener) => listener,
             Err(_) => TcpListener::bind((ip, 0)).await.map_err(internal)?,
@@ -64,7 +74,7 @@ impl LanServer {
 }
 
 /// The private IPv4 address of the interface that carries the default route.
-pub(super) fn address() -> Option<Ipv4Addr> {
+fn address() -> Option<Ipv4Addr> {
     let ip = match env::var("VERRE_TEST_LAN_ADDRESS")
         .ok()
         .and_then(|value| value.parse().ok())

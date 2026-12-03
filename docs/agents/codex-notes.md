@@ -85,9 +85,11 @@ after the user changes it.
 | Reasoning summary | `summary` | Not offered; follows `model_reasoning_summary` in the Codex config |
 | Approval reviewer | `approvalsReviewer` | Not offered; approvals stay with the user |
 
-`node scripts/check-native-options.mjs codex` compares the installed app-server schema with the
-decision recorded for every request and model field. Run it after Codex updates; a new field
-fails the check until it is recorded there.
+`node scripts/check-native-options.mjs codex` compares the installed app-server schema (with
+`--experimental`) with the decision recorded for every field of `thread/start`, `thread/resume`,
+`turn/start`, `thread/settings/update` and `Model`, and checks that each request still has the fields
+Verre sends in it. Run it after Codex updates; a new or missing field fails the check until it is
+recorded there.
 
 ## Contract gaps
 

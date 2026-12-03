@@ -1089,14 +1089,19 @@ export const actions = {
     void client().request("threads.close", { threadId }).catch(() => undefined);
   },
 
-  /** Fetches the previous page of items. Resolves false when nothing was requested or it failed. */
-  async loadOlder(threadId: string) {
+  /** Fetches the previous page of items. A page that answers a thread reopened since is dropped. */
+  async loadOlder(threadId: string): Promise<"loaded" | "failed" | "skipped"> {
     const thread = get().open[threadId];
-    if (!thread || !thread.hasMore || thread.loadingOlder) return false;
+    if (!thread || !thread.hasMore || thread.loadingOlder) return "skipped";
     const before = thread.items[0]?.ordinal ?? Number.MAX_SAFE_INTEGER;
+    const generation = generations.get(threadId);
     patchOpen(threadId, () => ({ loadingOlder: true }));
     try {
       const result = await client().request("threads.items", { threadId, before, limit: 200 });
+      if (generations.get(threadId) !== generation) {
+        patchOpen(threadId, () => ({ loadingOlder: false }));
+        return "skipped";
+      }
       patchOpen(threadId, (current) => {
         const known = new Set(current.items.map((item) => item.id));
         return {
@@ -1105,16 +1110,17 @@ export const actions = {
           loadingOlder: false,
         };
       });
-      return true;
+      return "loaded";
     } catch (error) {
       patchOpen(threadId, () => ({ loadingOlder: false }));
       toast.error(errorMessage(error));
-      return false;
+      return "failed";
     }
   },
 
   /** Loads older pages until the item at `ordinal` is loaded or the history ends. */
   async loadThrough(threadId: string, ordinal: number) {
+    const generation = generations.get(threadId);
     for (;;) {
       const thread = get().open[threadId];
       const first = thread?.items[0]?.ordinal;
@@ -1124,6 +1130,7 @@ export const actions = {
         before: first,
         limit: Math.min(2000, first - ordinal + 40),
       });
+      if (generations.get(threadId) !== generation) return;
       patchOpen(threadId, (current) => {
         const known = new Set(current.items.map((item) => item.id));
         return {

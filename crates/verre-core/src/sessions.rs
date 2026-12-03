@@ -1788,17 +1788,29 @@ impl Timeline {
     }
 
     /// A store with its own item IDs has not yet recorded every prompt of the session that just
-    /// ended, so replacing the session's items with it would hide the latest turns.
+    /// ended, or the end of its last turn, so replacing the session's items with it would hide
+    /// the latest turns.
     fn store_behind(&self, transcript: &Transcript) -> bool {
-        let prompts = |kinds: &mut dyn Iterator<Item = &ItemKind>| {
-            kinds
+        /// Prompts, and whether the last one's turn has ended.
+        fn progress<'a>(
+            kinds: impl DoubleEndedIterator<Item = &'a ItemKind> + Clone,
+        ) -> (usize, bool) {
+            let prompts = kinds
+                .clone()
                 .filter(|kind| matches!(kind, ItemKind::UserMessage { .. }))
-                .count()
-        };
-        transcript.store_ids
-            && self.session_items
-            && prompts(&mut transcript.items.iter().map(|draft| &draft.kind))
-                < prompts(&mut self.items.iter().map(|item| &item.kind))
+                .count();
+            let ended = kinds
+                .rev()
+                .take_while(|kind| !matches!(kind, ItemKind::UserMessage { .. }))
+                .any(|kind| matches!(kind, ItemKind::TurnEnd { .. }));
+            (prompts, ended)
+        }
+        if !transcript.store_ids || !self.session_items {
+            return false;
+        }
+        let (stored, stored_ended) = progress(transcript.items.iter().map(|draft| &draft.kind));
+        let (seen, seen_ended) = progress(self.items.iter().map(|item| &item.kind));
+        stored < seen || (stored == seen && seen_ended && !stored_ended)
     }
 
     /// Replaces the timeline with stored history whose IDs cannot be matched to the session's.
@@ -2384,6 +2396,12 @@ mod tests {
             store_ids: false,
             ..store(&["first"])
         }));
+        let mut unanswered = store(&["first", "second"]);
+        unanswered.items.truncate(4);
+        assert!(
+            state.store_behind(&unanswered),
+            "the last answer is not stored yet"
+        );
         let complete = store(&["first", "second"]);
         assert!(!state.store_behind(&complete));
         state.rebuild(complete.clone());

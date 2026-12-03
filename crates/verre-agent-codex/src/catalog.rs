@@ -252,14 +252,8 @@ impl Catalog {
         if tiers.is_empty() {
             return tiers;
         }
-        let configured = self
-            .default_service_tier
-            .as_deref()
-            .filter(|tier| *tier != STANDARD_TIER && !tiers.iter().any(|t| t.value == *tier))
-            .map(|tier| choice(tier, tier, None));
         std::iter::once(choice(STANDARD_TIER, "Standard", None))
             .chain(tiers)
-            .chain(configured)
             .collect()
     }
 

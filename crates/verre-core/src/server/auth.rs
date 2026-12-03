@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque},
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{OnceLock, RwLock},
     time::{Duration, Instant},
 };
@@ -21,7 +21,7 @@ use verre_proto::rpc::{
 };
 
 use super::{
-    lan::{self, LanServer},
+    lan::LanServer,
     tailscale::{Serve, Tailscale},
     HttpState, RequestHost,
 };
@@ -349,7 +349,7 @@ impl Auth {
     /// Applies a remote access change the user made and remembers it for the next launch.
     pub(super) async fn change(&self, state: &HttpState, params: RemoteSetParams) -> Result<()> {
         let _transition = self.transition.lock().await;
-        self.set(state, params.clone()).await?;
+        self.set(state, params.clone(), None).await?;
         let lan_address = self
             .remote
             .read()
@@ -363,7 +363,13 @@ impl Auth {
         })
     }
 
-    async fn set(&self, state: &HttpState, params: RemoteSetParams) -> Result<()> {
+    /// `lan_address` pins local network access to the address it was turned on at.
+    async fn set(
+        &self,
+        state: &HttpState,
+        params: RemoteSetParams,
+        lan_address: Option<Ipv4Addr>,
+    ) -> Result<()> {
         let methods = [
             params.tailscale_serve,
             params.external_url.is_some(),
@@ -394,7 +400,7 @@ impl Auth {
                 .unwrap()
                 .clone()
                 .ok_or_else(|| bad_request("Verre is not serving"))?;
-            *lan = Some(LanServer::start(router, state.address.port()).await?);
+            *lan = Some(LanServer::start(router, state.address.port(), lan_address).await?);
         }
         if keep_serve {
             let tailscale = tailscale.ok_or_else(|| bad_request("Tailscale CLI not found"))?;
@@ -464,14 +470,12 @@ impl Auth {
             if self.remote.read().unwrap().enabled() {
                 return;
             }
-            if params.lan && lan::address().is_some_and(|ip| Some(ip.to_string()) != lan_address) {
-                failure = Some(
-                    "This computer is on a different network than when local network access was turned on"
-                        .to_owned(),
-                );
+            let lan_address = lan_address.and_then(|address| address.parse().ok());
+            if params.lan && lan_address.is_none() {
+                failure = Some("Turn local network access on again in Settings".to_owned());
                 break;
             }
-            match self.set(state, params).await {
+            match self.set(state, params, lan_address).await {
                 Ok(()) => {
                     state.core.publish(ServerEvent::RemoteUpdated {
                         status: status(state, None),
