@@ -10,6 +10,7 @@ Host-only actions (adding or removing projects, changing settings, running agent
 - **Persistent vs. one-tab pairing:** leave **Remember this browser** checked to reconnect from new tabs, or uncheck it on a shared device to keep the session in the current tab only. Give each device its own pairing so you can revoke one without affecting others.
 - **Disconnect resilience:** drafts, file mentions, and pending send receipts stay intact across page reloads; images remain in the current page. If a send cannot be confirmed after a host restart or drop, Verre avoids duplicate sends and offers **Send anyway**.
 - **Background host:** in the desktop app, under **Settings → General**, enable **Keep running when the window closes** so closing the window keeps the core online for paired devices, and **Start at sign-in** to have Verre waiting in the tray after the computer starts. Use **Quit** in the tray or menu bar to shut down.
+- **Resume at launch:** remote access starts turned off. Turn on **Resume remote access at launch** under Settings → Remote access to have Verre restart it the same way when it was on as Verre last quit. Right after sign-in Verre retries for about a minute while Tailscale or Wi-Fi comes up; if it still fails, the reason appears under the switch. Stopping remote access yourself means it stays off next time.
 
 ## Tailscale Serve
 
@@ -22,6 +23,16 @@ Tailscale puts your devices on a private network (a *tailnet*) that works across
 Verre serves over HTTPS port `8443` and leaves any existing service on that port untouched. Stopping remote access or quitting Verre tears down its Serve entry. Previously paired devices reconnect automatically once Serve is started again.
 
 If pairing times out while the host already enrolled the device, click **Connect** again with the same code and device name to recover the session.
+
+## Local network
+
+For a phone on the same Wi-Fi as the computer, with nothing else to install. Click **Start** next to **Local network**, then **Pair a device**, and scan the code with the phone.
+
+- The connection is plain HTTP and **not encrypted**: anyone on the same network can read the traffic. Use it only on networks you trust, such as at home. The pairing code still keeps other devices from taking control.
+- Phone browsers allow the microphone only over HTTPS, so voice input is unavailable over the local network.
+- Verre listens on the computer's private IPv4 address only (the interface that carries its internet route, same port as the desktop app when free). Windows asks about the firewall the first time; allow private networks.
+- If the computer's address changes (another Wi-Fi network, a new DHCP lease), stop and start local network access again, and reopen the new address on the phone.
+- Away from home, use Tailscale instead.
 
 ## Your own HTTPS reverse proxy
 
@@ -50,4 +61,4 @@ To keep the desktop app on a fixed loopback port across restarts, set `"port": 4
 
 - **Stop remote access** closes active remote sessions and invalidates the current pairing code, while keeping paired devices registered.
 - **Revoke** deletes a device's session token so it must pair again (a remote browser can also revoke itself).
-- Verre only ever binds `127.0.0.1`; network reachability stays bounded by your tailnet or private proxy ACLs.
+- Verre binds `127.0.0.1`, plus the private LAN address only while local network access is on; reachability otherwise stays bounded by your tailnet or private proxy ACLs.

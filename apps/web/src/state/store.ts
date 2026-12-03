@@ -28,6 +28,7 @@ import type {
   WorktreesResult,
 } from "~/api/types";
 import { translate } from "~/i18n";
+import { randomId } from "~/lib/utils";
 import {
   type NotificationKind,
   computeBadgeCount,
@@ -894,7 +895,7 @@ async function submitDraft<T>(
 ): Promise<T> {
   const previous = sendAttempts.get(key);
   const recoverOnly = previous && (previous.restored || previous.target === target);
-  const attempt = recoverOnly ? previous : { id: crypto.randomUUID(), target };
+  const attempt = recoverOnly ? previous : { id: randomId(), target };
   sendAttempts.set(key, attempt);
   persistPairedDrafts();
   let uncertain = false;

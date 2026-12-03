@@ -38,7 +38,7 @@
 - **Socle natif léger.** Un seul cœur Rust (~14 Mo) et la WebView du système (~40 Mo de RAM au repos, sans Electron ni Node), avec diffs Git en lecture seule, 10 thèmes intégrés et personnalisés, dictée vocale hors ligne optionnelle et 8 langues d’interface.
 - **Zéro trace, sortie propre.** Verre écrit uniquement dans `~/.verre` (`VERRE_HOME` permet de changer ce dossier), lit les autres bases en lecture seule, laisse vos projets intacts et ferme toute son arborescence de sous-processus à la sortie. Supprimer l’app et `~/.verre` suffit pour tout désinstaller.
 - **Une barre latérale unifiée.** Parcourez les sessions locales issues de Verre, des apps officielles et des CLI, recherchez en anglais et CJC, et ouvrez directement les sous-sessions liées (par exemple quand Claude Code lance `codex exec`).
-- **Accès distant privé.** Associez un téléphone ou un navigateur via Tailscale Serve ou votre propre proxy inverse HTTPS (`127.0.0.1` uniquement), approuvez des actions à distance et intervenez en cours de tour.
+- **Accès distant privé.** Associez un téléphone ou un navigateur via Tailscale Serve, votre propre proxy inverse HTTPS ou le réseau local, approuvez des actions à distance et intervenez en cours de tour.
 
 ## Captures d’écran
 
@@ -133,7 +133,7 @@ cargo test --workspace
 
 ## Documentation
 
-- [Accès distant](../remote.md) — Tailscale Serve, proxy inverse HTTPS personnel et règles d’association
+- [Accès distant](../remote.md) — Tailscale Serve, proxy inverse HTTPS personnel, réseau local et règles d’association
 - [Architecture](../ARCHITECTURE.md) — Conception du cœur, stockage et tests de propreté (en anglais)
 - [API WebSocket / RPC](../API.md) — Contrat d’interface (en anglais)
 - [Application bureau](../desktop.md) — Compilation Tauri 2, empaquetage et icônes (en anglais)

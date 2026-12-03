@@ -4,7 +4,7 @@ use std::{
     io,
     net::{Ipv4Addr, SocketAddr},
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -31,6 +31,7 @@ use verre_proto::rpc::{ErrorCode, HelloParams, RpcRequest, RpcResponse};
 use crate::{internal, Core};
 
 mod auth;
+mod lan;
 mod rpc;
 mod tailscale;
 
@@ -54,12 +55,18 @@ struct HttpState {
     web_dir: Option<PathBuf>,
     stopping: watch::Receiver<bool>,
     starts: rpc::StartReceipts,
+    /// The app as served on the LAN listener while serving. It holds this state, so it is
+    /// taken out at shutdown to break the cycle.
+    lan_router: Mutex<Option<Router>>,
 }
 
 #[derive(Clone)]
 enum RequestHost {
     Local,
+    /// Through Tailscale Serve or the user's reverse proxy, which reach Verre over loopback.
     Remote(Authority),
+    /// Straight from the local network over plain HTTP.
+    Lan(Authority),
 }
 
 impl Server {
@@ -78,6 +85,7 @@ impl Server {
             web_dir: std::env::var_os("VERRE_WEB_DIR").map(PathBuf::from),
             stopping,
             starts: rpc::StartReceipts::default(),
+            lan_router: Mutex::new(None),
         });
         Ok(Self {
             listener,
@@ -117,12 +125,18 @@ impl Server {
             .fallback(static_ui)
             .layer(middleware::from_fn_with_state(state.clone(), check_origin))
             .with_state(self.state);
+        *state.lan_router.lock().unwrap() =
+            Some(app.clone().layer(axum::Extension(lan::LanListener)));
         let history = tokio::spawn(core.clone().history_worker());
         let sessions = tokio::spawn(core.clone().session_worker());
         let rate_limits = tokio::spawn(core.clone().rate_limits_worker());
         let serve_watch = tokio::spawn({
             let state = state.clone();
             async move { state.auth.watch_serve(&state).await }
+        });
+        let resume = tokio::spawn({
+            let state = state.clone();
+            async move { state.auth.resume(&state).await }
         });
         let result = axum::serve(
             self.listener,
@@ -133,8 +147,11 @@ impl Server {
             self.stop.send_replace(true);
         })
         .await;
+        resume.abort();
+        let _ = resume.await;
         serve_watch.abort();
         let _ = serve_watch.await;
+        state.lan_router.lock().unwrap().take();
         state.auth.stop().await;
         history.abort();
         sessions.abort();
@@ -184,11 +201,17 @@ async fn check_origin(
     mut request: Request,
     next: Next,
 ) -> Response {
+    let lan = request.extensions().get::<lan::LanListener>().is_some();
     let headers = request.headers();
     let Some(host) = authority(headers) else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    let kind = if matches!(
+    let kind = if lan {
+        if !state.auth.lan_allows(&host) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        RequestHost::Lan(host.clone())
+    } else if matches!(
         host.host().to_ascii_lowercase().as_str(),
         "localhost" | "127.0.0.1" | "[::1]"
     ) {
@@ -204,11 +227,14 @@ async fn check_origin(
             .ok()
             .and_then(|value| value.parse::<Uri>().ok())
             .is_some_and(|origin| {
-                matches!(origin.scheme_str(), Some("http" | "https"))
-                    && (matches!(kind, RequestHost::Local) || origin.scheme_str() == Some("https"))
-                    && origin
-                        .path_and_query()
-                        .is_none_or(|path| path.as_str() == "/")
+                matches!(
+                    (&kind, origin.scheme_str()),
+                    (RequestHost::Local, Some("http" | "https"))
+                        | (RequestHost::Remote(_), Some("https"))
+                        | (RequestHost::Lan(_), Some("http"))
+                ) && origin
+                    .path_and_query()
+                    .is_none_or(|path| path.as_str() == "/")
                     && origin
                         .authority()
                         .is_some_and(|origin| origin.as_str().eq_ignore_ascii_case(host.as_str()))

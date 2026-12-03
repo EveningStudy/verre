@@ -995,6 +995,8 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// Fixed port for the local server. 0 picks a free port.
     pub port: u16,
+    /// Turn remote access back on at launch when it was on as Verre last quit.
+    pub remote_resume: bool,
     /// Preferred external editor (`auto` / None, `cursor`, `code`, `zed`, `system`, or a command).
     pub external_editor: Option<String>,
     /// Show native desktop notifications when background threads need input or finish.
@@ -1011,6 +1013,7 @@ impl Default for Settings {
             idle_release_minutes: 30,
             close_to_tray: false,
             port: 0,
+            remote_resume: false,
             external_editor: None,
             notifications_enabled: true,
             notifications: NotificationSettings::default(),
@@ -1061,12 +1064,19 @@ pub struct RemoteDevice {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct RemoteStatus {
-    /// Paired devices may connect. The server itself always listens on loopback only.
+    /// Paired devices may connect. The server listens on loopback, plus this computer's
+    /// local network address while LAN access is on.
     pub enabled: bool,
     pub port: u16,
     pub tailscale: TailscaleStatus,
     #[serde(default)]
     pub external_url: Option<String>,
+    /// Plain-HTTP address on the local network while LAN access is on.
+    #[serde(default)]
+    pub lan_url: Option<String>,
+    /// Why turning remote access back on at launch failed.
+    #[serde(default)]
+    pub resume_error: Option<String>,
     #[serde(default)]
     #[ts(type = "number | null")]
     pub pairing_expires_at: Option<i64>,
@@ -1084,6 +1094,9 @@ pub struct RemoteSetParams {
     #[serde(default)]
     #[ts(optional)]
     pub external_url: Option<String>,
+    /// Listen on this computer's local network address over plain HTTP.
+    #[serde(default)]
+    pub lan: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

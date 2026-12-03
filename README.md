@@ -38,7 +38,7 @@
 - **Light native stack.** One Rust core (~14 MB binary) and OS WebView (~40 MB idle RAM, zero Electron or Node), with read-only Git diffs, 10 built-in & custom themes, optional offline voice input, and 8 UI languages.
 - **Zero footprint, clean exit.** Verre writes only inside `~/.verre` (`VERRE_HOME` overrides), reads other tools' stores read-only, leaves projects untouched, and terminates its managed child tree on exit. Remove the app and `~/.verre` to uninstall completely.
 - **One sidebar across tools.** Browse local sessions from Verre, vendor desktop apps, and CLIs, search full transcripts across English and CJK, and jump straight into linked child sessions (such as Claude Code calling `codex exec`).
-- **Private remote access.** Pair a phone or browser over Tailscale Serve or your own HTTPS reverse proxy (`127.0.0.1` only), handle approvals on the move, and steer running turns.
+- **Private remote access.** Pair a phone or browser over Tailscale Serve, your own HTTPS reverse proxy, or the local network, handle approvals on the move, and steer running turns.
 
 ## Screenshots
 
@@ -133,7 +133,7 @@ cargo test --workspace
 
 ## Documentation
 
-- [Remote access](docs/remote.md) — Tailscale Serve, custom HTTPS reverse proxy, device pairing boundaries
+- [Remote access](docs/remote.md) — Tailscale Serve, custom HTTPS reverse proxy, local network, device pairing boundaries
 - [Architecture](docs/ARCHITECTURE.md) — Core design, storage layout, verifiable cleanliness tests
 - [WebSocket / RPC API](docs/API.md) — UI wire contract
 - [Desktop shell](docs/desktop.md) — Tauri 2 build, platform packaging, icons

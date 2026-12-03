@@ -22,6 +22,10 @@ closeToTray: boolean,
  */
 port: number, 
 /**
+ * Turn remote access back on at launch when it was on as Verre last quit.
+ */
+remoteResume: boolean, 
+/**
  * Preferred external editor (`auto` / None, `cursor`, `code`, `zed`, `system`, or a command).
  */
 externalEditor: string | null, 

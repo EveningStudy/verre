@@ -1,6 +1,12 @@
 const KEY = "verre:session";
 const REMOTE_KEY = "verre:remote-session";
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 let memory: string | null = null;
+
+/** A paired browser may keep its session; the host's own loopback page signs in with the local token. */
+function remembersRemote() {
+  return location.protocol === "https:" || !LOOPBACK.has(location.hostname);
+}
 
 export function newPairingSession(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(48));
@@ -17,7 +23,7 @@ export function takeLocalToken(): string | null {
 
 export function getSession(): string | null {
   return readSession("sessionStorage", KEY) ??
-    (location.protocol === "https:" ? readSession("localStorage", REMOTE_KEY) : null) ??
+    (remembersRemote() ? readSession("localStorage", REMOTE_KEY) : null) ??
     memory;
 }
 
@@ -36,7 +42,7 @@ function readSession(storage: "sessionStorage" | "localStorage", key: string) {
 
 export function setSession(session: string, rememberRemote: boolean) {
   memory = session;
-  if (rememberRemote && location.protocol === "https:") {
+  if (rememberRemote && remembersRemote()) {
     try {
       localStorage.setItem(REMOTE_KEY, session);
       sessionStorage.removeItem(KEY);
@@ -56,7 +62,7 @@ export function clearSession(session: string | null) {
   if (!session) return;
   if (memory === session) memory = null;
   removeMatchingSession("sessionStorage", KEY, session);
-  if (location.protocol === "https:") removeMatchingSession("localStorage", REMOTE_KEY, session);
+  if (remembersRemote()) removeMatchingSession("localStorage", REMOTE_KEY, session);
   const draftsKey = pairedDraftStorageKey(session);
   if (draftsKey) {
     try {

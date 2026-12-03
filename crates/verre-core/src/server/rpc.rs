@@ -511,7 +511,10 @@ async fn call(
         }
         "remote.set" => {
             client.desktop()?;
-            state.auth.set(state, parse(params)?).await?;
+            let params: RemoteSetParams = parse(params)?;
+            state.auth.set(state, params.clone()).await?;
+            let remembered = params.enabled.then_some(params);
+            core.home.change_state(|home| home.remote = remembered)?;
             let status = auth::status(state, Some(client));
             core.publish(ServerEvent::RemoteUpdated {
                 status: status.clone(),

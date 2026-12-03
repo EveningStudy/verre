@@ -38,7 +38,7 @@
 - **原生轻量体验。** 单 Rust 核心（约 14 MB）搭配系统 WebView（空闲内存约 40 MB，无 Electron 与 Node），内置只读 Git Diff、10 套可定制主题、可选离线语音输入和 8 种界面语言。
 - **零侵入，退出即净。** 所有自身数据只写在 `~/.verre`（可用 `VERRE_HOME` 改目录），只读打开各家历史库，绝不往项目里塞隐藏配置，退出时清理整棵子进程树；删掉应用和 `~/.verre` 即彻底卸载。
 - **跨代理同一侧边栏。** 统一浏览 Verre、官方桌面端和 CLI 的本地会话，支持中英文全文检索，并直接点开代理调用产生的关联子会话（例如 Claude Code 启动的 `codex exec`）。
-- **手机与网页私密远控。** 通过 Tailscale Serve 或自备 HTTPS 反代配对手机或远程浏览器（仅监听 `127.0.0.1`），随时审批权限并中途插话。
+- **手机与网页私密远控。** 通过 Tailscale Serve、自备 HTTPS 反代或局域网配对手机或远程浏览器，随时审批权限并中途插话。
 
 ## 界面一览
 
@@ -133,7 +133,7 @@ cargo test --workspace
 
 ## 文档
 
-- [远程访问指南](../remote.md) — Tailscale Serve、HTTPS 反向代理与配对权限边界
+- [远程访问指南](../remote.md) — Tailscale Serve、HTTPS 反向代理、局域网与配对权限边界
 - [架构说明](../ARCHITECTURE.md) — 核心设计、目录结构与可验证测试（英文）
 - [WebSocket / RPC 协议](../API.md) — 前后端通信接口契约（英文）
 - [桌面端说明](../desktop.md) — Tauri 2 构建、多平台打包与图标生成（英文）

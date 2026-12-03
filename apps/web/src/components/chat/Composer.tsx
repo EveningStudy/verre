@@ -653,7 +653,7 @@ export function Composer(props: ComposerProps) {
             }}
           />
           <div className="flex shrink-0 items-center gap-1.5">
-            {!props.readOnly ? <VoiceButton disabled={sending} onTranscript={insertTranscript} /> : null}
+            {!props.readOnly && window.isSecureContext ? <VoiceButton disabled={sending} onTranscript={insertTranscript} /> : null}
             {showStop ? (
               <Tip label={t("composer.stop")}>
                 <button

@@ -677,6 +677,32 @@ function CloseToTraySetting() {
   );
 }
 
+function RemoteResumeSetting({ error }: { error: string | null }) {
+  const t = useT();
+  const { settings, update } = useSettings();
+  const [saving, setSaving] = useState(false);
+  const label = t("settings.remoteResume");
+  return (
+    <Row
+      label={label}
+      hint={<>
+        {t("settings.remoteResumeHint")}
+        {error ? <span role="alert" className="mt-0.5 block text-destructive-foreground">{t("settings.remoteResumeFailed", { error })}</span> : null}
+      </>}
+    >
+      <Switch
+        aria-label={label}
+        checked={settings?.remoteResume ?? false}
+        disabled={!settings || saving}
+        onCheckedChange={(remoteResume) => {
+          setSaving(true);
+          void update({ remoteResume }).finally(() => setSaving(false));
+        }}
+      />
+    </Row>
+  );
+}
+
 /** The system's login items are the only record; Verre keeps no copy of this choice. */
 function LaunchAtLoginSetting() {
   const t = useT();
@@ -755,7 +781,7 @@ function RemoteSection() {
       .finally(() => setBusy(false));
   };
 
-  const address = remote?.externalUrl ?? remote?.tailscale.serveUrl;
+  const address = remote?.externalUrl ?? remote?.tailscale.serveUrl ?? remote?.lanUrl;
   const tailscaleSetup = !!remote && !remoteClient && !address && !tailscaleReady(remote.tailscale);
   useEffect(() => {
     if (!tailscaleSetup) return;
@@ -791,9 +817,12 @@ function RemoteSection() {
         <Group>
           {remote.enabled ? <Row
             label={t("settings.remoteActive")}
-            hint={address ? <span className="break-all font-mono">{address}</span> : t("settings.tailscaleStopped")}
+            hint={address ? <>
+              <span className="break-all font-mono">{address}</span>
+              {remote.lanUrl ? <span className="mt-0.5 block text-warning-foreground">{t("settings.lanActiveHint")}</span> : null}
+            </> : t("settings.tailscaleStopped")}
           >
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => set({ enabled: false, tailscaleServe: false })}>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => set({ enabled: false, tailscaleServe: false, lan: false })}>
               {t("settings.remoteStop")}
             </Button>
           </Row> : null}
@@ -804,16 +833,21 @@ function RemoteSection() {
             <Badge variant={!tailscale.installed ? "error" : tailscale.running ? "success" : "warning"}>
               {!tailscale.installed ? t("settings.tailscaleMissing") : tailscale.running ? t("settings.tailscaleRunning") : t("settings.tailscaleStopped")}
             </Badge>
-            {tailscale.running ? <Button size="sm" variant="outline" disabled={busy} onClick={() => set({ enabled: true, tailscaleServe: true })}>
+            {tailscale.running ? <Button size="sm" variant="outline" disabled={busy} onClick={() => set({ enabled: true, tailscaleServe: true, lan: false })}>
               {t("settings.tailscaleServe")}
             </Button> : <Button size="sm" variant="outline" disabled={busy} onClick={refresh}>
               {t("settings.remoteRefresh")}
             </Button>}
           </Row> : null}
           {tailscaleSetup ? <TailscaleSetup tailscale={tailscale} /> : null}
+          {!address ? <Row label={t("settings.lan")} hint={t("settings.lanHint")}>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => set({ enabled: true, tailscaleServe: false, lan: true })}>
+              {t("settings.remoteStart")}
+            </Button>
+          </Row> : null}
           {!address ? <form className="grid gap-3 px-4 py-3" onSubmit={(event) => {
             event.preventDefault();
-            if (!busy && externalUrl.trim()) set({ enabled: true, tailscaleServe: false, externalUrl: externalUrl.trim() });
+            if (!busy && externalUrl.trim()) set({ enabled: true, tailscaleServe: false, lan: false, externalUrl: externalUrl.trim() });
           }}>
             <div>
               <Label htmlFor="remote-proxy-url">{t("settings.remoteProxy")}</Label>
@@ -839,6 +873,9 @@ function RemoteSection() {
               </Button>
             </div>
           </form> : null}
+        </Group>
+        <Group className="mt-4">
+          <RemoteResumeSetting error={remote.resumeError} />
         </Group>
       </div> : null}
 

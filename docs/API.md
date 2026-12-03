@@ -74,7 +74,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `prefs.get` | `Empty` | `Prefs` | UI preferences of the calling device, stored by the core so they survive a WebView without persistent storage. |
 | `prefs.set` | `Prefs` | `Empty` | |
 | `remote.status` | `Empty` | `RemoteStatus` | A remote client sees its own device. Only local clients see the pending pairing expiry. |
-| `remote.set` | `RemoteSetParams` | `RemoteStatus` | Local client only. Enable with `tailscaleServe: true` or `externalUrl` set to an HTTPS origin. Disable with `enabled: false`. |
+| `remote.set` | `RemoteSetParams` | `RemoteStatus` | Local client only. Enable with exactly one of `tailscaleServe: true`, `externalUrl` set to an HTTPS origin, or `lan: true` (plain HTTP on the private LAN address, reported as `lanUrl`). Disable with `enabled: false`. The last method started this way is kept in `state.json` for `remoteResume`. |
 | `remote.createPairing` | `Empty` | `Pairing` | Desktop client only. |
 | `remote.revokeDevice` | `RemoteRevokeParams` | `RemoteStatus` | Remote clients can revoke their own device. |
 | `voice.warmup` | `Empty` | `Empty` | Preloads the configured local voice model in memory when recording begins. |

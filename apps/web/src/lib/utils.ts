@@ -9,6 +9,11 @@ export function cn(...inputs: CxOptions) {
   return twMerge(cx(inputs));
 }
 
+/** `crypto.randomUUID` needs a secure context, which a LAN page over plain HTTP is not. */
+export function randomId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export const isMac = /mac|iphone|ipad/i.test(navigator.platform);
 
 export async function copyText(text: string) {

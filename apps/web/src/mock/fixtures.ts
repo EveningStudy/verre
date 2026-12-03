@@ -1254,6 +1254,7 @@ export const settings: Settings = {
   customAcpAgents: [{ id: "goose", name: "Goose", command: "goose", args: ["acp"], env: {} }],
   idleReleaseMinutes: 15,
   closeToTray: true,
+  remoteResume: false,
   port: 47600,
   externalEditor: null,
   notificationsEnabled: true,
@@ -1274,6 +1275,8 @@ export const remote: RemoteStatus = {
   enabled: true,
   port: 47600,
   externalUrl: null,
+  lanUrl: null,
+  resumeError: null,
   pairingExpiresAt: null,
   tailscale: { installed: true, running: true, dnsName: "verre.example.ts.net", httpsReady: true, serveUrl: "https://verre.example.ts.net:8443" },
   devices: [

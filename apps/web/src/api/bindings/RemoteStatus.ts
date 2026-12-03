@@ -4,6 +4,15 @@ import type { TailscaleStatus } from "./TailscaleStatus";
 
 export type RemoteStatus = { 
 /**
- * Paired devices may connect. The server itself always listens on loopback only.
+ * Paired devices may connect. The server listens on loopback, plus this computer's
+ * local network address while LAN access is on.
  */
-enabled: boolean, port: number, tailscale: TailscaleStatus, externalUrl: string | null, pairingExpiresAt: number | null, devices: Array<RemoteDevice>, };
+enabled: boolean, port: number, tailscale: TailscaleStatus, externalUrl: string | null, 
+/**
+ * Plain-HTTP address on the local network while LAN access is on.
+ */
+lanUrl: string | null, 
+/**
+ * Why turning remote access back on at launch failed.
+ */
+resumeError: string | null, pairingExpiresAt: number | null, devices: Array<RemoteDevice>, };

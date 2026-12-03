@@ -61,6 +61,7 @@ const shots = [
   ["settings-remote", `/settings/remote?theme=light&pairing=1`, desktop],
   ["settings-remote-setup-zh", `/settings/remote?theme=dark&setup=1&lang=zh`, desktop],
   ["settings-general-app-zh", `/settings/general?theme=light&lang=zh`, app],
+  ["settings-remote-lan-zh", `/settings/remote?theme=light&setup=1&lang=zh`, desktop, [{ type: "click", text: "启动" }, { type: "wait", ms: 400 }]],
   ["settings-about-zh", `/settings/about?theme=dark&lang=zh`, desktop],
   ["permission-request", `/t/${PENDING}?theme=dark`, desktop],
   ["question-request", `/t/${QUESTION}?theme=light`, desktop],
