@@ -28,6 +28,7 @@ import type {
   WorktreesResult,
 } from "~/api/types";
 import { translate } from "~/i18n";
+import { normalizePathKey } from "~/lib/format";
 import { randomId } from "~/lib/utils";
 import {
   type NotificationKind,
@@ -814,7 +815,7 @@ function threadCwd(threadId: string) {
 function sidebarOrder() {
   const { threads, filters, projects, settings } = get();
   const prefs = usePrefs.getState();
-  const hidden = new Set(projects.filter((project) => project.hidden).map((project) => normalizePath(project.path)));
+  const hidden = hiddenProjectKeys(projects);
   const disabled = (agentId: string) =>
     prefs.hideDisabledAgentHistory && settings?.agents[agentId]?.enabled === false && !filters.agentIds.includes(agentId);
   const listed = Object.values(threads)
@@ -829,7 +830,7 @@ function sidebarOrder() {
         (filters.sources.length === 0 || filters.sources.includes(thread.source)) &&
         (!thread.internal || filters.showInternal || filters.sources.includes("exec")) &&
         (!isCatalogStub(thread) || filters.showInternal) &&
-        (filters.showHidden || !hidden.has(normalizePath(thread.cwd))) &&
+        (filters.showHidden || !hidden.has(normalizePathKey(thread.cwd))) &&
         !disabled(thread.agentId),
     )
     .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -1588,16 +1589,18 @@ export const actions = {
   },
 };
 
-function normalizePath(path: string | null) {
-  return (path ?? "").replace(/[\\/]+$/, "").toLowerCase();
+/** Keys of the projects the user hid. Hiding covers threads whose folder is the project itself,
+ * not projects in its subfolders; the core's search applies the same rule. */
+export function hiddenProjectKeys(projects: readonly Pick<Project, "path" | "hidden">[]) {
+  return new Set(projects.filter((project) => project.hidden).map((project) => normalizePathKey(project.path)));
 }
 
 /** Threads that live in a project the user hid stay out of lists and search unless shown. */
 export function useHiddenFilter() {
   const projects = useStore((s) => s.projects);
   const showHidden = useStore((s) => s.filters.showHidden);
-  const hidden = new Set(projects.filter((project) => project.hidden).map((project) => normalizePath(project.path)));
-  return (thread: ThreadSummary) => showHidden || !hidden.has(normalizePath(thread.cwd));
+  const hidden = hiddenProjectKeys(projects);
+  return (thread: ThreadSummary) => showHidden || !hidden.has(normalizePathKey(thread.cwd));
 }
 
 /** The desktop's own window, not a paired phone: only it may open folders, editors and terminals. */

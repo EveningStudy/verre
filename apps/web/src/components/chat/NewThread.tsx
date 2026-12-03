@@ -13,7 +13,7 @@ import { ProjectMonogram } from "../ProjectMonogram";
 import { SignInMethods } from "../SignIn";
 import { FolderBrowser } from "../FolderBrowser";
 import { MobileSidebarButton, useSidebarCollapsed } from "../Shell";
-import { isQuickChatPath, isScratchOrTempPath } from "../sidebar/Sidebar";
+import { isQuickChatFolder, isScratchOrTempPath } from "../sidebar/Sidebar";
 import { Menu, MenuGroupLabel, MenuItem, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
 import { useHeaderChromeClass, useIntegratedTitleBar, useWindowDragProps } from "../WindowChrome";
@@ -33,7 +33,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const settings = useStore((s) => s.settings);
   const projects = useStore((s) => s.projects);
   const home = useStore((s) => s.app?.homeDir);
-  const dataDir = useStore((s) => s.app?.dataDir);
+  const app = useStore((s) => s.app);
   const [agentId, setAgentId] = useState<string | null>(routeAgent ?? getPrefs().lastAgent ?? null);
   const isEnabled = (id: string) => settings?.agents[id]?.enabled !== false;
   const enabledInstalled = agents.filter((a) => isEnabled(a.id) && a.installed);
@@ -67,7 +67,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     agents.find(usable);
   const visibleProjects = useMemo(() => {
     return projects
-      .filter((p) => p.exists && !p.hidden && !isScratchOrTempPath(p.path) && !isQuickChatPath(p.path, dataDir))
+      .filter((p) => p.exists && !p.hidden && !isScratchOrTempPath(p.path) && !isQuickChatFolder(p.path, projects, app))
       .sort((a, b) => {
         const pinnedDiff = Number(b.pinned) - Number(a.pinned);
         if (pinnedDiff !== 0) return pinnedDiff;
@@ -75,7 +75,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
         if (activityDiff !== 0) return activityDiff;
         return a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.path.localeCompare(b.path);
       });
-  }, [projects, dataDir]);
+  }, [projects, app]);
   const selectedProject = useMemo(
     () => (projectPath ? projects.find((p) => samePath(p.path, projectPath)) : undefined),
     [projectPath, projects],
@@ -88,8 +88,8 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     [selectedName, visibleProjects],
   );
   const optionContext = JSON.stringify([agent?.id, agent?.version, effectiveCwd]);
-  const realProjectCwd = effectiveCwd && !isScratchOrTempPath(effectiveCwd) && !isQuickChatPath(effectiveCwd, dataDir) ? effectiveCwd : null;
-  const worktreeCwd = effectiveCwd && !missingFolder && !isQuickChatPath(effectiveCwd, dataDir) ? effectiveCwd : null;
+  const realProjectCwd = effectiveCwd && !isScratchOrTempPath(effectiveCwd) && !isQuickChatFolder(effectiveCwd, projects, app) ? effectiveCwd : null;
+  const worktreeCwd = effectiveCwd && !missingFolder && !isQuickChatFolder(effectiveCwd, projects, app) ? effectiveCwd : null;
   const worktrees = useStore((s) => {
     if (!worktreeCwd) return undefined;
     const direct = s.worktrees[worktreeCwd];

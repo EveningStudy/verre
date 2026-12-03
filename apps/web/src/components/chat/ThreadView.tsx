@@ -34,7 +34,7 @@ import { AgentIcon } from "../AgentIcon";
 import { useEditedFiles } from "../drawer/ChangesPanel";
 import { RightDrawer } from "../RightDrawer";
 import { MobileSidebarButton } from "../Shell";
-import { isQuickChatPath, isScratchOrTempPath } from "../sidebar/Sidebar";
+import { isQuickChatFolder, isScratchOrTempPath } from "../sidebar/Sidebar";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, Tip } from "../ui/overlay";
 import { Badge, Spinner } from "../ui/primitives";
@@ -315,7 +315,8 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
   const summary = useStore((s) => s.threads[threadId] ?? s.open[threadId]?.summary)!;
   const agent = useStore((s) => s.agents.find((a) => a.id === summary.agentId));
   const home = useStore((s) => s.app?.homeDir);
-  const dataDir = useStore((s) => s.app?.dataDir);
+  const app = useStore((s) => s.app);
+  const projects = useStore((s) => s.projects);
   const parent = useStore((s) => (summary.parent ? s.threads[summary.parent.threadId] : undefined));
   const projectName = useStore((s) => {
     const cwd = summary.cwd?.replace(/[\\/]+$/, "").toLowerCase();
@@ -326,7 +327,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
   const drag = useWindowDragProps();
   const chromeClass = useHeaderChromeClass("main");
   const cwd = summary.cwd?.trim() ? summary.cwd : null;
-  const quickChat = isQuickChatPath(cwd, dataDir);
+  const quickChat = isQuickChatFolder(cwd, projects, app);
   const branch = useStore((s) => (cwd && !quickChat ? s.gitStatus[cwd]?.branch : null));
   const worktrees = useStore((s) => (cwd && !quickChat ? s.worktrees[cwd] : undefined));
   const currentWorktree = worktrees?.isRepo ? worktrees.worktrees.find((w) => w.isCurrent && !w.isMain) : undefined;
@@ -507,7 +508,8 @@ function ThreadComposer({ thread }: { thread: OpenThread }) {
   const t = useT();
   const summary = useStore((s) => s.threads[thread.summary.id] ?? thread.summary);
   const agent = useStore((s) => s.agents.find((a) => a.id === summary.agentId));
-  const dataDir = useStore((s) => s.app?.dataDir);
+  const app = useStore((s) => s.app);
+  const projects = useStore((s) => s.projects);
   const bypassMemoryScope = usePrefs((s) => s.bypassMemoryScope);
   const agentName = agent?.name ?? summary.agentId;
   const running = summary.status === "running" || summary.status === "awaiting_input";
@@ -519,7 +521,7 @@ function ThreadComposer({ thread }: { thread: OpenThread }) {
   );
   const needsSignIn = agent && (signIn || agent.auth.state === "required") && agent.auth.methods.length > 0;
   const realProjectCwd =
-    summary.cwd && !isScratchOrTempPath(summary.cwd) && !isQuickChatPath(summary.cwd, dataDir) ? summary.cwd : null;
+    summary.cwd && !isScratchOrTempPath(summary.cwd) && !isQuickChatFolder(summary.cwd, projects, app) ? summary.cwd : null;
   return (
     <>
     {needsSignIn ? <SignInCard agent={agent} onDone={() => setSignIn(false)} /> : null}

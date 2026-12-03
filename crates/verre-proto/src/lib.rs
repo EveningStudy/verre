@@ -200,6 +200,10 @@ pub struct Project {
     pub exists: bool,
     pub pinned: bool,
     pub hidden: bool,
+    /// The user added this folder by hand, so it stays a project even where Verre would list its
+    /// threads as quick chats.
+    #[serde(default)]
+    pub added: bool,
     pub thread_count: u32,
     #[ts(type = "number | null")]
     pub last_activity_at: Option<i64>,

@@ -498,6 +498,7 @@ export class MockTransport implements Transport {
     const hidden = new Set(this.projects.filter((p) => p.hidden).map((p) => p.path));
     for (const thread of this.threads.values()) {
       if (!params.includeHidden && thread.summary.cwd && hidden.has(thread.summary.cwd)) continue;
+      if (!params.includeInternal && thread.summary.internal) continue;
       const sources = [
         { text: thread.summary.title, itemId: undefined as string | undefined },
         ...thread.items.filter((item) => item.type === "user_message" || item.type === "agent_message").map((item) => ({ text: textOf(item), itemId: item.id })),
@@ -511,7 +512,7 @@ export class MockTransport implements Transport {
         break;
       }
     }
-    hits.sort((a, b) => b.thread.updatedAt - a.thread.updatedAt);
+    hits.sort((a, b) => Number(a.thread.archived) - Number(b.thread.archived) || b.thread.updatedAt - a.thread.updatedAt);
     return { hits: hits.slice(0, params.limit ?? 20) };
   }
 
@@ -594,7 +595,7 @@ export class MockTransport implements Transport {
       const existing = this.projects.find((p) => p.path.toLowerCase() === params.path.toLowerCase());
       if (existing) return existing;
       const name = params.path.split(/[\\/]/).filter(Boolean).at(-1) ?? params.path;
-      const project: Project = { path: params.path, name, exists: true, pinned: false, hidden: false, threadCount: 0, lastActivityAt: Date.now(), rootThreadCount: 0, lastRootActivityAt: null };
+      const project: Project = { path: params.path, name, exists: true, pinned: false, hidden: false, added: true, threadCount: 0, lastActivityAt: Date.now(), rootThreadCount: 0, lastRootActivityAt: null };
       this.projects.push(project);
       this.emit({ event: "projects.updated", data: { projects: this.projects } });
       return project;

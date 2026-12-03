@@ -31,13 +31,13 @@ import {
   XIcon,
 } from "lucide-react";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { Project, ThreadSummary } from "~/api/types";
+import type { AppInfo, Project, ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
-import { relativeTime } from "~/lib/format";
+import { normalizePathKey as normalize, relativeTime } from "~/lib/format";
 import { cn, copyText, isMac } from "~/lib/utils";
 import { RpcFailure } from "~/api/protocol";
 import { type SidebarScope, setSidebarGroupOpen, setSidebarScope, THREAD_SOURCES, usePrefs } from "~/state/prefs";
-import { actions, compareActive, hasUnseenFailure, isActiveRootThread, isCatalogStub, needsThreadAttention, useIsLocalDesktop, useStore } from "~/state/store";
+import { actions, compareActive, hasUnseenFailure, hiddenProjectKeys, isActiveRootThread, isCatalogStub, needsThreadAttention, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { UsageOverviewButton } from "../chat/RateLimits";
@@ -132,18 +132,31 @@ const QUICK_CHAT_PATHS = [
   /(?:^|[\\/])\.(?:verre|vetro)[\\/]scratch(?:[\\/]|$)/i,
 ];
 
-/** Folders an agent's desktop app or Verre creates for a one-off quick chat. Their threads are
- * listed flat under Quick chats instead of as one-thread projects. */
-export function isQuickChatPath(path: string | null, dataDir?: string | null) {
+/** Folders an agent's desktop app or Verre creates for a one-off quick chat, and the home folder
+ * agents fall back to when no project was chosen. */
+function isQuickChatPath(path: string | null, app?: Pick<AppInfo, "dataDir" | "homeDir"> | null) {
   if (!path || !path.trim()) return true;
   if (QUICK_CHAT_PATHS.some((pattern) => pattern.test(path))) return true;
-  if (dataDir) {
+  if (app && normalize(path) === normalize(app.homeDir)) return true;
+  if (app?.dataDir) {
     const clean = (value: string) => value.replace(/^\\\\\?\\/, "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-    const scratch = `${clean(dataDir)}/scratch`;
+    const scratch = `${clean(app.dataDir)}/scratch`;
     const target = clean(path);
     if (target === scratch || target.startsWith(`${scratch}/`)) return true;
   }
   return false;
+}
+
+/** Threads in quick chat folders are listed flat under Quick chats instead of as one-thread
+ * projects, unless the user pinned, hid or added that folder, which keeps it a project. */
+export function isQuickChatFolder(
+  path: string | null,
+  projects: readonly Pick<Project, "path" | "pinned" | "hidden" | "added">[],
+  app?: Pick<AppInfo, "dataDir" | "homeDir"> | null,
+) {
+  if (!isQuickChatPath(path, app)) return false;
+  const key = normalize(path);
+  return !projects.some((project) => (project.pinned || project.hidden || project.added) && normalize(project.path) === key);
 }
 
 function basename(path: string | null) {
@@ -178,10 +191,11 @@ function copy(text: string, t: ReturnType<typeof useT>) {
 function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
   const t = useT();
   const local = useIsLocalDesktop();
-  const dataDir = useStore((s) => s.app?.dataDir);
+  const app = useStore((s) => s.app);
   const rename = useContext(RenameContext);
   const cwd = thread.cwd?.trim() ? thread.cwd : null;
-  const quick = isQuickChatPath(cwd, dataDir);
+  const projects = useStore((s) => s.projects);
+  const quick = isQuickChatFolder(cwd, projects, app);
   const failureId = hasUnseenFailure(thread) ? thread.unseenFailureId : null;
   return (
     <>
@@ -997,10 +1011,6 @@ function FilterMenu() {
   );
 }
 
-function normalize(path: string | null) {
-  return (path ?? "").replace(/[\\/]+$/, "").toLowerCase();
-}
-
 export function SidebarContent() {
   const t = useT();
   const now = useNow(30_000);
@@ -1012,7 +1022,7 @@ export function SidebarContent() {
   const worktrees = useStore((s) => s.worktrees);
   const filters = useStore((s) => s.filters);
   const settings = useStore((s) => s.settings);
-  const dataDir = useStore((s) => s.app?.dataDir);
+  const app = useStore((s) => s.app);
   const route = useStore((s) => s.route);
   const connection = useStore((s) => s.connection);
   const updateCheck = useStore((s) => s.updateCheck);
@@ -1032,14 +1042,14 @@ export function SidebarContent() {
 
   useEffect(() => {
     const candidates = projects
-      .filter((project) => project.exists && !project.hidden && !isQuickChatPath(project.path, dataDir))
+      .filter((project) => project.exists && !project.hidden && !isQuickChatFolder(project.path, projects, app))
       .slice(0, 24);
     for (const project of candidates) {
       if (!useStore.getState().worktrees[project.path]) {
         void actions.refreshWorktrees(project.path);
       }
     }
-  }, [projects, dataDir]);
+  }, [projects, app]);
 
   const groups = useMemo(() => {
     const all = Object.values(threads)
@@ -1093,9 +1103,8 @@ export function SidebarContent() {
       else byProject.set(key, [thread]);
     }
     for (const list of byProject.values()) list.sort(byPinThenRecent);
-    const hiddenPaths = new Set(projects.filter((project) => project.hidden).map((project) => normalize(project.path)));
-    const pinnedPaths = new Set(projects.filter((project) => project.pinned).map((project) => normalize(project.path)));
-    const quickKey = (key: string) => !pinnedPaths.has(key) && isQuickChatPath(key, dataDir);
+    const hiddenPaths = hiddenProjectKeys(projects);
+    const quickKey = (key: string) => isQuickChatFolder(key, projects, app);
     const visiblePath = (key: string) => filters.showHidden || !hiddenPaths.has(key);
 
     const attention = all.filter((thread) => isActiveRootThread(thread, filters, unreadCompleted)).sort(compareActive);
@@ -1171,7 +1180,7 @@ export function SidebarContent() {
     older.sort((a, b) => b.latest - a.latest);
     missing.sort((a, b) => b.latest - a.latest);
     return { workspaces, older, missing, other, quick, attention, pinnedThreads, archivedShelf, worktreeParent, suffixes, loaded };
-  }, [threads, projects, worktrees, unreadCompleted, filters, settings, dataDir, hideDisabled, activityDays, minute, activeId, openSummary, scope, scoped]);
+  }, [threads, projects, worktrees, unreadCompleted, filters, settings, app, hideDisabled, activityDays, minute, activeId, openSummary, scope, scoped]);
 
   const projectExpanded = useStore((s) => s.projectExpanded);
   const projectCursors = useStore((s) => s.projectCursors);
@@ -1228,14 +1237,14 @@ export function SidebarContent() {
     if (groups.attention.length > 0) {
       out.push({ kind: "heading", key: "h:active", heading: "active", count: groups.attention.length });
       for (const thread of groups.attention) {
-        pushThread(thread, "a", isQuickChatPath(thread.cwd, dataDir) ? t("sidebar.quickChats") : basename(thread.cwd) || undefined);
+        pushThread(thread, "a", isQuickChatFolder(thread.cwd, projects, app) ? t("sidebar.quickChats") : basename(thread.cwd) || undefined);
       }
     }
 
     if (groups.pinnedThreads.length > 0) {
       out.push({ kind: "heading", key: "h:pinned", heading: "pinned", count: groups.pinnedThreads.length });
       for (const thread of groups.pinnedThreads) {
-        pushThread(thread, "pin", isQuickChatPath(thread.cwd, dataDir) ? t("sidebar.quickChats") : basename(thread.cwd) || undefined);
+        pushThread(thread, "pin", isQuickChatFolder(thread.cwd, projects, app) ? t("sidebar.quickChats") : basename(thread.cwd) || undefined);
       }
     }
 
@@ -1339,6 +1348,7 @@ export function SidebarContent() {
                 exists: true,
                 pinned: false,
                 hidden: false,
+                added: false,
                 threadCount: 0,
                 rootThreadCount: 0,
                 lastActivityAt: null,
@@ -1372,7 +1382,7 @@ export function SidebarContent() {
         const expanded = !!expandedMore["\u0000archived"];
         const limit = expanded ? groups.archivedShelf.length : Math.max(PAGE * 2, groups.archivedShelf.findIndex((th) => th.id === activeId) + 1);
         for (const thread of groups.archivedShelf.slice(0, limit)) {
-          pushThread(thread, "arch", isQuickChatPath(thread.cwd, dataDir) ? t("sidebar.quickChats") : basename(thread.cwd) || undefined);
+          pushThread(thread, "arch", isQuickChatFolder(thread.cwd, projects, app) ? t("sidebar.quickChats") : basename(thread.cwd) || undefined);
         }
         const hidden = groups.archivedShelf.length - Math.min(limit, groups.archivedShelf.length);
         if (hidden > 0 || expanded) out.push({ kind: "more", key: "m:archived", path: "\u0000archived", hidden, remote: 0, expanded, flat: true });
@@ -1396,7 +1406,8 @@ export function SidebarContent() {
     scoped,
     filters.showInternal,
     t,
-    dataDir,
+    app,
+    projects,
     projectCursors,
     threadsCursor,
     sidebarOrder,

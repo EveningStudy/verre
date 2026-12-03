@@ -170,6 +170,7 @@ async fn list_threads(
                     query,
                     limit: Some(500),
                     include_hidden: None,
+                    include_internal: None,
                 },
                 agent.as_deref(),
                 children_of.as_deref(),

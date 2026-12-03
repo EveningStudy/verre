@@ -4,4 +4,8 @@ export type SearchParams = { query: string, limit?: number,
 /**
  * Also return threads of hidden projects. Default false.
  */
-includeHidden?: boolean, };
+includeHidden?: boolean, 
+/**
+ * Include automated or internal background sessions (`ThreadSummary.internal`). Default false.
+ */
+includeInternal?: boolean, };

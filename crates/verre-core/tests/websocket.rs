@@ -1153,6 +1153,16 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     assert_eq!(
         first
             .call("search.threads", json!({"query": "Renamed", "limit": 1}))
+            .await["hits"][0]["thread"]["id"],
+        "fake:history",
+        "hiding a folder keeps the projects inside it"
+    );
+    first
+        .call("projects.update", json!({"path": cwd, "hidden": true}))
+        .await;
+    assert_eq!(
+        first
+            .call("search.threads", json!({"query": "Renamed", "limit": 1}))
             .await["hits"],
         json!([])
     );
@@ -1163,6 +1173,9 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         )
         .await;
     assert_eq!(hidden["hits"][0]["thread"]["id"], "fake:history");
+    first
+        .call("projects.update", json!({"path": cwd, "hidden": false}))
+        .await;
     first.call("projects.remove", json!({"path": path})).await;
     first
         .call(
@@ -1170,6 +1183,11 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
             json!({"threadId": "fake:history", "archived": true}),
         )
         .await;
+    let archived_hit = first
+        .call("search.threads", json!({"query": "Renamed"}))
+        .await;
+    assert_eq!(archived_hit["hits"][0]["thread"]["id"], "fake:history");
+    assert_eq!(archived_hit["hits"][0]["thread"]["archived"], true);
     let list = first
         .call("threads.list", json!({"sources": ["cli"]}))
         .await;
@@ -1209,6 +1227,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         .await;
     assert_eq!(project["name"], "Pinned");
     assert_eq!(project["hidden"], true);
+    assert_eq!(project["added"], true);
     let projects = first.call("projects.list", json!({})).await;
     assert_eq!(projects["projects"][0]["hidden"], true);
     first.call("threads.open", json!({"threadId": id})).await;

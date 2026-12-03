@@ -53,6 +53,8 @@ const JOIN: &str = "threads t LEFT JOIN links l ON l.child=t.id";
 const VISIBLE_HISTORY: &str = "NOT (t.agent='codex' AND (t.source='cloud'
     OR coalesce(t.summary->>'origin','') IN
         ('chatgpt','Codex desktop catalog (cloud)','Codex desktop catalog (remote)')))";
+/// A Codex desktop catalog entry with no transcript of its own; listed with automated sessions.
+const CATALOG_STUB: &str = "coalesce(t.summary->>'origin','') = 'Codex desktop catalog (local)'";
 const EFFECTIVE_ARCHIVED: &str = "CASE
     WHEN o.value->>'archived' = 1 AND o.value->>'archived_at' IS NOT NULL AND t.updated > (o.value->>'archived_at') THEN t.archived
     ELSE coalesce(o.value->>'archived', t.archived)
@@ -74,6 +76,13 @@ pub(crate) struct Filter<'a> {
     pub archived: bool,
     pub include_internal: bool,
     pub cursor: Option<(i64, String)>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SearchScope<'a> {
+    pub agent: Option<&'a str>,
+    pub parent: Option<&'a str>,
+    pub include_internal: bool,
 }
 
 pub(crate) struct Index(Mutex<Connection>, bool);
@@ -252,8 +261,7 @@ impl Index {
                AND (t.internal=0 OR f.v->>'include_internal' OR f.v->>'parent' IS NOT NULL
                     OR 'exec' IN (SELECT value FROM json_each(f.v,'$.sources')))
                AND {VISIBLE_HISTORY}
-               AND (coalesce(t.summary->>'origin','') != 'Codex desktop catalog (local)'
-                    OR f.v->>'include_internal')
+               AND (NOT {CATALOG_STUB} OR f.v->>'include_internal')
                AND (CASE WHEN f.v->>'parent' IS NOT NULL THEN l.parent=f.v->>'parent'
                     ELSE f.v->>'children' OR l.parent IS NULL END)
                AND (f.v->>'cursor' IS NULL OR t.updated < f.v->>'$.cursor[0]'
@@ -550,8 +558,7 @@ impl Index {
         query: &str,
         limit: usize,
         overlays: &str,
-        agent: Option<&str>,
-        parent: Option<&str>,
+        scope: SearchScope<'_>,
         visible: impl Fn(&ThreadSummary) -> bool,
     ) -> Result<Vec<SearchHit>> {
         let Some(expression) = match_expression(query) else {
@@ -562,7 +569,7 @@ impl Index {
             .map_or(0, |elapsed| elapsed.as_millis() as i64);
         let conn = self.0.lock().unwrap();
         // Title rows weigh three times a message; a fresh thread weighs up to twice an old one,
-        // halfway there after RECENCY_MS.
+        // halfway there after RECENCY_MS; an archived thread weighs half as much.
         let mut stmt = conn
             .prepare_cached(&format!(
                 "WITH hits AS MATERIALIZED (
@@ -578,15 +585,23 @@ impl Index {
              LEFT JOIN targets ON targets.thread=best.thread
              LEFT JOIN links l ON l.child=t.id
              LEFT JOIN json_each(?2) o ON o.key=t.id
-             WHERE NOT ({EFFECTIVE_ARCHIVED})
-             AND (?3 IS NULL OR t.agent=?3) AND (?4 IS NULL OR l.parent=?4)
+             WHERE (?3 IS NULL OR t.agent=?3) AND (?4 IS NULL OR l.parent=?4)
+             AND (?6 OR ((t.internal=0 OR ?4 IS NOT NULL) AND NOT {CATALOG_STUB}))
              AND {VISIBLE_HISTORY}
-             ORDER BY best.score * (1.0 + {RECENCY_MS}.0 / ({RECENCY_MS}.0 + max(0, ?5 - t.updated))),
+             ORDER BY best.score * (1.0 + {RECENCY_MS}.0 / ({RECENCY_MS}.0 + max(0, ?5 - t.updated)))
+                 * (CASE WHEN {EFFECTIVE_ARCHIVED} THEN {ARCHIVED_WEIGHT} ELSE 1.0 END),
                  t.updated DESC, t.id"
             ))
             .map_err(internal)?;
         let mut rows = stmt
-            .query(params![expression, overlays, agent, parent, now])
+            .query(params![
+                expression,
+                overlays,
+                scope.agent,
+                scope.parent,
+                now,
+                scope.include_internal
+            ])
             .map_err(internal)?;
         let mut hits = Vec::new();
         while hits.len() < limit {
@@ -996,6 +1011,7 @@ fn set_title(conn: &Connection, id: &str, title: &str) -> Result<()> {
 }
 
 const RECENCY_MS: i64 = 14 * 24 * 60 * 60 * 1000;
+const ARCHIVED_WEIGHT: &str = "0.5";
 
 /// Every term must match, each from the start of a word, so results follow typing. Quoted text
 /// is one exact phrase. CJK text is indexed per character and needs no prefix.
@@ -1136,6 +1152,12 @@ mod tests {
     use super::*;
     use verre_proto::ThreadSource;
 
+    const EVERYTHING: SearchScope<'static> = SearchScope {
+        agent: None,
+        parent: None,
+        include_internal: true,
+    };
+
     #[test]
     fn migrates_legacy_index_in_place() {
         let root = tempfile::tempdir().unwrap();
@@ -1197,7 +1219,7 @@ mod tests {
                 id == "codex:child" && mark.as_deref() == Some("legacy-mark")
             }));
         let hits = migrated
-            .search("Legacy child", 10, "{}", None, None, |_| true)
+            .search("Legacy child", 10, "{}", EVERYTHING, |_| true)
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert!(hits[0].thread.internal);
@@ -1303,7 +1325,7 @@ mod tests {
         );
 
         let mut search_ids: Vec<_> = index
-            .search("History", 50, "{}", None, None, |_| true)
+            .search("History", 50, "{}", EVERYTHING, |_| true)
             .unwrap()
             .into_iter()
             .map(|hit| hit.thread.native_id)
@@ -1586,7 +1608,7 @@ mod tests {
             .unwrap();
         let search = |query: &str| {
             index
-                .search(query, 10, "{}", None, None, |_| true)
+                .search(query, 10, "{}", EVERYTHING, |_| true)
                 .unwrap()
                 .into_iter()
                 .map(|hit| (hit.thread.id, hit.item_id))
@@ -1777,7 +1799,7 @@ mod tests {
             .iter()
             .all(|(_, _, indexed)| indexed.is_none()));
         let hits = migrated
-            .search("older", 10, "{}", None, None, |_| true)
+            .search("older", 10, "{}", EVERYTHING, |_| true)
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].item_id, None);
@@ -1785,11 +1807,11 @@ mod tests {
             .index(&thread, Some("m"), &projection("second wording"), "Layout")
             .unwrap();
         let hits = migrated
-            .search("second", 10, "{}", None, None, |_| true)
+            .search("second", 10, "{}", EVERYTHING, |_| true)
             .unwrap();
         assert_eq!(hits[0].item_id.as_deref(), Some("layout:a"));
         assert!(migrated
-            .search("first", 10, "{}", None, None, |_| true)
+            .search("first", 10, "{}", EVERYTHING, |_| true)
             .unwrap()
             .is_empty());
         let indexed = |index: &Index| {
@@ -1816,7 +1838,7 @@ mod tests {
             .unwrap();
         }
         let hits = migrated
-            .search("rewritten", 10, "{}", None, None, |_| true)
+            .search("rewritten", 10, "{}", EVERYTHING, |_| true)
             .unwrap();
         assert_eq!(hits[0].item_id, None);
         drop(migrated);
