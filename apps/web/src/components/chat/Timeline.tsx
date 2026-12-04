@@ -1090,6 +1090,8 @@ function ScrollingTimeline({
       const rect = (match?.range ?? element).getBoundingClientRect();
       const box = scroller.getBoundingClientRect();
       const offset = rect.top - box.top - (scroller.clientHeight - Math.min(rect.height, scroller.clientHeight)) / 2;
+      /** A jump replaces restoring the old reading position, which may still be loading. */
+      restoredRef.current = true;
       followRef.current = "released";
       writeScrollTop(scroller, scroller.scrollTop + offset);
       const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
