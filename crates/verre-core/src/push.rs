@@ -38,6 +38,8 @@ const PUSH_SERVICES: &[&str] = &[
 ];
 const CONTACT: &str = "https://github.com/EveningStudy/verre";
 const RECORD_SIZE: u32 = 4096;
+/** Keeps a subscription small enough to store and every message under one record. */
+const LABEL_BYTES: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -291,6 +293,24 @@ impl Core {
         if !allowed_endpoint(&params.endpoint) || params.endpoint.len() > 2048 {
             return Err(bad_request("This push service is not supported"));
         }
+        let decoded = |text: &str| B64.decode(text.trim_end_matches('=')).ok();
+        if decoded(&params.p256dh).is_none_or(|key| key.len() != 65)
+            || decoded(&params.auth).is_none_or(|secret| secret.len() != 16)
+        {
+            return Err(bad_request("Invalid push key"));
+        }
+        let labels = &params.labels;
+        if [
+            &labels.finished,
+            &labels.needs_input,
+            &labels.failed,
+            &labels.enabled,
+        ]
+        .iter()
+        .any(|label| label.len() > LABEL_BYTES)
+        {
+            return Err(bad_request("Push labels are too long"));
+        }
         let subscription = PushSubscription {
             endpoint: params.endpoint,
             p256dh: params.p256dh,
@@ -397,6 +417,15 @@ impl Core {
     async fn deliver(&self, job: &Job) {
         let device = job.device.as_str();
         let subscription = &job.subscription;
+        let current = self.home.read_state(|state| {
+            state
+                .devices
+                .get(device)
+                .is_some_and(|entry| entry.push.as_ref() == Some(subscription))
+        });
+        if !current {
+            return;
+        }
         let result = self
             .send_push(
                 subscription,
@@ -766,5 +795,41 @@ mod tests {
         .await
         .unwrap();
         assert!(rx.try_recv().is_err(), "the visible device was skipped");
+
+        // A message queued for a subscription that has since gone is dropped.
+        core.deliver(&Job {
+            device: "phone".into(),
+            subscription: subscription.clone(),
+            title: "Late".into(),
+            body: String::new(),
+            thread_id: None,
+            urgent: false,
+        })
+        .await;
+        assert!(
+            rx.try_recv().is_err(),
+            "a removed subscription gets nothing"
+        );
+
+        let params = |p256dh: &str, auth: &str, label: &str| PushSubscribeParams {
+            endpoint: "https://fcm.googleapis.com/fcm/send/abc".into(),
+            p256dh: p256dh.into(),
+            auth: auth.into(),
+            labels: PushLabels {
+                finished: label.into(),
+                ..subscription.labels.clone()
+            },
+        };
+        let key = B64.encode(&public);
+        let secret = B64.encode(auth);
+        assert!(core
+            .push_subscribe("phone", params(&key, &B64.encode([1u8; 8]), "Done"))
+            .is_err());
+        assert!(core
+            .push_subscribe("phone", params(&B64.encode([4u8; 33]), &secret, "Done"))
+            .is_err());
+        assert!(core
+            .push_subscribe("phone", params(&key, &secret, &"x".repeat(LABEL_BYTES + 1)))
+            .is_err());
     }
 }

@@ -80,15 +80,16 @@ export async function disablePush(): Promise<PushStatus> {
   return client().request("push.unsubscribe", {});
 }
 
-/** Keeps the host's copy of this browser's subscription and labels current. */
+/** Keeps the host's copy of this browser's subscription and labels current. Only a pairing that
+ * turned push on is updated: a new pairing in the same browser starts with push off. */
 export async function syncPush(language: Locale): Promise<void> {
   if (pushBlocker(null) === "unsupported" || pushBlocker(null) === "install-first") return;
   const status = await client().request("push.status", {});
-  if (!status.available || !status.publicKey) return;
+  if (!status.available || !status.publicKey || !status.subscribed) return;
   const registration = await navigator.serviceWorker.getRegistration();
   const subscription = await registration?.pushManager.getSubscription();
   if (!subscription || Notification.permission !== "granted" || !sameKey(subscription, status.publicKey)) {
-    if (status.subscribed) await client().request("push.unsubscribe", {});
+    await client().request("push.unsubscribe", {});
     return;
   }
   await send(subscription, language);
