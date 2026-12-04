@@ -309,6 +309,29 @@
   [role="button"]:not([aria-disabled="true"]) {
     cursor: pointer;
   }
+  /* App chrome reads as an app, not a page: controls, bars and labels are not selectable. Content
+     inside them that people copy opts back in with `select-text`. */
+  :where(
+    button,
+    [role="button"],
+    [role="tab"],
+    [role="option"],
+    [role="menuitem"],
+    [role="menuitemcheckbox"],
+    [role="menuitemradio"],
+    [role="switch"],
+    header,
+    nav,
+    label,
+    kbd
+  ) {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  :where(input, textarea, [contenteditable="true"]) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
 }
 
 html,

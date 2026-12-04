@@ -1415,7 +1415,7 @@ export function SidebarContent() {
 
   return (
     <RenameContext value={setRenaming}>
-      <div className="flex h-full min-h-0 flex-col">
+      <div className="flex h-full min-h-0 flex-col select-none">
         <div {...drag} className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 ps-4 pe-2", chromeClass)}>
           <VerreMark className="size-4.5" />
           <span className="ms-1 flex-1 truncate font-medium text-sm tracking-tight">{t("app.name")}</span>
