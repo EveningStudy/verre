@@ -21,18 +21,21 @@ const browserPath = process.env.CHROME_PATH || (process.platform === "win32"
     : "/usr/bin/google-chrome");
 assert(existsSync(browserPath), "Set CHROME_PATH to a Chromium or Edge executable");
 
-const cargo = spawnSync("cargo", [
-  "test", "--locked", "-p", "verre-core", "--all-features", "--test", "websocket",
-  "--no-run", "--message-format=json",
-], { cwd: root, encoding: "utf8", maxBuffer: 32 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"] });
-if (cargo.error) throw cargo.error;
-const cargoMessages = cargo.stdout.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
-if (cargo.status !== 0) {
-  for (const entry of cargoMessages) if (entry.message?.rendered) process.stderr.write(entry.message.rendered);
-  throw new Error(`Cargo fixture build exited with ${cargo.status}`);
+let fixturePath = process.env.VERRE_SMOKE_FIXTURE;
+if (!fixturePath) {
+  const cargo = spawnSync("cargo", [
+    "test", "--locked", "-p", "verre-core", "--all-features", "--test", "websocket",
+    "--no-run", "--message-format=json",
+  ], { cwd: root, encoding: "utf8", maxBuffer: 32 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"] });
+  if (cargo.error) throw cargo.error;
+  const cargoMessages = cargo.stdout.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  if (cargo.status !== 0) {
+    for (const entry of cargoMessages) if (entry.message?.rendered) process.stderr.write(entry.message.rendered);
+    throw new Error(`Cargo fixture build exited with ${cargo.status}`);
+  }
+  fixturePath = cargoMessages
+    .find((entry) => entry.reason === "compiler-artifact" && entry.target.name === "websocket")?.executable;
 }
-const fixturePath = cargoMessages
-  .find((entry) => entry.reason === "compiler-artifact" && entry.target.name === "websocket")?.executable;
 assert(fixturePath, "Cargo did not produce the WebSocket fixture");
 
 const fixture = spawn(fixturePath, ["--browser-fixture"], { cwd: root, stdio: ["pipe", "pipe", "inherit"] });

@@ -20,10 +20,14 @@ jobs:
       contents: read
     with:
       revision: ${{ inputs.tag }}
+      skip_static_cli: true
 
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    env:
+      RUST_TARGET: ${{ matrix.target }}
+      TARGET_RELEASE_DIR: ${{ matrix.target && format('target/{0}/release', matrix.target) || 'target/release' }}
     outputs:
       updater: ${{ steps.signing.outputs.updater }}
     strategy:
@@ -35,7 +39,8 @@ jobs:
           - name: macos-arm64
             os: macos-latest
           - name: macos-x64
-            os: macos-15-intel
+            os: macos-latest
+            target: x86_64-apple-darwin
           - name: linux-x64
             os: ubuntu-24.04
 
@@ -76,13 +81,13 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            . -> target
-            . -> apps/desktop/src-tauri/target/desktop
+          key: ${{ matrix.name }}
 
       - name: Install Tauri system dependencies (Ubuntu)
         if: runner.os == 'Linux'
@@ -203,13 +208,13 @@ jobs:
         working-directory: apps/desktop
         shell: pwsh
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/apps/desktop/src-tauri/target/desktop
           APPIMAGE_EXTRACT_AND_RUN: ${{ runner.os == 'Linux' && '1' || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           VERRE_UPDATER_PUBKEY: ${{ secrets.VERRE_UPDATER_PUBKEY }}
         run: |
           $tauriArgs = @("build")
+          if ($env:RUST_TARGET) { $tauriArgs += @("--target", $env:RUST_TARGET) }
           if ($env:RUNNER_OS -eq "Windows") { $tauriArgs += @("--bundles", "nsis") }
           if ($env:VERRE_WINDOWS_SIGNING_CONFIG) { $tauriArgs += @("--config", $env:VERRE_WINDOWS_SIGNING_CONFIG) }
           if ($env:VERRE_UPDATER_CONFIG) { $tauriArgs += @("--config", $env:VERRE_UPDATER_CONFIG) }
@@ -221,15 +226,17 @@ jobs:
         timeout-minutes: 2
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: xvfb-run -a node .github/scripts/smoke-appimage.mjs apps/desktop/src-tauri/target/desktop/release/bundle/appimage/*.AppImage
+        run: xvfb-run -a node .github/scripts/smoke-appimage.mjs "$TARGET_RELEASE_DIR"/bundle/appimage/*.AppImage
 
       - name: Verify macOS bundle signature and microphone configuration
         if: runner.os == 'macOS'
         env:
           DISTRIBUTION_SIGNED: ${{ steps.signing.outputs.apple }}
         run: |
-          bundles=apps/desktop/src-tauri/target/desktop/release/bundle
+          bundles="$TARGET_RELEASE_DIR/bundle"
           app="$bundles/macos/Verre.app"
+          expected_arch=$([ "$RUST_TARGET" = "x86_64-apple-darwin" ] && echo x86_64 || echo arm64)
+          test "$(lipo -archs "$app/Contents/MacOS/verre-desktop" | tr -d '[:space:]')" = "$expected_arch"
           codesign --verify --strict "$app"
           test -n "$(plutil -extract NSMicrophoneUsageDescription raw -expect string -o - "$app/Contents/Info.plist")"
           codesign -d --xml --entitlements - "$app" > "$RUNNER_TEMP/verre-entitlements.plist"
@@ -241,32 +248,24 @@ jobs:
             xcrun stapler validate "$app"
           fi
 
-      - name: Install musl tools (Linux CLI)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get install -y musl-tools
-          rustup target add x86_64-unknown-linux-musl
-
       - name: Build verre CLI
+        if: runner.os != 'Linux'
         shell: bash
-        env:
-          CC_x86_64_unknown_linux_musl: musl-gcc
         run: |
           features=claude,codex,acp,antigravity-store
-          if [ "$RUNNER_OS" = Linux ]; then
-            # Static, so one binary runs on glibc and musl (Alpine) hosts alike.
-            cargo build --release -p verre-cli --features "$features" --target x86_64-unknown-linux-musl
-            echo "VERRE_CLI=target/x86_64-unknown-linux-musl/release/verre" >> "$GITHUB_ENV"
+          if [ -n "$RUST_TARGET" ]; then
+            cargo build --release -p verre-cli --features "$features" --target "$RUST_TARGET"
           else
             cargo build --release -p verre-cli --features "$features"
-            ext=""
-            [ "$RUNNER_OS" = Windows ] && ext=".exe"
-            echo "VERRE_CLI=target/release/verre$ext" >> "$GITHUB_ENV"
           fi
-
-      - name: Test static Linux CLI on Alpine
-        if: runner.os == 'Linux'
-        run: bash .github/scripts/smoke-static-cli.sh "$VERRE_CLI"
+          ext=""
+          [ "$RUNNER_OS" = Windows ] && ext=".exe"
+          cli="$TARGET_RELEASE_DIR/verre$ext"
+          if [ "$RUNNER_OS" = macOS ]; then
+            expected_arch=$([ "$RUST_TARGET" = "x86_64-apple-darwin" ] && echo x86_64 || echo arm64)
+            test "$(lipo -archs "$cli" | tr -d '[:space:]')" = "$expected_arch"
+          fi
+          echo "VERRE_CLI=$cli" >> "$GITHUB_ENV"
 
       - name: Sign Windows CLI (optional)
         if: runner.os == 'Windows' && steps.signing.outputs.windows == 'true'
@@ -274,7 +273,8 @@ jobs:
         run: |
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
-          & $signtool sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /sha1 $env:VERRE_WINDOWS_SIGNING_THUMBPRINT target\release\verre.exe
+          $cli = (Resolve-Path -LiteralPath $env:VERRE_CLI).Path
+          & $signtool sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /sha1 $env:VERRE_WINDOWS_SIGNING_THUMBPRINT $cli
           if ($LASTEXITCODE -ne 0) { throw "signtool failed for verre.exe" }
 
       - name: Verify Windows installation and signatures
@@ -282,7 +282,7 @@ jobs:
         shell: pwsh
         timeout-minutes: 3
         run: |
-          $installers = @(Get-ChildItem "apps\desktop\src-tauri\target\desktop\release\bundle\nsis\*.exe" -File)
+          $installers = @(Get-ChildItem (Join-Path $env:TARGET_RELEASE_DIR "bundle\nsis\*.exe") -File)
           if ($installers.Count -ne 1) { throw "Expected one Windows installer" }
           $installer = $installers[0].FullName
           $installDir = Join-Path $env:RUNNER_TEMP "verre-nsis-smoke"
@@ -299,7 +299,8 @@ jobs:
               throw "Windows installation failed with exit code $($install.ExitCode)"
             }
             if ($env:VERRE_WINDOWS_SIGNING_THUMBPRINT) {
-              foreach ($file in @($installer, $app, $uninstaller, "target\release\verre.exe")) {
+              $cli = (Resolve-Path -LiteralPath $env:VERRE_CLI).Path
+              foreach ($file in @($installer, $app, $uninstaller, $cli)) {
                 $signature = Get-AuthenticodeSignature -LiteralPath $file
                 if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Thumbprint -ne $env:VERRE_WINDOWS_SIGNING_THUMBPRINT) {
                   throw "Unexpected Authenticode signature for $file ($($signature.Status))"
@@ -324,7 +325,7 @@ jobs:
           set -eu
           mkdir -p dist-release
           VERSION="${RELEASE_TAG#v}"
-          B="apps/desktop/src-tauri/target/desktop/release/bundle"
+          B="$TARGET_RELEASE_DIR/bundle"
           copy_as() {
             dest="$1"
             shift
@@ -366,8 +367,10 @@ jobs:
               exit 1
               ;;
           esac
-          test -s "$VERRE_CLI"
-          cp "$VERRE_CLI" "dist-release/verre-cli-$ASSET_TARGET$ext"
+          if [ "$RUNNER_OS" != Linux ]; then
+            test -s "$VERRE_CLI"
+            cp "$VERRE_CLI" "dist-release/verre-cli-$ASSET_TARGET$ext"
+          fi
           ls -la dist-release
 
       - name: Upload platform release artifacts
@@ -378,9 +381,21 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  linux-arm64-cli:
-    name: linux-arm64-cli
-    runs-on: ubuntu-24.04-arm
+  linux-cli:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64-cli
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            asset: verre-cli-linux-x64
+          - name: linux-arm64-cli
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            asset: verre-cli-linux-arm64
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -390,12 +405,12 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-unknown-linux-musl
+          targets: ${{ matrix.target }}
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: aarch64-unknown-linux-musl
+          key: ${{ matrix.target }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -420,27 +435,28 @@ jobs:
 
       - name: Build static CLI
         env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
-        run: cargo build --release -p verre-cli --features claude,codex,acp,antigravity-store --target aarch64-unknown-linux-musl
+        run: cargo build --release -p verre-cli --features claude,codex,acp,antigravity-store --target ${{ matrix.target }}
 
       - name: Test on Alpine
-        run: bash .github/scripts/smoke-static-cli.sh target/aarch64-unknown-linux-musl/release/verre
+        run: bash .github/scripts/smoke-static-cli.sh target/${{ matrix.target }}/release/verre
 
       - name: Stage release artifact
         run: |
           mkdir -p dist-release
-          cp target/aarch64-unknown-linux-musl/release/verre dist-release/verre-cli-linux-arm64
+          cp target/${{ matrix.target }}/release/verre dist-release/${{ matrix.asset }}
 
       - name: Upload release artifact
         uses: actions/upload-artifact@v6
         with:
-          name: release-linux-arm64-cli
+          name: release-${{ matrix.name }}
           path: dist-release/
           if-no-files-found: error
           overwrite: true
 
   draft:
-    needs: [verify, build, linux-arm64-cli]
+    needs: [verify, build, linux-cli]
     runs-on: ubuntu-latest
     concurrency:
       group: draft-release-${{ inputs.tag }}

@@ -9,6 +9,10 @@ on:
       revision:
         type: string
         required: true
+      skip_static_cli:
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -83,9 +87,23 @@ jobs:
         shell: bash
         env:
           VERRE_SMOKE_TLS_PROXY: "1"
-        run: node apps/web/scripts/smoke.mjs
+        run: |
+          VERRE_SMOKE_FIXTURE=$(
+            cargo test --locked --workspace --all-features --no-run --message-format=json |
+              node -e '
+                const fs = require("fs");
+                const bin = fs.readFileSync(0, "utf8").trim().split("\n").filter(Boolean)
+                  .map((line) => JSON.parse(line))
+                  .find((entry) => entry.reason === "compiler-artifact" && entry.target?.name === "websocket" && entry.executable)?.executable;
+                if (!bin) process.exit(1);
+                process.stdout.write(bin);
+              '
+          )
+          export VERRE_SMOKE_FIXTURE
+          node apps/web/scripts/smoke.mjs
 
   static-cli:
+    if: ${{ !inputs.skip_static_cli }}
     name: static CLI ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:
