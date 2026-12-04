@@ -254,7 +254,7 @@ export function VoiceButton({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!matchesCommand(event, "voiceHold") || event.isComposing) return;
+      if (event.isComposing || event.keyCode === 229 || event.defaultPrevented || !matchesCommand(event, "voiceHold")) return;
       event.preventDefault();
       if (!event.repeat && !overlayOpen()) pressRef.current(true);
     };

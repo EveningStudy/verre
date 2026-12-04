@@ -356,6 +356,7 @@ export const de: Record<MessageKey, string> = {
   "keys.zoom": "Vergrößern, verkleinern, zurücksetzen",
   "keys.previousTurn": "Vorherige Runde im Thread",
   "keys.nextTurn": "Nächste Runde im Thread",
+  "keys.messageBox": "Senden und Zeilenumbrüche im Nachrichtenfeld",
   "thread.turns": "Runden in diesem Thread",
   "thread.turnNoText": "Nur Anhang",
   "settings.theme": "Erscheinungsbild",

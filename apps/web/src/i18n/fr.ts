@@ -356,6 +356,7 @@ export const fr: Record<MessageKey, string> = {
   "keys.zoom": "Zoom avant, arrière et réinitialisation",
   "keys.previousTurn": "Tour précédent du fil",
   "keys.nextTurn": "Tour suivant du fil",
+  "keys.messageBox": "Envoi et retours à la ligne dans la zone de message",
   "thread.turns": "Tours de ce fil",
   "thread.turnNoText": "Pièce jointe seule",
   "settings.theme": "Mode d’apparence",

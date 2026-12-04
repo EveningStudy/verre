@@ -356,6 +356,7 @@ export const zhHant: Record<MessageKey, string> = {
   "keys.zoom": "放大、縮小、還原",
   "keys.previousTurn": "對話中的上一輪",
   "keys.nextTurn": "對話中的下一輪",
+  "keys.messageBox": "輸入框裡的送出與換行",
   "thread.turns": "本對話的各輪",
   "thread.turnNoText": "僅附件",
   "settings.theme": "外觀模式",

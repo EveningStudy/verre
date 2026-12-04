@@ -131,9 +131,14 @@ function keyToken(event: KeyboardEvent): string | null {
 
 const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "Fn", "OS"]);
 
+/** AltGr reports Ctrl+Alt on Windows layouts but types a character. */
+function typesCharacter(event: KeyboardEvent): boolean {
+  return event.getModifierState?.("AltGraph") ?? false;
+}
+
 /** The shortcut a key press spells, or null while only modifiers are down. */
 export function shortcutFromEvent(event: KeyboardEvent): string | null {
-  if (MODIFIER_KEYS.has(event.key)) return null;
+  if (MODIFIER_KEYS.has(event.key) || typesCharacter(event)) return null;
   const key = keyToken(event);
   if (!key) return null;
   const parts = [];
@@ -147,7 +152,7 @@ export function shortcutFromEvent(event: KeyboardEvent): string | null {
 export function matchesShortcut(event: KeyboardEvent, shortcut: string): boolean {
   const parsed = parseShortcut(shortcut);
   if (!parsed) return false;
-  if (!isMac && event.metaKey) return false;
+  if ((!isMac && event.metaKey) || typesCharacter(event)) return false;
   return (
     (isMac ? event.metaKey : event.ctrlKey) === parsed.mod &&
     (isMac ? event.ctrlKey : false) === parsed.ctrl &&
@@ -223,6 +228,30 @@ export function ariaShortcut(shortcut: string): string | undefined {
 export function conflictFor(id: CommandId, shortcut: string): CommandId | null {
   if (!shortcut) return null;
   return COMMANDS.find((command) => command.id !== id && binding(command.id) === shortcut)?.id ?? null;
+}
+
+/** Keys the app handles itself before any remappable command sees them. */
+function reservedBy(parsed: Parsed): MessageKey | null {
+  if (parsed.key === "enter") return "keys.messageBox";
+  const modOnly = parsed.mod && !parsed.ctrl && !parsed.alt;
+  if (modOnly && (parsed.key === "=" || parsed.key === "-" || (parsed.key === "0" && !parsed.shift))) return "keys.zoom";
+  if (parsed.alt && !parsed.mod && !parsed.ctrl && !parsed.shift && /^[1-9]$/.test(parsed.key)) return "keys.jumpActive";
+  return null;
+}
+
+export type BindingProblem = { kind: "modifier" } | { kind: "taken"; by: MessageKey };
+
+/** Why `id` cannot use `shortcut`; recording and resetting both go through this. */
+export function bindingProblem(id: CommandId, shortcut: string): BindingProblem | null {
+  if (!shortcut) return null;
+  const parsed = parseShortcut(shortcut);
+  if (!parsed) return { kind: "modifier" };
+  const standsAlone = /^fd+$/.test(parsed.key) || (id === "stop" && parsed.key === "escape");
+  if (!parsed.mod && !parsed.ctrl && !parsed.alt && !standsAlone) return { kind: "modifier" };
+  const reserved = reservedBy(parsed);
+  if (reserved) return { kind: "taken", by: reserved };
+  const conflict = conflictFor(id, shortcut);
+  return conflict ? { kind: "taken", by: COMMANDS.find((command) => command.id === conflict)!.label } : null;
 }
 
 /** Whether this key press in the composer sends the message; otherwise Enter adds a line. */

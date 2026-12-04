@@ -356,6 +356,7 @@ export const zh: Record<MessageKey, string> = {
   "keys.zoom": "放大、缩小、还原",
   "keys.previousTurn": "会话中的上一轮",
   "keys.nextTurn": "会话中的下一轮",
+  "keys.messageBox": "输入框里的发送和换行",
   "thread.turns": "本会话的各轮",
   "thread.turnNoText": "仅附件",
   "settings.theme": "外观模式",

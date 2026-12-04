@@ -356,6 +356,7 @@ export const es: Record<MessageKey, string> = {
   "keys.zoom": "Acercar, alejar y restablecer",
   "keys.previousTurn": "Turno anterior del hilo",
   "keys.nextTurn": "Turno siguiente del hilo",
+  "keys.messageBox": "Enviar y saltos de línea en el cuadro de mensaje",
   "thread.turns": "Turnos de este hilo",
   "thread.turnNoText": "Solo adjuntos",
   "settings.theme": "Modo de apariencia",

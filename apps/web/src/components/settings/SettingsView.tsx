@@ -21,7 +21,7 @@ import {
   SunIcon,
   Trash2Icon,
 } from "lucide-react";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type {
   AgentInfo,
@@ -44,11 +44,10 @@ import { disablePush, enablePush, pushBlocker } from "~/lib/push";
 import {
   COMMANDS,
   type CommandId,
-  conflictFor,
+  bindingProblem,
   defaultBinding,
   formatShortcut,
   isBareShortcut,
-  parseShortcut,
   SEND_KEYS,
   type SendKey,
   shortcutFromEvent,
@@ -1612,19 +1611,28 @@ function KeyboardSection() {
   );
 }
 
-/** A bare key would type into text, so only function keys and Esc for stopping may stand alone. */
-function usableShortcut(id: CommandId, shortcut: string) {
-  const parsed = parseShortcut(shortcut);
-  if (!parsed) return false;
-  if (parsed.mod || parsed.ctrl || parsed.alt) return true;
-  return /^f\d+$/.test(parsed.key) || (id === "stop" && parsed.key === "escape");
-}
-
 function ShortcutRow({ id, label }: { id: CommandId; label: string }) {
   const t = useT();
   const current = useBinding(id);
   const [recording, setRecording] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const apply = useCallback(
+    (shortcut: string) => {
+      const found = bindingProblem(id, shortcut);
+      if (found) {
+        setProblem(
+          found.kind === "modifier"
+            ? t("settings.shortcutNeedsModifier", { mod: isMac ? "⌘" : "Ctrl" })
+            : t("settings.shortcutConflict", { command: t(found.by) }),
+        );
+        return false;
+      }
+      setKeybinding(id, shortcut === defaultBinding(id) ? null : shortcut);
+      setProblem(null);
+      return true;
+    },
+    [id, t],
+  );
   useEffect(() => {
     if (!recording) return;
     const onKey = (event: KeyboardEvent) => {
@@ -1644,23 +1652,11 @@ function ShortcutRow({ id, label }: { id: CommandId; label: string }) {
       }
       const shortcut = shortcutFromEvent(event);
       if (!shortcut) return;
-      if (!usableShortcut(id, shortcut)) {
-        setProblem(t("settings.shortcutNeedsModifier", { mod: isMac ? "⌘" : "Ctrl" }));
-        return;
-      }
-      const conflict = conflictFor(id, shortcut);
-      if (conflict) {
-        const command = COMMANDS.find((entry) => entry.id === conflict)!;
-        setProblem(t("settings.shortcutConflict", { command: t(command.label) }));
-        return;
-      }
-      setKeybinding(id, shortcut === defaultBinding(id) ? null : shortcut);
-      setProblem(null);
-      setRecording(false);
+      if (apply(shortcut)) setRecording(false);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [recording, id, t]);
+  }, [recording, id, apply]);
   const isDefault = current === defaultBinding(id);
   const hint = problem ?? (id === "stop" && isBareShortcut(current) ? t("keys.stopHint") : undefined);
   return (
@@ -1672,10 +1668,7 @@ function ShortcutRow({ id, label }: { id: CommandId; label: string }) {
               size="icon-xs"
               variant="ghost-muted"
               aria-label={t("settings.shortcutReset")}
-              onClick={() => {
-                setKeybinding(id, null);
-                setProblem(null);
-              }}
+              onClick={() => apply(defaultBinding(id))}
             >
               <RotateCcwIcon />
             </Button>

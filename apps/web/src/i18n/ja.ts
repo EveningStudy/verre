@@ -356,6 +356,7 @@ export const ja: Record<MessageKey, string> = {
   "keys.zoom": "拡大・縮小・リセット",
   "keys.previousTurn": "スレッド内の前のターン",
   "keys.nextTurn": "スレッド内の次のターン",
+  "keys.messageBox": "入力欄での送信と改行",
   "thread.turns": "このスレッドのターン",
   "thread.turnNoText": "添付のみ",
   "settings.theme": "外観モード",

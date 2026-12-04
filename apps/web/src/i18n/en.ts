@@ -354,6 +354,7 @@ export const en = {
   "keys.zoom": "Zoom in, out and reset",
   "keys.previousTurn": "Previous turn in thread",
   "keys.nextTurn": "Next turn in thread",
+  "keys.messageBox": "Sending and new lines in the message box",
   "thread.turns": "Turns in this thread",
   "thread.turnNoText": "Attachment only",
   "settings.theme": "Appearance mode",

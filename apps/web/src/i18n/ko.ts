@@ -356,6 +356,7 @@ export const ko: Record<MessageKey, string> = {
   "keys.zoom": "확대, 축소, 초기화",
   "keys.previousTurn": "스레드의 이전 턴",
   "keys.nextTurn": "스레드의 다음 턴",
+  "keys.messageBox": "입력창의 전송과 줄바꿈",
   "thread.turns": "이 스레드의 턴",
   "thread.turnNoText": "첨부만",
   "settings.theme": "테마 모드",
