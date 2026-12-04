@@ -190,7 +190,10 @@ export function CommandPalette() {
         { label: t("palette.themes"), entries: themeMatches },
         {
           label: t("palette.results"),
-          entries: (hits ?? []).map((hit) => threadEntry(threads[hit.thread.id] ?? hit.thread, <Snippet html={hit.snippet} />, hit.itemId)),
+          entries: (hits ?? []).flatMap((hit) => {
+            const thread = threads[hit.thread.id] ?? hit.thread;
+            return visible(thread) ? [threadEntry(thread, <Snippet html={hit.snippet} />, hit.itemId)] : [];
+          }),
         },
       ];
     }
