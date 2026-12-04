@@ -647,6 +647,7 @@ impl Session for Live {
     }
 
     async fn send(&self, content: Vec<ContentBlock>) -> Result<()> {
+        let content = mapping::without_file_hints(content);
         let input = mapping::input(content.clone())?;
         let _operation = self.operations.lock().await;
         let active = {

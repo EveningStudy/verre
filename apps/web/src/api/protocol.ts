@@ -1,3 +1,5 @@
+import type { AgentMentionsParams } from "./bindings/AgentMentionsParams";
+import type { AgentMentionsResult } from "./bindings/AgentMentionsResult";
 import type { AgentOptionsParams } from "./bindings/AgentOptionsParams";
 import type { AgentOptionsResult } from "./bindings/AgentOptionsResult";
 import type { AgentsResult } from "./bindings/AgentsResult";
@@ -81,6 +83,7 @@ export interface Methods {
   "agents.refresh": [Empty, AgentsResult];
   "agents.authenticate": [AuthenticateParams, AuthenticateResult];
   "agents.options": [AgentOptionsParams, AgentOptionsResult];
+  "agents.mentions": [AgentMentionsParams, AgentMentionsResult];
   "projects.list": [Empty, ProjectsResult];
   "projects.add": [ProjectAddParams, Project];
   "projects.remove": [ProjectAddParams, Empty];

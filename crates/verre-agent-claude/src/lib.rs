@@ -205,6 +205,7 @@ impl Agent for ClaudeAgent {
                 },
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
+                mention_targets: false,
             },
             error: (!installed).then(|| "Claude Code executable not found".into()),
             rate_limits: Vec::new(),
@@ -264,6 +265,7 @@ impl Agent for ClaudeAgent {
                 },
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
+                mention_targets: false,
             },
             error: error
                 .filter(|_| !auth_required)

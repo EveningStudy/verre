@@ -14,4 +14,8 @@ resume: boolean,
 /**
  * The agent can list its own stored sessions.
  */
-listSessions: boolean, fork: ForkCapabilities, historyEdit: HistoryEditCapabilities, sideQuestion: boolean, };
+listSessions: boolean, fork: ForkCapabilities, historyEdit: HistoryEditCapabilities, sideQuestion: boolean, 
+/**
+ * `agents.mentions` lists entries of the agent's own catalogue for the composer's `@` menu.
+ */
+mentionTargets: boolean, };

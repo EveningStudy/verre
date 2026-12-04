@@ -61,6 +61,7 @@ The native protocol of the Codex desktop app and IDE extension. One long-lived p
 - Server requests (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `item/tool/requestUserInput`, `mcpServer/elicitation/request`) become `InteractionRequest` items.
 - History: local inventory and native `thread/turns/list` and `thread/items/list`. Continue with `thread/resume`.
 - Options: `model/list` (models and their reasoning efforts), the collaboration/approval presets the server reports. Account: `account/read`, `account/login/*`, `account/rateLimits/read`.
+- Mentions: `skills/list` fills the composer's `@` menu. A chosen skill is inserted as `$name` text, which Codex resolves itself; a name shared by several skills is inserted as `[$name](path)`. Mentioned files stay as paths in the text, because Codex's structured `mention` input selects skills, plugins and apps, not files.
 - Everything in `~/.codex/config.toml` keeps working because Codex itself reads it: ChatGPT login, API keys, custom providers and gateways, hooks, MCP servers, skills. Verre has no provider logic.
 - Generate the protocol types for the installed version with `codex app-server generate-json-schema` / `generate-ts` when in doubt; tolerate unknown fields and methods.
 

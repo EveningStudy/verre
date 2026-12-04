@@ -81,26 +81,46 @@ pub fn list(path: &Path) -> Result<FsListResult> {
     })
 }
 
+/// Entries a search takes (unreadable ones included) before it answers with what it found, so a
+/// huge folder such as a home directory still answers quickly. Ignored and hidden folders are pruned
+/// without being walked; ignored files inside walked folders are not counted.
+const FIND_VISIT_LIMIT: usize = 100_000;
+
+/// Matches in the file name rank above matches elsewhere in the path, which rank above scattered
+/// letters. Inside a Git repository hidden entries are listed and `.gitignore` decides what is
+/// noise; elsewhere hidden entries are skipped. `.git` itself is never listed.
 pub fn find(params: FsFindParams) -> Result<FsFindResult> {
     let root = directory(Path::new(&params.cwd))?;
     let query = display_separators(params.query.to_lowercase());
+    let in_repository = root.ancestors().any(|dir| dir.join(".git").exists());
     let mut matches = Vec::new();
     for entry in WalkBuilder::new(&root)
+        .hidden(!in_repository)
         .require_git(false)
+        .filter_entry(|entry| entry.file_name() != ".git")
         .build()
+        .take(FIND_VISIT_LIMIT)
         .filter_map(std::result::Result::ok)
     {
-        let path = entry.path().strip_prefix(&root).unwrap();
+        let Ok(path) = entry.path().strip_prefix(&root) else {
+            continue;
+        };
         if path.as_os_str().is_empty() {
             continue;
         }
         let path = display_separators(path.to_string_lossy().into_owned());
         let lower = path.to_lowercase();
-        if let Some(offset) = lower.find(&query) {
-            matches.push(((0, offset, path.len()), path));
+        let name = lower.rfind('/').map_or(0, |index| index + 1);
+        let (tier, offset) = if let Some(offset) = lower[name..].find(&query) {
+            (0, offset)
+        } else if let Some(offset) = lower.find(&query) {
+            (1, offset)
         } else if let Some(span) = subsequence(&lower, &query) {
-            matches.push(((1, span, path.len()), path));
-        }
+            (2, span)
+        } else {
+            continue;
+        };
+        matches.push(((tier, offset, path.len()), path));
     }
     matches.sort_unstable();
     Ok(FsFindResult {
@@ -133,6 +153,48 @@ fn file_search_keeps_backslashes_inside_posix_file_names() {
     assert_eq!(result.paths, [r"a\b.txt"]);
 }
 
+#[cfg(test)]
+#[test]
+fn file_search_ranks_names_first_and_lists_hidden_entries_in_repositories() {
+    let repo = tempfile::tempdir().unwrap();
+    for dir in [".git", ".github", "src", "a/b/c", "composer"] {
+        fs::create_dir_all(repo.path().join(dir)).unwrap();
+    }
+    for file in [
+        ".git/config",
+        ".github/ci.yml",
+        "src/Composer.tsx",
+        "a/b/c/composer.rs",
+        "composer/index.ts",
+    ] {
+        fs::write(repo.path().join(file), "").unwrap();
+    }
+    let search = |root: &Path, query: &str| {
+        find(FsFindParams {
+            cwd: root.to_string_lossy().into_owned(),
+            query: query.into(),
+            limit: None,
+        })
+        .unwrap()
+        .paths
+    };
+    assert_eq!(
+        search(repo.path(), "composer"),
+        [
+            "composer",
+            "src/Composer.tsx",
+            "a/b/c/composer.rs",
+            "composer/index.ts"
+        ]
+    );
+    assert_eq!(search(repo.path(), "ci.yml"), [".github/ci.yml"]);
+    assert!(search(repo.path(), "config").is_empty());
+
+    let plain = tempfile::tempdir().unwrap();
+    fs::create_dir_all(plain.path().join(".cache")).unwrap();
+    fs::write(plain.path().join(".cache/ci.yml"), "").unwrap();
+    assert!(search(plain.path(), "ci.yml").is_empty());
+}
 fn subsequence(candidate: &str, query: &str) -> Option<usize> {
     let mut chars = candidate.char_indices();
     let mut first = None;

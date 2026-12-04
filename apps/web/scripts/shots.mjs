@@ -49,6 +49,8 @@ const shots = [
   ["new-thread-dark", `/new?theme=dark`, desktop],
   ["new-thread-light", `/new?theme=light&agent=antigravity`, desktop],
   ["mention-popup", `/new?theme=dark`, desktop, [{ type: "focus", selector: "textarea" }, { type: "text", text: "Explain @comp" }, { type: "wait", ms: 600 }]],
+  ["mention-popup-skills", `/t/${MAIN}?theme=dark`, desktop, [{ type: "focus", selector: "textarea" }, { type: "text", text: "Use @" }, { type: "wait", ms: 600 }]],
+  ["mention-popup-skills-narrow", `/t/${MAIN}?theme=light&lang=zh`, { width: 360, height: 800, scale: 2, mobile: true }, [{ type: "focus", selector: "textarea" }, { type: "text", text: "@re" }, { type: "wait", ms: 600 }]],
   ["settings-agents", `/settings/agents?theme=dark`, desktop],
   ["settings-agents-narrow", `/settings/agents?theme=light`, { width: 320, height: 900, scale: 2, mobile: true }],
   ["composer-more-options", `/t/${MAIN}?theme=dark`, desktop, [{ type: "click", selector: 'button[aria-label="More options"]' }, { type: "wait", ms: 400 }]],

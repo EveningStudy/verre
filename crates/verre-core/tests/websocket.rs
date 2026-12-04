@@ -393,6 +393,15 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         .await;
     assert_eq!(options["needsSession"], false);
     assert_eq!(options["options"][0]["currentValue"], "native");
+    let mentions = first
+        .call("agents.mentions", json!({"agentId": "fake", "cwd": cwd}))
+        .await;
+    assert_eq!(mentions["targets"][0]["insert"], "$review");
+    assert_eq!(mentions["targets"][0]["kind"], "skill");
+    assert_eq!(
+        mentions["targets"][0]["description"],
+        cwd.file_name().unwrap().to_string_lossy().as_ref()
+    );
     let remote_headers = [("Host", REMOTE_HOST), ("Origin", REMOTE_ORIGIN)];
     assert_eq!(
         http(addr, "GET", "/api/health", &remote_headers, None)
@@ -514,6 +523,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         ("settings.update", json!({"patch": {}})),
         ("fs.list", json!({"path": path})),
         ("fs.find", json!({"cwd": path, "query": "sentinel"})),
+        ("agents.mentions", json!({"agentId": "fake", "cwd": path})),
         ("workspace.gitStatus", json!({"cwd": path})),
         ("workspace.worktrees", json!({"cwd": path})),
         (

@@ -266,6 +266,21 @@ pub struct AgentOptionsResult {
     pub needs_session: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AgentMentionsParams {
+    pub agent_id: String,
+    pub cwd: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AgentMentionsResult {
+    pub targets: Vec<MentionTarget>,
+}
+
 // --- projects ----------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

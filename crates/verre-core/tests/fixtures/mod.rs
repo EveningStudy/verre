@@ -71,6 +71,7 @@ impl Agent for Fake {
                 image_input: true,
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
+                mention_targets: true,
                 ..Default::default()
             },
             error: None,
@@ -156,6 +157,14 @@ impl Agent for Fake {
         })
     }
 
+    async fn mentions(&self, cwd: &Path) -> Result<Vec<MentionTarget>> {
+        Ok(vec![MentionTarget {
+            kind: MentionKind::Skill,
+            name: "review".into(),
+            description: Some(cwd.file_name().unwrap().to_string_lossy().into_owned()),
+            insert: "$review".into(),
+        }])
+    }
     async fn list(&self, cursor: Option<String>) -> Result<SessionPage> {
         let (native_id, updated_at, next_cursor, resumable) = match cursor.as_deref() {
             None => (

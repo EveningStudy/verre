@@ -1,7 +1,7 @@
-import { AlertTriangleIcon, FileIcon, ImagePlusIcon, PlusIcon, SlashIcon, SlidersHorizontalIcon, XIcon } from "lucide-react";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangleIcon, FileIcon, ImagePlusIcon, PlusIcon, SlashIcon, SlidersHorizontalIcon, SparklesIcon, XIcon } from "lucide-react";
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
-import type { AgentInfo, ConfigOption, ContentBlock, QueuedMessage, SlashCommand, ThreadUsage } from "~/api/types";
+import type { AgentInfo, ConfigOption, ContentBlock, MentionKind, MentionTarget, QueuedMessage, SlashCommand, ThreadUsage } from "~/api/types";
 import { useT } from "~/i18n";
 import { basename, formatTokens } from "~/lib/format";
 import { getDesktopChrome, listenFileDrops, pickSystemFiles } from "~/lib/desktopChrome";
@@ -15,6 +15,7 @@ import { OptionPicker, composerControlClass, isDangerChoice } from "./OptionPick
 import { RateLimitBadge, type UsageTone, rateLimitSource, usageChipClass, usageValueClass } from "./RateLimits";
 import { VoiceButton } from "./VoiceButton";
 
+/** `@` offers files and the agent's own mention targets, such as Codex skills. */
 type Trigger = { kind: "mention" | "command"; query: string; start: number; end: number };
 
 function findTrigger(text: string, caret: number): Trigger | null {
@@ -24,6 +25,51 @@ function findTrigger(text: string, caret: number): Trigger | null {
   const mention = /(^|\s)@([^\s@]*)$/.exec(before);
   if (mention) return { kind: "mention", query: mention[2]!, start: caret - mention[2]!.length - 1, end: caret };
   return null;
+}
+
+/** Whether a path still matches the query, so results of an earlier query never offer a wrong row. */
+function stillMatches(path: string, query: string) {
+  const lower = path.toLowerCase().replaceAll("\\", "/");
+  let position = 0;
+  for (const char of query.toLowerCase().replaceAll("\\", "/")) {
+    position = lower.indexOf(char, position);
+    if (position < 0) return false;
+    position += char.length;
+  }
+  return true;
+}
+
+type Suggestion = { key: string; kind: "command" | "file" | MentionKind; label: string; detail: string; insert: string; path?: string };
+
+const targetCache = new Map<string, { at: number; targets: Promise<MentionTarget[]> }>();
+
+function mentionTargets(agentId: string, cwd: string): Promise<MentionTarget[]> {
+  const key = `${agentId}\n${cwd}`;
+  for (const [entry, value] of targetCache) if (Date.now() - value.at >= 30_000) targetCache.delete(entry);
+  const cached = targetCache.get(key);
+  if (cached) return cached.targets;
+  const targets: Promise<MentionTarget[]> = client()
+    .request("agents.mentions", { agentId, cwd })
+    .then((result) => result.targets)
+    .catch(() => {
+      if (targetCache.get(key)?.targets === targets) targetCache.delete(key);
+      return [];
+    });
+  targetCache.set(key, { at: Date.now(), targets });
+  return targets;
+}
+
+function rankTargets(targets: MentionTarget[], query: string, limit: number) {
+  return targets
+    .map((target) => {
+      const name = target.name.toLowerCase();
+      const at = name.indexOf(query);
+      return { target, rank: at < 0 ? -1 : at === 0 || name.includes(`:${query}`) ? 0 : 1 + at };
+    })
+    .filter((hit) => hit.rank >= 0)
+    .sort((a, b) => a.rank - b.rank || a.target.name.localeCompare(b.target.name))
+    .slice(0, limit)
+    .map((hit) => hit.target);
 }
 
 const IMAGE_NAME = /\.(png|jpe?g|gif|webp)$/i;
@@ -109,8 +155,10 @@ export function Composer(props: ComposerProps) {
   const t = useT();
   const { text: draft, attachments, mentioned } = useStore((s) => s.drafts[props.draftKey] ?? emptyDraft);
   const [trigger, setTrigger] = useState<Trigger | null>(null);
-  const [highlight, setHighlight] = useState(0);
-  const [files, setFiles] = useState<string[]>([]);
+  const [highlightKey, setHighlightKey] = useState<string | null>(null);
+  const [files, setFiles] = useState<{ cwd: string; paths: string[] }>({ cwd: "", paths: [] });
+  const fileRequest = useRef(0);
+  const [targets, setTargets] = useState<{ key: string; list: MentionTarget[] }>({ key: "", list: [] });
   const [sending, setSending] = useState(false);
   const [dragging, setDragging] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -171,45 +219,91 @@ export function Composer(props: ComposerProps) {
     if (trigger?.kind !== "mention" || !props.cwd) return;
     const cwd = props.cwd;
     const handle = setTimeout(() => {
+      const request = ++fileRequest.current;
       client()
-        .request("fs.find", { cwd, query: trigger.query, limit: 12 })
-        .then((result) => setFiles(result.paths))
-        .catch(() => setFiles([]));
+        .request("fs.find", { cwd, query: trigger.query, limit: 30 })
+        .then((result) => result.paths)
+        .catch((): string[] => [])
+        .then((paths) => {
+          if (fileRequest.current === request) setFiles({ cwd, paths });
+        });
     }, 80);
     return () => clearTimeout(handle);
   }, [trigger?.kind, trigger?.query, props.cwd]);
 
-  const suggestions = useMemo(() => {
+  const agentId = props.agent?.id ?? null;
+  const canTarget = !!agentId && !!props.agent?.capabilities.mentionTargets && !!props.cwd && !props.readOnly;
+  const targetKey = canTarget ? `${agentId}\n${props.cwd}` : "";
+  const targetsOpen = canTarget && trigger?.kind === "mention";
+  useEffect(() => {
+    if (!targetsOpen || !agentId || !props.cwd) return;
+    let current = true;
+    const key = `${agentId}\n${props.cwd}`;
+    void mentionTargets(agentId, props.cwd).then((list) => {
+      if (current) setTargets({ key, list });
+    });
+    return () => {
+      current = false;
+    };
+  }, [targetsOpen, agentId, props.cwd]);
+
+  const suggestions = useMemo((): Suggestion[] => {
     if (!trigger) return [];
     if (trigger.kind === "command") {
       const query = trigger.query.toLowerCase();
       return props.commands
         .filter((command) => command.name.toLowerCase().includes(query))
-        .map((command) => ({ key: command.name, label: `/${command.name}`, detail: command.description ?? command.inputHint ?? "" }));
+        .map((command) => ({
+          key: `command:${command.name}`,
+          kind: "command",
+          label: `/${command.name}`,
+          detail: command.description ?? command.inputHint ?? "",
+          insert: `/${command.name} `,
+        }));
     }
-    return files.map((path) => ({ key: path, label: basename(path), detail: path }));
-  }, [trigger, props.commands, files]);
+    const query = trigger.query.toLowerCase();
+    const available = targets.key === targetKey ? targets.list : [];
+    const skills = rankTargets(available, query, query ? 30 : 6).map(
+      (target): Suggestion => ({
+        key: `${target.kind}:${target.insert}`,
+        kind: target.kind,
+        label: target.name,
+        detail: target.description ?? "",
+        insert: `${target.insert} `,
+      }),
+    );
+    return [
+      ...skills,
+      ...(files.cwd === props.cwd ? files.paths.filter((path) => stillMatches(path, trigger.query)) : []).map(
+        (path): Suggestion => ({ key: `file:${path}`, kind: "file", label: basename(path), detail: path, insert: `@${path} `, path }),
+      ),
+    ];
+  }, [trigger, props.commands, files, props.cwd, targets, targetKey]);
+  const highlight = Math.max(0, suggestions.findIndex((suggestion) => suggestion.key === highlightKey));
+
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [highlight, suggestions]);
 
   const updateTrigger = (text: string, caret: number) => {
     const next = findTrigger(text, caret);
     setTrigger(next);
-    if (next?.kind !== trigger?.kind || next?.query !== trigger?.query) setHighlight(0);
+    if (next?.kind !== trigger?.kind || next?.query !== trigger?.query) setHighlightKey(null);
   };
 
   const accept = (index: number) => {
     const choice = suggestions[index];
     if (!trigger || !choice) return;
-    const insert = trigger.kind === "command" ? `/${choice.key} ` : `@${choice.key} `;
-    const next = draft.slice(0, trigger.start) + insert + draft.slice(trigger.end);
+    const next = draft.slice(0, trigger.start) + choice.insert + draft.slice(trigger.end);
+    const path = choice.path;
     actions.updateDraft(props.draftKey, (current) => ({
       ...current,
       text: next,
-      mentioned: trigger.kind === "mention" && !current.mentioned.includes(choice.key)
-        ? [...current.mentioned, choice.key]
-        : current.mentioned,
+      mentioned: path && !current.mentioned.includes(path) ? [...current.mentioned, path] : current.mentioned,
     }));
     setTrigger(null);
-    const caret = trigger.start + insert.length;
+    const caret = trigger.start + choice.insert.length;
     requestAnimationFrame(() => {
       textareaRef.current?.focus();
       textareaRef.current?.setSelectionRange(caret, caret);
@@ -219,7 +313,7 @@ export function Composer(props: ComposerProps) {
   const openTrigger = (next: string, caret: number) => {
     setDraft(next);
     setTrigger(findTrigger(next, caret));
-    setHighlight(0);
+    setHighlightKey(null);
     requestAnimationFrame(() => {
       textareaRef.current?.focus();
       textareaRef.current?.setSelectionRange(caret, caret);
@@ -449,30 +543,40 @@ export function Composer(props: ComposerProps) {
       >
         {trigger && (suggestions.length > 0 || trigger.kind === "mention") ? (
           <div className="dropdown-glass absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-xl shadow-[0_16px_40px_-18px_rgb(0_0_0/55%)]">
-            <div className="px-3 pt-2 pb-1 text-xs font-medium text-muted-foreground">
-              {trigger.kind === "command" ? t("composer.commands") : t("composer.files")}
-            </div>
-            <div className="max-h-64 overflow-y-auto p-1" role="listbox">
+            <div ref={listRef} className="max-h-64 overflow-y-auto p-1" role="listbox">
               {suggestions.length === 0 ? (
-                <div className="px-2 py-1.5 text-sm text-muted-foreground">
-                  {trigger.kind === "command" ? t("composer.noCommands") : t("composer.noFiles")}
-                </div>
+                <>
+                  <div className="px-2 pt-1 pb-1 text-xs font-medium text-muted-foreground">{t("composer.files")}</div>
+                  <div className="px-2 py-1.5 text-sm text-muted-foreground">{t("composer.noFiles")}</div>
+                </>
               ) : (
                 suggestions.map((suggestion, index) => (
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={index === highlight}
-                    key={suggestion.key}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onMouseEnter={() => setHighlight(index)}
-                    onClick={() => accept(index)}
-                    className={cn("flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm", index === highlight && "bg-accent")}
-                  >
-                    {trigger.kind === "command" ? <SlashIcon className="size-3.5 shrink-0 text-muted-foreground" /> : <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />}
-                    <span className={cn("shrink-0 font-medium", trigger.kind === "command" && "font-mono text-[13px]")}>{suggestion.label}</span>
-                    <span className="min-w-0 truncate text-xs text-muted-foreground">{suggestion.detail}</span>
-                  </button>
+                  <Fragment key={suggestion.key}>
+                    {index === 0 || suggestions[index - 1]!.kind !== suggestion.kind ? (
+                      <div role="presentation" className={cn("px-2 pb-1 text-xs font-medium text-muted-foreground", index === 0 ? "pt-1" : "pt-2")}>
+                        {suggestion.kind === "command" ? t("composer.commands") : suggestion.kind === "skill" ? t("composer.skills") : t("composer.files")}
+                      </div>
+                    ) : null}
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={index === highlight}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onMouseEnter={() => setHighlightKey(suggestion.key)}
+                      onClick={() => accept(index)}
+                      className={cn("flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm", index === highlight && "bg-accent")}
+                    >
+                      {suggestion.kind === "command" ? (
+                        <SlashIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      ) : suggestion.kind === "skill" ? (
+                        <SparklesIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      ) : (
+                        <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      )}
+                      <span className={cn("shrink-0 font-medium", suggestion.kind === "command" && "font-mono text-[13px]")}>{suggestion.label}</span>
+                      <span className="min-w-0 truncate text-xs text-muted-foreground">{suggestion.detail}</span>
+                    </button>
+                  </Fragment>
                 ))
               )}
             </div>
@@ -553,7 +657,7 @@ export function Composer(props: ComposerProps) {
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 event.preventDefault();
                 const delta = event.key === "ArrowDown" ? 1 : -1;
-                setHighlight((value) => (value + delta + suggestions.length) % suggestions.length);
+                setHighlightKey(suggestions[(highlight + delta + suggestions.length) % suggestions.length]!.key);
                 return;
               }
               if (event.key === "Enter" || event.key === "Tab") {

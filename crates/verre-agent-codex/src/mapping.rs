@@ -1,10 +1,14 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::PathBuf,
+};
 
 use serde_json::{json, Value};
 use verre_agent_api::{codex_internal_source, ItemDraft, Result, SessionRecord, Transcript};
 use verre_proto::{
-    ContentBlock, ItemKind, NoticeLevel, PlanEntry, PlanStatus, RateLimit, StopReason,
-    ThreadSource, TokenUsage, ToolCall, ToolContent, ToolKind, ToolLocation, ToolStatus,
+    ContentBlock, ItemKind, MentionKind, MentionTarget, NoticeLevel, PlanEntry, PlanStatus,
+    RateLimit, StopReason, ThreadSource, TokenUsage, ToolCall, ToolContent, ToolKind, ToolLocation,
+    ToolStatus,
 };
 
 use crate::bad_request;
@@ -50,11 +54,19 @@ pub(crate) fn millis(value: &Value) -> Option<i64> {
     value.as_i64().and_then(|seconds| seconds.checked_mul(1000))
 }
 
+/// Codex has no structured file mention. Its `mention` input selects skills, plugins and apps, and
+/// a path ending in `SKILL.md` selects that skill. As in the Codex TUI, a mentioned file reaches the
+/// agent as the path in the text.
+pub(crate) fn without_file_hints(mut content: Vec<ContentBlock>) -> Vec<ContentBlock> {
+    content.retain(|block| !matches!(block, ContentBlock::File { .. }));
+    content
+}
+
 pub(crate) fn input(content: Vec<ContentBlock>) -> Result<Value> {
     let items: Result<Vec<_>> = content
         .into_iter()
-        .map(|block| {
-            Ok(match block {
+        .filter_map(|block| {
+            Some(Ok(match block {
                 ContentBlock::Text { text } => {
                     json!({"type": "text", "text": text, "text_elements": []})
                 }
@@ -69,15 +81,10 @@ pub(crate) fn input(content: Vec<ContentBlock>) -> Result<Value> {
                     json!({"type": "image", "url": url})
                 }
                 ContentBlock::Image { .. } => {
-                    return Err(bad_request("Codex image requires data or a URI"))
+                    return Some(Err(bad_request("Codex image requires data or a URI")))
                 }
-                ContentBlock::File { path, name } => {
-                    let name = name.unwrap_or_else(|| {
-                        path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned()
-                    });
-                    json!({"type": "mention", "path": path, "name": name})
-                }
-            })
+                ContentBlock::File { .. } => return None,
+            }))
         })
         .collect();
     Ok(json!(items?))
@@ -575,12 +582,153 @@ pub(crate) fn rate_limits(buckets: &BTreeMap<String, Value>) -> Vec<RateLimit> {
         .collect()
 }
 
+/// Enabled skills from `skills/list`, inserted as `$name`, which Codex resolves itself. A name
+/// shared by several skills is inserted as `[$name](path)` so Codex selects the exact one, and its
+/// scope and folder tell the entries apart. Such a skill whose path contains `)` cannot be written
+/// that way and is left out.
+pub(crate) fn skill_mentions(result: &Value) -> Vec<MentionTarget> {
+    let mut seen = HashSet::new();
+    let skills: Vec<_> = array(&result["data"])
+        .iter()
+        .flat_map(|entry| array(&entry["skills"]))
+        .filter(|skill| skill["enabled"].as_bool() != Some(false))
+        .filter_map(|skill| {
+            let name = skill["name"].as_str()?;
+            let path = skill["path"].as_str()?;
+            (mentionable(name) && seen.insert((name, path))).then_some((name, path, skill))
+        })
+        .collect();
+    let mut counts = HashMap::<&str, usize>::new();
+    for (name, _, _) in &skills {
+        *counts.entry(name).or_default() += 1;
+    }
+    skills
+        .iter()
+        .filter(|(name, path, _)| counts[name] == 1 || !path.contains(')'))
+        .map(|&(name, path, skill)| {
+            let description = [
+                &skill["interface"]["shortDescription"],
+                &skill["shortDescription"],
+                &skill["description"],
+            ]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .filter_map(|text| text.lines().map(str::trim).find(|line| !line.is_empty()))
+            .next();
+            if counts[name] == 1 {
+                return MentionTarget {
+                    kind: MentionKind::Skill,
+                    name: name.to_owned(),
+                    description: description.map(str::to_owned),
+                    insert: format!("${name}"),
+                };
+            }
+            let folder = path
+                .rsplit_once(['/', '\\'])
+                .map_or(path, |(folder, _)| folder);
+            MentionTarget {
+                kind: MentionKind::Skill,
+                name: name.to_owned(),
+                description: Some(
+                    skill["scope"]
+                        .as_str()
+                        .map_or_else(|| folder.to_owned(), |scope| format!("{scope} · {folder}")),
+                ),
+                insert: format!("[${name}]({path})"),
+            }
+        })
+        .collect()
+}
+
+/// Codex's own `$name` grammar, minus the environment variable names it never treats as tools.
+fn mentionable(name: &str) -> bool {
+    const ENV: &[&str] = &[
+        "PATH",
+        "HOME",
+        "USER",
+        "SHELL",
+        "PWD",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "LANG",
+        "TERM",
+        "XDG_CONFIG_HOME",
+    ];
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b':'))
+        && !ENV.iter().any(|env| env.eq_ignore_ascii_case(name))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
 
+    #[test]
+    fn enabled_skills_insert_codex_mentions() {
+        let result = json!({ "data": [{ "cwd": "/repo", "errors": [], "skills": [
+            { "name": "pdf:pdf", "path": "/a/pdf/SKILL.md", "enabled": true,
+              "description": "Long text", "interface": { "shortDescription": "Read PDFs\nmore" } },
+            { "name": "review", "path": "/repo/.agents/skills/review/SKILL.md", "enabled": true, "scope": "repo",
+              "description": "Review code" },
+            { "name": "review", "path": "/home/.codex/skills/review/SKILL.md", "enabled": true,
+              "description": "" },
+            { "name": "off", "path": "/a/off/SKILL.md", "enabled": false, "description": "x" },
+            { "name": "has space", "path": "/a/s/SKILL.md", "enabled": true, "description": "x" },
+            { "name": "Path", "path": "/a/p/SKILL.md", "enabled": true, "description": "x" },
+            { "name": "pdf:pdf", "path": "/a/pdf/SKILL.md", "enabled": true, "description": "dup" },
+            { "name": "review", "path": "/odd (x)/SKILL.md", "enabled": true, "description": "x" },
+            { "name": "paren", "path": "/a (b)/SKILL.md", "enabled": true, "description": "x" },
+        ]}]});
+        let targets = skill_mentions(&result);
+        let inserts: Vec<_> = targets
+            .iter()
+            .map(|target| target.insert.as_str())
+            .collect();
+        assert_eq!(
+            inserts,
+            [
+                "$pdf:pdf",
+                "[$review](/repo/.agents/skills/review/SKILL.md)",
+                "[$review](/home/.codex/skills/review/SKILL.md)",
+                "$paren",
+            ]
+        );
+        assert_eq!(targets[0].description.as_deref(), Some("Read PDFs"));
+        assert_eq!(
+            targets[1].description.as_deref(),
+            Some("repo · /repo/.agents/skills/review")
+        );
+        assert_eq!(
+            targets[2].description.as_deref(),
+            Some("/home/.codex/skills/review")
+        );
+        assert!(targets
+            .iter()
+            .all(|target| target.kind == MentionKind::Skill));
+    }
+
+    #[test]
+    fn file_hints_stay_in_the_text() {
+        let input = input(vec![
+            ContentBlock::Text {
+                text: "Read @skills/x/SKILL.md".into(),
+            },
+            ContentBlock::File {
+                path: "skills/x/SKILL.md".into(),
+                name: None,
+            },
+        ])
+        .unwrap();
+        assert_eq!(
+            input,
+            json!([{ "type": "text", "text": "Read @skills/x/SKILL.md", "text_elements": [] }])
+        );
+    }
     #[test]
     fn downgrades_startup_config_notices_to_info_only() {
         let level = |method: &str, text: &str| match notification_notice(

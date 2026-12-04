@@ -206,6 +206,13 @@ async fn call(
             }
             output(core.agent_options(params).await?)
         }
+        "agents.mentions" => {
+            let mut params: AgentMentionsParams = parse(params)?;
+            if client.remote() {
+                params.cwd = checked_cwd(state, &params.cwd)?;
+            }
+            output(core.agent_mentions(params).await?)
+        }
         "projects.list" => output(ProjectsResult {
             projects: core.projects()?,
         }),

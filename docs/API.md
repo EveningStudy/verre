@@ -32,6 +32,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `agents.list` | `Empty` | `AgentsResult` | Cached detection. |
 | `agents.refresh` | `Empty` | `AgentsResult` | Re-detect binaries, versions and auth state, and refresh official rate limits where available. |
 | `agents.authenticate` | `AuthenticateParams` | `AuthenticateResult` | Runs the agent's own sign-in method. A result with a URL or code requires a follow-up step. The local client checks the agent's sign-in status when the window regains focus. |
+| `agents.mentions` | `AgentMentionsParams` | `AgentMentionsResult` | Entries of the agent's own catalogue for the composer's `@` menu, such as Codex skills, when `capabilities.mentionTargets` is true. Each carries the text to insert, written in the agent's own syntax. The list is what the agent offers in that folder, including its user-level entries. Remote clients are limited to known project roots. |
 | `agents.options` | `AgentOptionsParams` | `AgentOptionsResult` | Options and slash commands for a new thread, from Verre's versioned cache of the native options. A response with `needsSession: true` may contain partial options. An explicit `prepare: true` refreshes the options and may prepare the session that the next start will use. |
 | `projects.list` | `Empty` | `ProjectsResult` | Includes hidden projects. Missing directories sort last. |
 | `projects.add` | `ProjectAddParams` | `Project` | Desktop client only. Adds a folder to Verre's list. |
@@ -59,7 +60,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `threads.raw` | `ThreadRawParams` | `ThreadRawResult` | Per-thread wire log. The limit preserves launch and handshake entries. |
 | `search.threads` | `SearchParams` | `SearchResult` | Case-insensitive full-text search over titles and user and agent messages. Every space-separated term must match from the start of a word; quoted text matches as an exact phrase. Chinese and Japanese text matches as substrings. Returns one hit per thread, ranked by relevance with title matches and recent threads weighted up and archived threads weighted down, with a matching snippet and, when a message matched, its `itemId`. Automated sessions are left out unless `includeInternal`, and threads of hidden projects unless `includeHidden`. Snippet text is HTML-escaped and matches use `<mark>` tags. |
 | `fs.list` | `FsListParams` | `FsListResult` | Read-only folder picker. Remote clients are limited to known project roots. |
-| `fs.find` | `FsFindParams` | `FsFindResult` | Read-only file mentions. Remote clients are limited to known project roots. |
+| `fs.find` | `FsFindParams` | `FsFindResult` | Read-only file mentions. File-name matches rank first. Inside a Git repository hidden entries are listed and `.gitignore` decides what is left out; elsewhere hidden entries are skipped. `.git` is never listed, and a search stops after 100,000 entries that pass those rules. Remote clients are limited to known project roots. |
 | `workspace.gitStatus` | `WorkspacePathParams` | `GitStatusResult` | Read-only Git branch and changed-file summary (`--no-optional-locks`). Remote clients are limited to known project roots. |
 | `workspace.gitDiff` | `GitDiffParams` | `GitDiffResult` | Read-only Git diff for one changed file. Remote clients are limited to known project roots. |
 | `workspace.readFile` | `WorkspaceFileParams` | `WorkspaceFileResult` | Read-only preview of a regular file. UTF-8 source (including SVG) is capped at 256 KiB. Supported raster images are capped at 4 MiB. Remote clients supply a known workspace and relative file path and receive relative paths. On desktop, an empty `cwd` allows an absolute or `~`-expanded path. |
@@ -96,7 +97,8 @@ Listings and searches use the local index immediately. During a rebuild its init
 ## Content rules
 
 - A `text` block is what the user typed, unchanged, including `@path` mentions and `/commands`.
-- `file` blocks accompany a mention as a hint. Adapters map them to the agent's native mention type when one exists and ignore them otherwise; a message is never rejected because of them.
+- `file` blocks accompany a mention as a hint. Adapters map them to the agent's native file mention when one exists and ignore them otherwise; a message is never rejected because of them.
+- A chosen mention target is inserted into the text, so it reaches the agent as typed and needs no block of its own.
 - `projects.list` returns hidden projects too; clients filter on `hidden`. A hidden project hides the threads whose `cwd` is that folder, not threads in its subfolders, which are other projects.
 
 ## Client rules

@@ -41,6 +41,16 @@ Trimmed handshake and history probe from the installed server:
   `:danger-full-access`, all allowed on this installation. `collaborationMode/list`
   returned Plan and Default. `configRequirements/read` returned null allowlists
   for approval policies and login methods.
+- `skills/list` (0.173) returns each skill's `name`, `path` to its `SKILL.md`,
+  `enabled`, `scope` and descriptions; plugin skills are named
+  `plugin:skill`. The composer's `@` menu offers the enabled ones and
+  insert `$name`, which Codex resolves from the text (`codex-rs/skills`
+  `extract_tool_mentions`). Names shared by several skills are inserted as
+  `[$name](path)` so Codex picks the exact file. No structured input is sent.
+- `UserInput::Mention` selects skills, plugins, apps and MCP servers by path
+  (`plugin://`, `app://`, `mcp://`, `skill://`, or a path ending in
+  `SKILL.md`). It is not a file mention, so Verre drops `file` hints for Codex
+  and the mentioned path stays in the text, as in the Codex TUI.
 - `account/read` reported a ChatGPT account alongside the custom model catalog.
   `account/rateLimits/read` returned a snapshot. Rolling notifications can omit
   previously observed fields, so the adapter merges snapshots by limit ID.

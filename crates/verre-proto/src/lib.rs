@@ -103,6 +103,9 @@ pub struct AgentCapabilities {
     pub history_edit: HistoryEditCapabilities,
     #[serde(default)]
     pub side_question: bool,
+    /// `agents.mentions` lists entries of the agent's own catalogue for the composer's `@` menu.
+    #[serde(default)]
+    pub mention_targets: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -183,6 +186,26 @@ pub struct SlashCommand {
     pub name: String,
     pub description: Option<String>,
     pub input_hint: Option<String>,
+}
+
+/// An entry of the agent's own catalogue, such as a Codex skill, offered by the composer's `@`
+/// menu. Choosing it inserts `insert`, written in the agent's own syntax, so the message stays
+/// plain text the user can read and edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MentionTarget {
+    pub kind: MentionKind,
+    pub name: String,
+    pub description: Option<String>,
+    pub insert: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum MentionKind {
+    Skill,
 }
 
 // ---------------------------------------------------------------------------------------------

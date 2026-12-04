@@ -38,6 +38,8 @@ export type { ServerEvent } from "./bindings/ServerEvent";
 export type { Settings } from "./bindings/Settings";
 export type { AgentSettings } from "./bindings/AgentSettings";
 export type { SlashCommand } from "./bindings/SlashCommand";
+export type { MentionKind } from "./bindings/MentionKind";
+export type { MentionTarget } from "./bindings/MentionTarget";
 export type { ThreadEvent } from "./bindings/ThreadEvent";
 export type { ThreadOpenResult } from "./bindings/ThreadOpenResult";
 export type { ThreadSource } from "./bindings/ThreadSource";
