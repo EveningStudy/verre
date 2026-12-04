@@ -722,6 +722,7 @@ export function startSync() {
         .catch(() => undefined);
     }
     if (status !== "open") return;
+    reportPresence();
     lastBadgeCount = null;
     syncBadge();
     void syncLists().catch((error) => toast.error(errorMessage(error)));
@@ -760,7 +761,16 @@ export function startSync() {
     if (route.view === "thread") clearUnread(route.threadId);
   };
   document.addEventListener("visibilitychange", seen);
+  document.addEventListener("visibilitychange", reportPresence);
   window.addEventListener("focus", seen);
+}
+
+/** Tells the core whether this page is on screen; background refreshes wait for one that is. */
+function reportPresence() {
+  if (get().connection !== "open") return;
+  void client()
+    .request("app.presence", { visible: document.visibilityState === "visible" })
+    .catch(() => undefined);
 }
 
 /** What else changes when the route does: child drawers and find belong to the thread they were opened on. */

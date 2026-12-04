@@ -327,6 +327,8 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
     };
     let mut events = state.core.events.subscribe();
     let transport = if client.remote() { "remote" } else { "local" };
+    let presence = state.core.presence_join(client.device_key());
+    connection.presence = Some(presence.id());
     let mut requests = tokio::task::JoinSet::new();
     let mut pending_opens = HashMap::new();
     let invalidated = client.invalidated(&state, state.auth.changes());
@@ -360,7 +362,7 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
                         let self_revoke = request.method == "remote.revokeDevice"
                             && request.params["deviceId"] == client.device_key();
                         let thread_id = request.params["threadId"].as_str().map(str::to_owned);
-                        if self_revoke || matches!(request.method.as_str(), "threads.close" | "prefs.set") {
+                        if self_revoke || matches!(request.method.as_str(), "threads.close" | "prefs.set" | "app.presence") {
                             if request.method == "threads.close" {
                                 if let Some(id) = thread_id {
                                     pending_opens.remove(&id);

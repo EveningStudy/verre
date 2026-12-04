@@ -50,7 +50,7 @@ and redirects from them are not followed.
     `<redacted>`; Codex multiplexed `config/read` responses are replaced with
     `{"id": ..., "redacted": true}`. Regular prompts, agent replies, and tool
     payloads are recorded verbatim so you can verify zero injection.
-- **`logs/core.log`**: diagnostic core log rotated to a 256 KiB rolling window.
+- **`logs/core.log`**: diagnostic core log. At 256 KiB it is renamed to `core.log.1`, replacing the previous one.
 - On Unix, `~/.verre` directories use mode `0700` and files use mode `0600`.
 
 ## Paired-device (remote) boundaries

@@ -45,6 +45,7 @@ reqwest = { version = "0.13", default-features = false, features = ["stream", "m
 memchr = "2.8.3"
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 tokio-tungstenite = "0.29"
 
 [[test]]

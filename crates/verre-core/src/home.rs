@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{self, BufRead, BufReader, BufWriter, Read, Write},
+    io::{self, BufRead, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -345,29 +345,25 @@ impl Home {
             .join(format!("{:x}.jsonl", Sha256::digest(thread_id.as_bytes())))
     }
 
+    /// Appends one line. When the log reaches its size limit it becomes `core.log.1`, replacing
+    /// the previous one, so at most two windows are kept and a line costs one small write.
     pub(crate) fn log(&self, message: &str) {
+        const LIMIT: u64 = 256 * 1024;
         let _guard = self.log_lock.lock().unwrap();
         let path = self.root.join("logs/core.log");
-        let mut previous = Vec::new();
-        if let Ok(file) = File::open(&path) {
-            let _ = file.take(256 * 1024).read_to_end(&mut previous);
+        if fs::metadata(&path).is_ok_and(|metadata| metadata.len() >= LIMIT) {
+            let _ = fs::rename(&path, self.root.join("logs/core.log.1"));
         }
-        let line = format!("{} {message}\n", now());
-        let start = previous
-            .len()
-            .saturating_sub((256 * 1024usize).saturating_sub(line.len()));
-        let start = if start > 0 {
-            previous[start..]
-                .iter()
-                .position(|byte| *byte == b'\n')
-                .map_or(previous.len(), |offset| start + offset + 1)
-        } else {
-            0
-        };
-        let _ = atomic(&path, |file| {
-            file.write_all(&previous[start..])?;
-            file.write_all(line.as_bytes())
-        });
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        if let Ok(mut file) = options.open(&path) {
+            let _ = file.write_all(format!("{} {message}\n", now()).as_bytes());
+        }
     }
 }
 
@@ -691,4 +687,25 @@ fn tightens_existing_directory_and_creates_private_files() {
             0o600
         );
     }
+}
+
+#[test]
+fn log_appends_and_keeps_two_windows() {
+    let parent = tempfile::tempdir().unwrap();
+    let home = Home::open(parent.path().join(".verre"), parent.path().into()).unwrap();
+    let logs = home.root().join("logs");
+    let line = "x".repeat(1000);
+    for _ in 0..300 {
+        home.log(&line);
+    }
+    let current = fs::metadata(logs.join("core.log")).unwrap().len();
+    let previous = fs::metadata(logs.join("core.log.1")).unwrap().len();
+    assert!((256 * 1024..258 * 1024).contains(&previous), "{previous}");
+    assert!(current < 50 * 1024, "{current}");
+    home.log("last line");
+    let text = fs::read_to_string(logs.join("core.log")).unwrap();
+    assert!(text.ends_with(" last line\n"));
+    assert!(text
+        .lines()
+        .all(|line| line.ends_with('x') || line.ends_with("last line")));
 }

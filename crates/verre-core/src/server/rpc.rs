@@ -23,6 +23,8 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Connection {
     pub(super) hello: bool,
+    /// Set on the socket's own connection, so `app.presence` knows which client it describes.
+    pub(super) presence: Option<u64>,
     subscriptions: HashMap<String, Subscription>,
 }
 
@@ -504,6 +506,13 @@ async fn call(
         "prefs.set" => {
             let params: Prefs = parse(params)?;
             core.prefs_set(client.device_key(), params.prefs)?;
+            empty()
+        }
+        "app.presence" => {
+            let params: PresenceParams = parse(params)?;
+            if let Some(id) = connection.presence {
+                core.set_presence(id, params.visible);
+            }
             empty()
         }
         "settings.update" => {

@@ -11,7 +11,7 @@ use verre_proto::{ContentBlock, ItemKind, StopReason};
 
 use crate::{mapping, SpawnSpec};
 
-fn sessions_root(spec: &SpawnSpec) -> Option<PathBuf> {
+pub(crate) fn sessions_root(spec: &SpawnSpec) -> Option<PathBuf> {
     let home_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     spec.env
         .iter()

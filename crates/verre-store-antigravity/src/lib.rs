@@ -6,8 +6,9 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use rusqlite::{Connection, OptionalExtension};
@@ -224,12 +225,43 @@ fn read_summaries(path: &Path) -> rusqlite::Result<HashMap<String, Summary>> {
 
 /// Facts that only the conversation file itself has: used when the summary row is missing or
 /// incomplete.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct FileFacts {
     created_at: Option<i64>,
     updated_at: Option<i64>,
     workspace: Option<PathBuf>,
     first_input: Option<String>,
+}
+
+/// Size and modification time; a file whose stamp is unchanged needs no second read.
+type Stamp = (u64, Option<SystemTime>);
+
+fn stamp(metadata: &fs::Metadata) -> Stamp {
+    (metadata.len(), metadata.modified().ok())
+}
+
+fn file_stamp(path: &Path) -> Option<Stamp> {
+    fs::metadata(path).ok().map(|metadata| stamp(&metadata))
+}
+
+struct LogFacts {
+    stamp: Stamp,
+    mode: CliMode,
+    ids: Vec<String>,
+}
+
+struct CachedFacts {
+    stamps: (Option<Stamp>, Option<Stamp>),
+    with_activity: bool,
+    facts: FileFacts,
+}
+
+/// What a listing learned from files that rarely change, kept for the next listing of the same
+/// store. Listing every few seconds without it re-reads every `agy` log.
+#[derive(Default)]
+pub struct ListCache {
+    logs: HashMap<String, LogFacts>,
+    facts: HashMap<String, CachedFacts>,
 }
 
 fn read_file_facts(path: &Path, needs_activity: bool) -> rusqlite::Result<FileFacts> {
@@ -296,38 +328,77 @@ fn read_file_facts(path: &Path, needs_activity: bool) -> rusqlite::Result<FileFa
 }
 
 /// Which CLI conversations were created by which kind of `agy` run, from the CLI's own logs.
-fn cli_modes(root: &Path) -> HashMap<String, CliMode> {
+/// A log is read again only when its size or modification time changes.
+fn cli_modes(root: &Path, cache: &mut HashMap<String, LogFacts>) -> HashMap<String, CliMode> {
     let mut out = HashMap::new();
     let Ok(dir) = fs::read_dir(root.join("log")) else {
+        cache.clear();
         return out;
     };
+    let mut names = Vec::new();
+    let mut seen = HashMap::new();
     for entry in dir.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !name.ends_with(".log") {
             continue;
         }
-        let Ok(bytes) = fs::read(entry.path()) else {
+        let Some(stamp) = entry.metadata().ok().map(|metadata| stamp(&metadata)) else {
             continue;
         };
-        let text = String::from_utf8_lossy(&bytes);
-        let mode = if name.starts_with("acp-server") {
-            CliMode::Acp
-        } else if text.contains("printmode.go") || text.contains("Print mode:") {
-            CliMode::Print
-        } else {
-            CliMode::Interactive
+        let facts = match cache.remove(&name) {
+            Some(facts) if facts.stamp == stamp => facts,
+            _ => match read_log(&entry.path(), name.starts_with("acp-server")) {
+                Some((mode, ids)) => LogFacts { stamp, mode, ids },
+                None => continue,
+            },
         };
-        for (pos, _) in text.match_indices("Created conversation ") {
-            let id: String = text[pos + 21..]
+        names.push(name.clone());
+        seen.insert(name, facts);
+    }
+    names.sort_unstable();
+    for name in &names {
+        let facts = &seen[name];
+        for id in &facts.ids {
+            out.entry(id.clone()).or_insert(facts.mode);
+        }
+    }
+    *cache = seen;
+    out
+}
+
+fn read_log(path: &Path, acp: bool) -> Option<(CliMode, Vec<String>)> {
+    const CREATED: &str = "Created conversation ";
+    let mut reader = BufReader::new(fs::File::open(path).ok()?);
+    let mut line = Vec::new();
+    let mut print = false;
+    let mut ids = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line).ok()? == 0 {
+            break;
+        }
+        let text = String::from_utf8_lossy(&line);
+        if !acp && !print {
+            print = text.contains("printmode.go") || text.contains("Print mode:");
+        }
+        for (pos, _) in text.match_indices(CREATED) {
+            let id: String = text[pos + CREATED.len()..]
                 .chars()
                 .take_while(|c| c.is_ascii_hexdigit() || *c == '-')
                 .collect();
             if !id.is_empty() {
-                out.entry(id).or_insert(mode);
+                ids.push(id);
             }
         }
     }
-    out
+    let mode = if acp {
+        CliMode::Acp
+    } else if print {
+        CliMode::Print
+    } else {
+        CliMode::Interactive
+    };
+    Some((mode, ids))
 }
 
 fn read_steps(path: &Path) -> rusqlite::Result<Vec<verre_agent_api::ItemDraft>> {
@@ -408,19 +479,29 @@ impl Store {
     }
 
     pub fn list_with_native_activity(&self) -> Result<Vec<(SessionRecord, Option<i64>)>> {
+        self.list_cached(&mut ListCache::default())
+    }
+
+    /// Like [`Store::list_with_native_activity`], reusing what `cache` learned from unchanged
+    /// files in an earlier listing of this store.
+    pub fn list_cached(&self, cache: &mut ListCache) -> Result<Vec<(SessionRecord, Option<i64>)>> {
         let summaries =
             read_summaries(&self.root.join("conversation_summaries.db")).map_err(read_error)?;
         let modes = match self.kind {
-            StoreKind::Cli => cli_modes(&self.root),
+            StoreKind::Cli => cli_modes(&self.root, &mut cache.logs),
             StoreKind::Desktop => HashMap::new(),
         };
         let dir = match fs::read_dir(self.root.join("conversations")) {
             Ok(d) => d,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                cache.facts.clear();
+                return Ok(Vec::new());
+            }
             Err(e) => return Err(internal(e)),
         };
         let mut seen = HashSet::new();
         let mut out = Vec::new();
+        let mut facts_seen = HashMap::new();
         for entry in dir.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let Some(id) = name.strip_suffix(".db").filter(|id| valid_id(id)) else {
@@ -437,14 +518,37 @@ impl Store {
                     || (s.title.is_empty() && s.role.is_none())
             });
             let needs_activity = summary.and_then(|s| s.updated_at).is_none();
+            let wal = sibling(&path, "-wal");
             let facts = if needs_facts || needs_activity {
-                read_file_facts(&path, needs_activity).unwrap_or_default()
+                let stamps = (file_stamp(&path), file_stamp(&wal));
+                match cache.facts.remove(id) {
+                    Some(cached)
+                        if cached.stamps == stamps && (cached.with_activity || !needs_activity) =>
+                    {
+                        let facts = cached.facts.clone();
+                        facts_seen.insert(id.to_owned(), cached);
+                        facts
+                    }
+                    _ => match read_file_facts(&path, needs_activity) {
+                        Ok(facts) => {
+                            facts_seen.insert(
+                                id.to_owned(),
+                                CachedFacts {
+                                    stamps,
+                                    with_activity: needs_activity,
+                                    facts: facts.clone(),
+                                },
+                            );
+                            facts
+                        }
+                        Err(_) => FileFacts::default(),
+                    },
+                }
             } else {
                 FileFacts::default()
             };
             let empty = Summary::default();
             let s = summary.unwrap_or(&empty);
-            let wal = sibling(&path, "-wal");
             let wal_time = fs::metadata(&wal)
                 .ok()
                 .filter(|m| m.len() > 0)
@@ -500,6 +604,7 @@ impl Store {
             };
             out.push((record.classify("antigravity"), native_activity));
         }
+        cache.facts = facts_seen;
         out.sort_by(|(left, _), (right, _)| {
             right
                 .updated_at

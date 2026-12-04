@@ -68,6 +68,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `workspace.openExternal` | `OpenExternalParams` | `Empty` | Desktop local client only. Opens a workspace folder, terminal, or file in the user's configured external app. |
 | `app.notify` | `NotifyParams` | `Empty` | Desktop local client only. Requests a native OS desktop notification when enabled in settings. |
 | `app.setBadge` | `BadgeParams` | `Empty` | Desktop local client only. Updates the taskbar overlay or Dock/launcher badge count. |
+| `app.presence` | `PresenceParams` | `Empty` | Reports whether this connection's page is on screen. Clients send it after `app.hello` and on every visibility change. Background history refreshes that would launch an agent wait for a visible client, and push notifications skip devices that have one. |
 | `app.checkUpdate` | `Empty` | `UpdateCheckResult` | Checks for newer Verre desktop releases (signed Tauri manifest or GitHub Releases). |
 | `app.installUpdate` | `UpdateInstallParams` | `UpdateInstallResult` | Desktop local client only. Fails with `background_work` if sessions or background work are active unless `force` is `true`. Installs a signed desktop update with `update.progress` events and restarts, or opens the release page. |
 | `settings.get` | `Empty` | `Settings` | |

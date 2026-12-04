@@ -10,7 +10,7 @@ use verre_agent_api::{
     StartRequest, Transcript,
 };
 use verre_proto::{rpc::AuthenticateResult, AgentInfo, ThreadSource};
-use verre_store_antigravity::Store;
+use verre_store_antigravity::{ListCache, Store};
 
 use crate::{bad_request, internal};
 
@@ -18,6 +18,7 @@ pub(crate) struct Antigravity {
     acp: AcpAgent,
     roots: [PathBuf; 2],
     acp_records: Mutex<Vec<SessionRecord>>,
+    caches: Arc<[Mutex<ListCache>; 2]>,
 }
 
 impl Antigravity {
@@ -27,6 +28,7 @@ impl Antigravity {
             acp,
             roots: [gemini.join("antigravity"), gemini.join("antigravity-cli")],
             acp_records: Mutex::default(),
+            caches: Arc::default(),
         }
     }
 
@@ -52,8 +54,11 @@ impl Antigravity {
 
     async fn list_combined(&self, use_acp: bool) -> Result<SessionPage> {
         let roots = self.roots.clone();
+        let caches = self.caches.clone();
         let disk = tokio::task::spawn_blocking(move || {
-            roots.map(|root| Store::open(root).list_with_native_activity())
+            [0, 1].map(|index| {
+                Store::open(&roots[index]).list_cached(&mut caches[index].lock().unwrap())
+            })
         });
         let acp = if use_acp {
             self.acp_list().await
@@ -72,12 +77,15 @@ impl Antigravity {
             .map(|record| (record.native_id.clone(), record))
             .collect();
         let mut disk_error = None;
+        let cli_resumable = sessions.values().any(|record| record.resumable);
         for result in disk.await.map_err(internal)? {
             match result {
                 Ok(records) => {
                     for (mut record, native_activity) in records {
                         if let Some(acp) = sessions.get(&record.native_id) {
                             merge_acp_record(&mut record, native_activity, acp);
+                        } else if record.source != ThreadSource::Desktop {
+                            record.resumable = cli_resumable;
                         }
                         sessions.insert(record.native_id.clone(), record);
                     }
@@ -213,6 +221,10 @@ impl Agent for Antigravity {
 
     async fn maintain(&self) {
         self.acp.maintain().await;
+    }
+
+    fn runtime_running(&self) -> bool {
+        self.acp.runtime_running()
     }
 }
 

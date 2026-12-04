@@ -252,15 +252,6 @@ impl Registry {
         }
     }
 
-    pub(crate) fn background_poll_due(&self, id: &str) -> bool {
-        self.agents[id]
-            .activity
-            .lock()
-            .unwrap()
-            .last_release
-            .is_none_or(|released| released.elapsed() >= WARM_IDLE)
-    }
-
     pub(crate) async fn release_idle(
         &self,
         has_live_thread: impl Fn(&str) -> bool,

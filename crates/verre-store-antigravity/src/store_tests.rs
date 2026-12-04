@@ -12,7 +12,7 @@ use verre_proto::{
     ContentBlock, ItemKind, NoticeLevel, ThreadSource, ToolContent, ToolKind, ToolStatus,
 };
 
-use crate::{steps::UNKNOWN_STEP_PREFIX, wire::enc::Enc, Store};
+use crate::{file_stamp, steps::UNKNOWN_STEP_PREFIX, wire::enc::Enc, ListCache, Store};
 
 const T0: i64 = 1_790_000_000_000;
 
@@ -305,6 +305,56 @@ fn cli_store_source_comes_from_the_cli_logs() {
         Some("antigravity-cli acp")
     );
     assert_eq!(by_id("3333-c").source, ThreadSource::Cli);
+
+    // A cached listing reads a log again only after it changes, and forgets deleted logs.
+    let store = Store::open(&root);
+    let mut cache = ListCache::default();
+    store.list_cached(&mut cache).unwrap();
+    assert_eq!(cache.logs.len(), 2);
+    let cli_log = root.join("log/cli-1.log");
+    let stamp = cache.logs["cli-1.log"].stamp;
+    cache
+        .logs
+        .get_mut("cli-1.log")
+        .unwrap()
+        .ids
+        .push("3333-c".into());
+    let list = store.list_cached(&mut cache).unwrap();
+    let by_id = |id: &str| {
+        list.iter()
+            .find(|(r, _)| r.native_id == id)
+            .unwrap()
+            .0
+            .source
+    };
+    assert_eq!(
+        by_id("3333-c"),
+        ThreadSource::Exec,
+        "an unchanged log is not read again"
+    );
+    fs::write(
+        &cli_log,
+        "I server.go:1] Created conversation 3333-c (backend=X)\n",
+    )
+    .unwrap();
+    assert_ne!(file_stamp(&cli_log), Some(stamp));
+    let list = store.list_cached(&mut cache).unwrap();
+    let by_id = |id: &str| {
+        list.iter()
+            .find(|(r, _)| r.native_id == id)
+            .unwrap()
+            .0
+            .source
+    };
+    assert_eq!(
+        by_id("3333-c"),
+        ThreadSource::Cli,
+        "a changed log is read again"
+    );
+    assert_eq!(by_id("1111-a"), ThreadSource::Cli);
+    fs::remove_file(root.join("log/acp-server-2.log")).unwrap();
+    store.list_cached(&mut cache).unwrap();
+    assert_eq!(cache.logs.len(), 1);
 }
 
 fn rich_steps() -> Vec<StepRow> {

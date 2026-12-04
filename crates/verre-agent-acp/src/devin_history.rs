@@ -15,23 +15,23 @@ use verre_store_sqlite::open_readonly;
 
 use crate::{mapping, SpawnSpec};
 
-async fn snapshot<T: Send + 'static>(
-    spec: &SpawnSpec,
-    read: impl FnOnce(&Connection) -> rusqlite::Result<Option<T>> + Send + 'static,
-) -> Result<Option<T>> {
-    let Some(app_data) = spec
+pub(crate) fn store_path(spec: &SpawnSpec) -> Option<PathBuf> {
+    let app_data = spec
         .env
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("APPDATA"))
         .map(|(_, value)| value.clone())
-        .or_else(|| env::var_os("APPDATA"))
-    else {
+        .or_else(|| env::var_os("APPDATA"))?;
+    Some(PathBuf::from(app_data).join("Devin/cli/sessions.db")).filter(|path| path.is_absolute())
+}
+
+async fn snapshot<T: Send + 'static>(
+    spec: &SpawnSpec,
+    read: impl FnOnce(&Connection) -> rusqlite::Result<Option<T>> + Send + 'static,
+) -> Result<Option<T>> {
+    let Some(path) = store_path(spec) else {
         return Ok(None);
     };
-    let path = PathBuf::from(app_data).join("Devin/cli/sessions.db");
-    if !path.is_absolute() {
-        return Ok(None);
-    }
     tokio::task::spawn_blocking(move || {
         let read = || {
             if !path

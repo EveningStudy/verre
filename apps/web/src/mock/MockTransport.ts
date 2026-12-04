@@ -847,6 +847,7 @@ export class MockTransport implements Transport {
     "app.ping": () => ({}),
     "app.notify": () => ({}),
     "app.setBadge": () => ({}),
+    "app.presence": () => ({}),
     "app.checkUpdate": () =>
       new URLSearchParams(location.search).has("update")
         ? {

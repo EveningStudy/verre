@@ -351,6 +351,34 @@ impl Index {
         self.change(thread, None, Some((mark, projection)), title)
     }
 
+    /// Records that already indexed transcripts match these content marks, without re-reading
+    /// them. Used when the mark format changes but the transcripts did not.
+    pub fn retag_indexed(&self, threads: &[(String, String)]) -> Result<()> {
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(internal)?;
+        for (id, mark) in threads {
+            tx.execute(
+                "UPDATE message_items SET mark=?2 WHERE thread=?1
+                 AND mark IS (SELECT indexed FROM threads WHERE id=?1)",
+                params![id, mark],
+            )
+            .map_err(internal)?;
+            tx.execute(
+                "UPDATE threads SET indexed=?2 WHERE id=?1 AND indexed IS NOT NULL",
+                params![id, mark],
+            )
+            .map_err(internal)?;
+        }
+        tx.commit().map_err(internal)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn execute_for_test(&self, sql: &str) {
+        self.0.lock().unwrap().execute_batch(sql).unwrap();
+    }
+
     pub fn attached(&self, thread: &ThreadSummary, title: &str) -> Result<()> {
         self.change(thread, None, None, title).map(drop)
     }
