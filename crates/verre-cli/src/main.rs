@@ -33,6 +33,9 @@ enum Command {
         search: Option<String>,
         #[arg(long)]
         children_of: Option<String>,
+        /// Also list automated and internal background sessions.
+        #[arg(long)]
+        include_internal: bool,
     },
     Links,
     Show {
@@ -106,7 +109,8 @@ async fn run(cli: Cli) -> Result<()> {
             agent,
             search,
             children_of,
-        } => list_threads(&core, agent, search, children_of).await,
+            include_internal,
+        } => list_threads(&core, agent, search, children_of, include_internal).await,
         Command::Links => links(&core).await,
         Command::Show {
             thread_id,
@@ -158,6 +162,7 @@ async fn list_threads(
     agent: Option<String>,
     search: Option<String>,
     children_of: Option<String>,
+    include_internal: bool,
 ) -> Result<()> {
     if let Some(agent) = agent.as_deref() {
         core.registry().get(agent)?;
@@ -170,7 +175,7 @@ async fn list_threads(
                     query,
                     limit: Some(500),
                     include_hidden: None,
-                    include_internal: None,
+                    include_internal: Some(include_internal),
                 },
                 agent.as_deref(),
                 children_of.as_deref(),
@@ -189,6 +194,7 @@ async fn list_threads(
     let mut params = ThreadsListParams {
         agent_ids: agent.map(|id| vec![id]),
         parent_id: children_of,
+        include_internal: Some(include_internal),
         include_archived: Some(true),
         ..Default::default()
     };

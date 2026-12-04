@@ -143,7 +143,7 @@ A link sets `ThreadSummary.parent` on the child and adds the child to `ToolCall.
 
 Matching prefers exact evidence, then prompts, then matching directories and execution windows. Known timestamps rule out a child that started before the parent call. Ambiguous matches at the strongest tier stay unlinked unless the native store identifies a parent. Native sub-agent sessions appear under their parents when that relationship is available. Inline sidechains remain timeline items.
 
-`verre threads` lists indexed roots, including archived roots. `verre threads --children-of <id>` lists children. `verre threads --search <phrase>` searches titles and messages. `verre links` lists the tier and both thread IDs and titles.
+`verre threads` lists indexed roots, including archived roots. `verre threads --children-of <id>` lists children. `verre threads --search <phrase>` searches titles and messages. Both leave out automated and internal sessions unless `--include-internal` is given. `verre links` lists the tier and both thread IDs and titles.
 
 ## Server and remote access
 
