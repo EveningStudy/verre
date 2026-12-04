@@ -377,6 +377,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     let mut second = Client::connect(addr, &session, &origin).await;
     assert_eq!(first.call("app.hello", hello()).await["protocolVersion"], 1);
     second.call("app.hello", hello()).await;
+    first.call("app.presence", json!({"visible": true})).await;
     assert_eq!(first.call("app.ping", json!({})).await, json!({}));
     let agents = first.call("agents.list", json!({})).await;
     assert_eq!(agents["agents"][0]["id"], "fake");

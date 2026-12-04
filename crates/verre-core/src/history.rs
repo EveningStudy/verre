@@ -117,7 +117,10 @@ impl WatchState {
             Duration::from_secs(5)
         };
         let fallback_due = input.disk_store && self.last_scan.is_none_or(|at| now - at >= fallback);
-        if input.requested || protocol || fallback_due {
+        // Nobody sees the sidebar or search, so the fallback scan picks up changes soon enough.
+        let change_due =
+            input.requested && (input.visible || input.explicit || self.last_scan.is_none());
+        if change_due || protocol || fallback_due {
             Step::Scan { protocol }
         } else if !self.queue.is_empty() {
             Step::Drain {
@@ -138,25 +141,21 @@ impl WatchState {
         if input.explicit {
             return true;
         }
-        if self.retry_at.is_some_and(|at| now < at) {
+        if !input.visible || self.retry_at.is_some_and(|at| now < at) {
             return false;
         }
-        let Some(last) = self.last_protocol else {
-            return true;
-        };
-        if input.disk_store && input.requested && self.offline != Some(true) {
-            return true;
-        }
-        if !input.visible {
-            return false;
-        }
-        let since = |gap: Duration| now - last >= gap;
+        let since = |gap: Duration| self.last_protocol.is_none_or(|last| now - last >= gap);
         if input.runtime_running && since(PROTOCOL_GAP) {
             return true;
         }
         if input.disk_store {
-            return false;
+            // Read from disk first; ask only about a store its files turned out not to list.
+            return self.offline == Some(false)
+                && (input.requested || self.last_protocol.is_none());
         }
+        let Some(last) = self.last_protocol else {
+            return true;
+        };
         since(PROTOCOL_REVISIT)
             || (self.session_change.is_some_and(|at| at > last) && since(PROTOCOL_GAP))
             || (input.has_open && since(PROTOCOL_GAP))
@@ -2156,11 +2155,27 @@ mod tests {
         let at = |seconds: u64| start + Duration::from_secs(seconds);
         let mut state = WatchState::default();
         for disk_store in [false, true] {
-            let input = WatchInput {
-                disk_store,
-                ..input()
-            };
-            assert!(state.protocol_due(&input, start), "first look after start");
+            for runtime_running in [false, true] {
+                let hidden = WatchInput {
+                    disk_store,
+                    runtime_running,
+                    requested: true,
+                    ..input()
+                };
+                assert!(
+                    !state.protocol_due(&hidden, start),
+                    "starting up hidden asks nobody"
+                );
+                let looking = WatchInput {
+                    visible: true,
+                    ..hidden
+                };
+                assert_eq!(
+                    state.protocol_due(&looking, start),
+                    !disk_store || runtime_running,
+                    "first look, unless the disk can answer"
+                );
+            }
         }
         state.last_protocol = Some(start);
         state.last_scan = Some(start);
@@ -2257,6 +2272,7 @@ mod tests {
         assert_eq!(state.step(&protocol_only, at(3600)), Step::Idle);
         let changed = WatchInput {
             requested: true,
+            visible: true,
             ..input()
         };
         assert_eq!(state.step(&changed, at(1)), Step::Scan { protocol: false });
@@ -2266,6 +2282,36 @@ mod tests {
         };
         assert_eq!(state.step(&watched, at(59)), Step::Idle);
         assert_eq!(state.step(&watched, at(60)), Step::Scan { protocol: false });
+
+        // Nobody looks: changes wait for the fallback scan instead of re-reading on every write.
+        let written = WatchInput {
+            requested: true,
+            ..watched
+        };
+        assert_eq!(state.step(&written, at(5)), Step::Idle);
+        assert_eq!(state.step(&written, at(60)), Step::Scan { protocol: false });
+        let seen = WatchInput {
+            visible: true,
+            ..written
+        };
+        assert_eq!(state.step(&seen, at(5)), Step::Scan { protocol: false });
+        let refreshed = WatchInput {
+            explicit: true,
+            ..written
+        };
+        assert_eq!(state.step(&refreshed, at(5)), Step::Scan { protocol: true });
+        let first = WatchState::default();
+        assert_eq!(
+            first.step(
+                &WatchInput {
+                    requested: true,
+                    ..protocol_only
+                },
+                at(0)
+            ),
+            Step::Scan { protocol: false },
+            "the first scan reads what it can without asking"
+        );
         let unwatched = WatchInput {
             fully_watched: false,
             ..watched
@@ -2298,12 +2344,30 @@ mod tests {
         // Files changed that only the agent itself can list.
         let disk_changed = WatchInput {
             requested: true,
+            visible: true,
             ..watched
         };
         state.queue.clear();
         assert_eq!(
             state.step(&disk_changed, at(1)),
+            Step::Scan { protocol: false },
+            "read from disk until the files turn out not to list everything"
+        );
+        state.offline = Some(false);
+        assert_eq!(
+            state.step(&disk_changed, at(1)),
             Step::Scan { protocol: true }
+        );
+        assert_eq!(
+            state.step(
+                &WatchInput {
+                    visible: false,
+                    ..disk_changed
+                },
+                at(1)
+            ),
+            Step::Idle,
+            "nobody looks"
         );
         state.offline = Some(true);
         assert_eq!(
@@ -2505,36 +2569,38 @@ mod tests {
         tokio::spawn(core.clone().history_worker());
 
         time::sleep(Duration::from_secs(2 * 3600)).await;
-        assert_eq!(disk.listed(), 1, "asked once at start, then read from disk");
-        assert_eq!(
-            protocol.listed(),
-            1,
-            "asked once at start while nobody looks"
-        );
+        assert_eq!(disk.listed(), 0, "read from disk");
+        assert_eq!(protocol.listed(), 0, "nobody looks, so nobody is asked");
+        assert!(core
+            .store
+            .get("antigravity:conversation")
+            .unwrap()
+            .is_some());
         assert_eq!(
             disk.reads() + protocol.reads(),
-            2,
-            "each transcript indexed once"
+            0,
+            "nothing started to read"
         );
 
         let window = core.presence_join("local");
         core.set_presence(window.id(), true);
         time::sleep(Duration::from_secs(10)).await;
-        assert_eq!(protocol.listed(), 2, "refreshed when the window came back");
+        assert_eq!(protocol.listed(), 1, "asked once a window is on screen");
+        assert_eq!(protocol.reads(), 1);
         time::sleep(Duration::from_secs(9 * 60)).await;
-        assert_eq!(protocol.listed(), 2);
+        assert_eq!(protocol.listed(), 1);
         time::sleep(Duration::from_secs(60)).await;
-        assert_eq!(protocol.listed(), 3, "slow revisit while visible");
-        assert_eq!(disk.listed(), 1, "a disk store never needs the agent");
+        assert_eq!(protocol.listed(), 2, "slow revisit while visible");
+        assert_eq!(disk.listed(), 0, "a disk store never needs the agent");
 
         core.set_presence(window.id(), false);
         time::sleep(Duration::from_secs(3600)).await;
-        assert_eq!(protocol.listed(), 3);
-        assert_eq!(disk.reads() + protocol.reads(), 2);
+        assert_eq!(protocol.listed(), 2);
+        assert_eq!(disk.reads() + protocol.reads(), 1, "nothing indexed twice");
 
         core.request_history_refresh();
         time::sleep(Duration::from_secs(10)).await;
-        assert_eq!(disk.listed(), 2, "an explicit refresh asks every agent");
-        assert_eq!(protocol.listed(), 4);
+        assert_eq!(disk.listed(), 1, "an explicit refresh asks every agent");
+        assert_eq!(protocol.listed(), 3);
     }
 }
