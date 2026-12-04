@@ -415,6 +415,7 @@ export function applyTheme() {
   }
   writeTokens(root, !preview && saved.isDefault ? null : tokens);
   root.style.backgroundColor = "";
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", tokens.bgHex);
   root.dataset.fontStyle = state.fontStyle;
   root.dataset.fontScale = state.fontScale;
   if (state.codeWrap) root.dataset.codeWrap = "true";

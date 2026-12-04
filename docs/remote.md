@@ -60,6 +60,13 @@ The Linux CLI on the Releases page is statically linked (`verre-cli-linux-x64`, 
 
 To keep the desktop app on a fixed loopback port across restarts, set `"port": 47600` in `~/.verre/config.json`. Desktop launches start with remote access turned off; once you click **Start** again with the same URL, already paired devices reconnect.
 
+## On the phone's home screen
+
+Over Tailscale Serve or your own HTTPS proxy, a phone can install Verre as an app that opens full screen without the browser bar: in Safari tap **Share → Add to Home Screen**; in Chrome on Android tap **⋮ → Add to Home screen** (or **Install app**).
+
+- The icon opens the same paired session in Chrome. On iPhone and iPad the home-screen app keeps its own storage, so pair it once more from inside the app.
+- Over the plain-HTTP local network connection, browsers only add a shortcut that opens in the browser.
+
 ## Disconnecting devices
 
 - **Stop remote access** closes active remote sessions and invalidates the current pairing code, while keeping paired devices registered.
