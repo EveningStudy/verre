@@ -26,7 +26,7 @@ Everything Verre writes is under `~/.verre` (`VERRE_HOME` overrides):
 
 - `core.lock`: an operating system lock held for the lifetime of the core. Each data directory has one owner. To run a desktop or CLI build alongside another core, give each a different `VERRE_HOME`.
 - `config.json`: `Settings` from `verre-proto`.
-- `state.json`: local bootstrap token, session token hashes, paired devices, per-device preferences, thread and project overlays, cached agent options and official rate-limit snapshots.
+- `state.json`: local bootstrap token, session token hashes, paired devices and their push subscriptions, the push signing key, per-device preferences, thread and project overlays, cached agent options and official rate-limit snapshots.
 - `index.db`: thread index and full-text search. Disposable; rebuilt from the agents' stores.
 - `raw/<sha256(thread-id)>.jsonl`: wire log of each session attached in Verre (4 MiB per-session ring cap preserving the launch/handshake prefix; `spawn` env values and Codex `config/read` replies redacted).
 - `logs/core.log`: Verre's own diagnostic log. Lines are appended; at 256 KiB the file becomes `core.log.1`, replacing the previous one.

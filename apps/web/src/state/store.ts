@@ -29,6 +29,7 @@ import type {
 } from "~/api/types";
 import { translate } from "~/i18n";
 import { normalizePathKey } from "~/lib/format";
+import { syncPush } from "~/lib/push";
 import { randomId } from "~/lib/utils";
 import {
   type NotificationKind,
@@ -723,6 +724,7 @@ export function startSync() {
     }
     if (status !== "open") return;
     reportPresence();
+    if (info?.remoteClient) void syncPush(resolvedLanguage(usePrefs.getState().language)).catch(() => undefined);
     lastBadgeCount = null;
     syncBadge();
     void syncLists().catch((error) => toast.error(errorMessage(error)));
@@ -763,6 +765,20 @@ export function startSync() {
   document.addEventListener("visibilitychange", seen);
   document.addEventListener("visibilitychange", reportPresence);
   window.addEventListener("focus", seen);
+  navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
+    const data = event.data as { type?: unknown; threadId?: unknown } | null;
+    if (data?.type === "verre:open-thread" && typeof data.threadId === "string") {
+      actions.navigate({ view: "thread", threadId: data.threadId });
+    }
+  });
+  let language = usePrefs.getState().language;
+  usePrefs.subscribe((state) => {
+    if (state.language === language) return;
+    language = state.language;
+    if (get().app?.remoteClient && get().connection === "open") {
+      void syncPush(resolvedLanguage(language)).catch(() => undefined);
+    }
+  });
 }
 
 /** Tells the core whether this page is on screen; background refreshes wait for one that is. */

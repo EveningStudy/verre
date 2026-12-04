@@ -843,6 +843,42 @@ pub struct PresenceParams {
     pub visible: bool,
 }
 
+/// Web Push for the calling device. Available to paired devices on an HTTPS connection; the desktop
+/// window uses native notifications instead.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PushStatus {
+    pub available: bool,
+    /// The host's application server key (uncompressed P-256 point, base64url) for
+    /// `PushManager.subscribe`.
+    pub public_key: Option<String>,
+    pub subscribed: bool,
+}
+
+/// A browser push subscription. Only the push services of major browsers are accepted.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PushSubscribeParams {
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+    pub labels: PushLabels,
+}
+
+/// Notification text in the device's language; the host has no translations of its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct PushLabels {
+    pub finished: String,
+    pub needs_input: String,
+    pub failed: String,
+    /// Sent once after subscribing, to confirm delivery.
+    pub enabled: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]

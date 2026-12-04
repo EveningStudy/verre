@@ -515,6 +515,22 @@ async fn call(
             }
             empty()
         }
+        "push.status" => output(core.push_status(client.device_key(), client.can_push())?),
+        "push.subscribe" => {
+            if !client.can_push() {
+                return Err(AgentError::new(
+                    ErrorCode::Unauthorized,
+                    "Push notifications need a paired device on an HTTPS connection",
+                ));
+            }
+            output(core.push_subscribe(client.device_key(), parse(params)?)?)
+        }
+        "push.unsubscribe" => {
+            if !client.can_push() {
+                return output(PushStatus::default());
+            }
+            output(core.push_unsubscribe(client.device_key())?)
+        }
         "settings.update" => {
             client.desktop()?;
             output(core.update_settings(parse(params)?).await?)

@@ -70,6 +70,15 @@ impl Presence {
             .any(|(_, visible)| *visible)
     }
 
+    pub(crate) fn device_visible(&self, device: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .clients
+            .values()
+            .any(|(key, visible)| *visible && key == device)
+    }
+
     /// When a client last came on screen while none was.
     pub(crate) fn returned_at(&self) -> Option<Instant> {
         self.inner.lock().unwrap().returned_at
@@ -112,6 +121,8 @@ mod tests {
         assert!(presence.returned_at().is_none());
         assert!(presence.set(2, true));
         assert!(presence.any_visible());
+        assert!(presence.device_visible("phone"));
+        assert!(!presence.device_visible("local"));
         let returned = presence.returned_at();
         assert!(returned.is_some());
         assert!(

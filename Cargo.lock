@@ -5744,6 +5744,7 @@ dependencies = [
  "open",
  "openssl",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

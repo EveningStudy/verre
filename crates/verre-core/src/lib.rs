@@ -8,6 +8,7 @@ mod history;
 pub mod home;
 mod links;
 mod presence;
+mod push;
 mod rate_limits;
 pub mod registry;
 pub mod server;

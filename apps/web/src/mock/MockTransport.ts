@@ -848,6 +848,9 @@ export class MockTransport implements Transport {
     "app.notify": () => ({}),
     "app.setBadge": () => ({}),
     "app.presence": () => ({}),
+    "push.status": () => ({ available: false, publicKey: null, subscribed: false }),
+    "push.subscribe": () => ({ available: false, publicKey: null, subscribed: false }),
+    "push.unsubscribe": () => ({ available: false, publicKey: null, subscribed: false }),
     "app.checkUpdate": () =>
       new URLSearchParams(location.search).has("update")
         ? {

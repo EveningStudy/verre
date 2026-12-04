@@ -46,6 +46,9 @@ pub(crate) struct State {
     /// The address local network access was turned on at, so it resumes only on that network.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lan_address: Option<String>,
+    /// The Web Push signing key (PKCS #8, base64url), created when a device first subscribes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_key: Option<String>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -65,6 +68,8 @@ pub(crate) struct Device {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lan: bool,
     pub details: RemoteDevice,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<crate::push::PushSubscription>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]

@@ -30,14 +30,20 @@ cleanup endpoint under Settings → Voice; Verre then sends the recording or the
 transcript to that URL and nowhere else. Endpoint URLs cannot carry credentials,
 and redirects from them are not followed.
 
+Push notifications reach a paired device only after it turns them on for
+itself. Verre then posts to that browser's push service, and only to the
+services of Apple, Google, Mozilla and Microsoft. Each message is encrypted for
+the subscribing browser (RFC 8291) and signed with a key Verre keeps in
+`state.json` (RFC 8292); it carries the thread title and a short status.
+
 ## Local data & raw wire logs (`~/.verre`)
 
 - **`config.json`**: application settings (`Settings`), including agent paths,
   custom ACP commands, voice config, and notification preferences.
 - **`state.json`**: local bootstrap token, SHA-256 hashes of local/paired
   session tokens (plaintext paired tokens are never stored), per-device UI
-  preferences, thread/project overlays, cached agent options, and rate-limit
-  snapshots.
+  preferences and push subscriptions, the push signing key, thread/project
+  overlays, cached agent options, and rate-limit snapshots.
 - **`index.db`**: SQLite + FTS5 index of thread summaries, parent/child link
   evidence, and searchable message text. Disposable; deleting it rebuilds from
   the agents' native stores.
@@ -61,7 +67,8 @@ Paired remote browsers share the UI over HTTPS with strict host-only guards:
   or interrupt turns, answer approvals/questions, inspect raw logs, view
   read-only Git status/diff/worktrees and file previews (capped at 256 KiB text /
   4 MiB raster image) **only inside known project roots**, save that device's
-  own UI preferences, and revoke its own pairing.
+  own UI preferences, turn push notifications on or off for itself, and revoke
+  its own pairing.
 - **Desktop-only (blocked remotely)**: browsing or reading outside known
   project roots, `projects.add` / `projects.remove`, `settings.update`,
   `agents.authenticate`, `workspace.openExternal`, `voice.install` /

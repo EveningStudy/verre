@@ -720,6 +720,7 @@ impl Thread {
                     core.publish(ServerEvent::ThreadCompleted {
                         thread: core.overlay(state.summary.clone()),
                     });
+                    core.push_thread(&state.summary, crate::push::PushKind::Finished);
                 }
                 return true;
             }

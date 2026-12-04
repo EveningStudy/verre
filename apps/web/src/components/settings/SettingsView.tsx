@@ -32,11 +32,13 @@ import type {
   Settings,
   VoiceSettings,
 } from "~/api/types";
+import type { PushStatus } from "~/api/bindings/PushStatus";
 import type { RemoteSetParams } from "~/api/bindings/RemoteSetParams";
 import type { TailscaleStatus } from "~/api/bindings/TailscaleStatus";
-import { htmlLangTag, LOCALE_LABELS, LOCALES, useT } from "~/i18n";
+import { htmlLangTag, LOCALE_LABELS, LOCALES, useLang, useT } from "~/i18n";
 import { getLaunchAtLogin, setLaunchAtLogin, useDesktopChrome } from "~/lib/desktopChrome";
 import { relativeTime, shortVersion } from "~/lib/format";
+import { disablePush, enablePush, pushBlocker } from "~/lib/push";
 import {
   hasPopup,
   hasSound,
@@ -1525,6 +1527,52 @@ function AppearanceSection() {
   );
 }
 
+const PUSH_BLOCKER_HINTS = {
+  "needs-https": "settings.pushNeedsHttps",
+  "install-first": "settings.pushInstallFirst",
+  unsupported: "settings.pushUnsupported",
+  blocked: "settings.pushBlocked",
+} as const;
+
+/** The one notification choice a paired device makes for itself: push to this browser. */
+function DevicePush() {
+  const t = useT();
+  const lang = useLang();
+  const [status, setStatus] = useState<PushStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    client()
+      .request("push.status", {})
+      .then(setStatus)
+      .catch(() => setStatus(null));
+  }, []);
+  const blocker = pushBlocker(status);
+  const subscribed = !!status?.subscribed;
+  const toggle = async (on: boolean) => {
+    if (!status) return;
+    setBusy(true);
+    try {
+      setStatus(on ? await enablePush(status, lang) : await disablePush());
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Group>
+      <Row label={t("settings.pushDevice")} hint={t(blocker && !subscribed ? PUSH_BLOCKER_HINTS[blocker] : "settings.pushHint")}>
+        <Switch
+          checked={subscribed}
+          disabled={busy || !status || (!!blocker && !subscribed)}
+          aria-label={t("settings.pushDevice")}
+          onCheckedChange={(on) => void toggle(on)}
+        />
+      </Row>
+    </Group>
+  );
+}
+
 function NotificationsSection() {
   const t = useT();
   const { settings, update } = useSettings();
@@ -1568,6 +1616,7 @@ function NotificationsSection() {
           </Button>
         }
       />
+      {remoteClient ? <DevicePush /> : null}
       {remoteClient ? <p className="mb-3 text-xs text-muted-foreground">{t("settings.desktopOnly")}</p> : null}
       <Group>
         <Row label={t("settings.notificationsMode")} hint={t("settings.notificationsHint")}>

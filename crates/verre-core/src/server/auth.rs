@@ -157,6 +157,11 @@ impl Client {
         matches!(self, Self::Remote { .. })
     }
 
+    /// Paired over HTTPS, where browsers allow service workers and push subscriptions.
+    pub(super) fn can_push(&self) -> bool {
+        matches!(self, Self::Remote { lan: false, .. })
+    }
+
     pub(super) fn valid(&self, state: &HttpState) -> bool {
         match self {
             Self::Local { token_hash } => state.core.home.check_local_session_hash(token_hash),
@@ -627,6 +632,7 @@ impl Auth {
                 last_seen_at: None,
                 current: false,
             },
+            push: None,
         };
         let inserted = home.change_state(|state| {
             let std::collections::btree_map::Entry::Vacant(entry) = state.devices.entry(id.clone())

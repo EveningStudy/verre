@@ -22,6 +22,8 @@ import type { OptionsResult } from "./bindings/OptionsResult";
 import type { Pairing } from "./bindings/Pairing";
 import type { Prefs } from "./bindings/Prefs";
 import type { PresenceParams } from "./bindings/PresenceParams";
+import type { PushStatus } from "./bindings/PushStatus";
+import type { PushSubscribeParams } from "./bindings/PushSubscribeParams";
 import type { Project } from "./bindings/Project";
 import type { ProjectAddParams } from "./bindings/ProjectAddParams";
 import type { ProjectArchiveResult } from "./bindings/ProjectArchiveResult";
@@ -121,6 +123,9 @@ export interface Methods {
   "app.notify": [NotifyParams, Empty];
   "app.setBadge": [BadgeParams, Empty];
   "app.presence": [PresenceParams, Empty];
+  "push.status": [Empty, PushStatus];
+  "push.subscribe": [PushSubscribeParams, PushStatus];
+  "push.unsubscribe": [Empty, PushStatus];
   "app.checkUpdate": [Empty, UpdateCheckResult];
   "app.installUpdate": [UpdateInstallParams, UpdateInstallResult];
   "settings.get": [Empty, Settings];

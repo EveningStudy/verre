@@ -49,6 +49,7 @@ pub struct Core {
     /// Bumped when the user asks for fresh history; watchers then also ask the agents themselves.
     pub(crate) history_epoch: AtomicU64,
     pub(crate) presence: crate::presence::Presence,
+    pub(crate) push: crate::push::PushState,
     pub(crate) project_refresh_requested: AtomicBool,
     shutting_down: AtomicBool,
     voice: VoiceManager,
@@ -112,6 +113,7 @@ impl Core {
             history_requested: Notify::new(),
             history_epoch: AtomicU64::new(0),
             presence: crate::presence::Presence::default(),
+            push: crate::push::PushState::default(),
             project_refresh_requested: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             voice: VoiceManager::default(),
@@ -1171,6 +1173,7 @@ impl Core {
         self.publish(ServerEvent::ThreadsUpserted {
             threads: vec![overlaid],
         });
+        self.push_thread_changed(&thread);
     }
 
     pub(crate) fn update_thread(&self, params: ThreadUpdateParams) -> Result<ThreadSummary> {
