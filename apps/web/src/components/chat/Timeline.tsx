@@ -1192,11 +1192,11 @@ function ScrollingTimeline({
       followRef.current = "released";
       writeScrollTop(scroller, scroller.scrollTop + offset);
       const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-      if (maxTop - scroller.scrollTop <= 2) {
+      if (maxTop - scroller.scrollTop < BOTTOM_SLACK) {
         enterFollow(false);
         return;
       }
-      syncAtBottom(maxTop - scroller.scrollTop < BOTTOM_SLACK);
+      syncAtBottom(false);
       persistMemory(scroller, false);
     });
     return () => cancelAnimationFrame(frame);
@@ -1667,7 +1667,10 @@ function ScrollingTimeline({
             size="xs"
             variant="outline"
             className="pointer-events-auto rounded-full shadow-md"
-            onClick={() => enterFollow(true)}
+            onClick={() => {
+              revealSeqRef.current += 1;
+              enterFollow(true);
+            }}
           >
             <ArrowDownIcon />
             {t("thread.jumpLatest")}
