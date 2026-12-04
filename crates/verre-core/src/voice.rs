@@ -156,7 +156,7 @@ fn runtime_asset() -> Option<Asset> {
             bytes: 43_399_439,
         })
     }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
     {
         Some(Asset {
             name: "runtime",
@@ -165,7 +165,7 @@ fn runtime_asset() -> Option<Asset> {
             bytes: 27_264_882,
         })
     }
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "aarch64"))]
     {
         Some(Asset {
             name: "runtime",
@@ -177,8 +177,8 @@ fn runtime_asset() -> Option<Asset> {
     #[cfg(not(any(
         all(target_os = "windows", target_arch = "x86_64"),
         target_os = "macos",
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"),
+        all(target_os = "linux", target_env = "gnu", target_arch = "aarch64"),
     )))]
     {
         None

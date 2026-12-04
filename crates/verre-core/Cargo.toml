@@ -58,3 +58,7 @@ winreg = { version = "0.55", optional = true }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
+
+# A static musl binary cannot load the system OpenSSL, so it carries its own.
+[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
+openssl = { version = "0.10", features = ["vendored"] }

@@ -56,6 +56,8 @@ For unattended or headless use:
 verre serve --port 47600 --remote-url https://verre.example.net
 ```
 
+The Linux CLI on the Releases page is statically linked (`verre-cli-linux-x64`, `verre-cli-linux-arm64`), so the same file runs on Debian, Ubuntu, RHEL, Alpine and minimal container images. Install the system CA certificates (`apk add ca-certificates` on Alpine) so the update check can reach GitHub. Voice input is not available in this build.
+
 To keep the desktop app on a fixed loopback port across restarts, set `"port": 47600` in `~/.verre/config.json`. Desktop launches start with remote access turned off; once you click **Start** again with the same URL, already paired devices reconnect.
 
 ## Disconnecting devices
