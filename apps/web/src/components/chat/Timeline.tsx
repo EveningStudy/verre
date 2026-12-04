@@ -3,6 +3,7 @@ import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useM
 import type { ContentBlock, Item, ItemOf, RewindFilesResult } from "~/api/types";
 import { type MessageKey, type Translate, useT } from "~/i18n";
 import { formatDuration } from "~/lib/format";
+import { cn } from "~/lib/utils";
 import { actions, isCatalogStub, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { useNow } from "../hooks";
@@ -138,7 +139,7 @@ function isFoldable(item: Item, preambles: Set<string>) {
     case "reasoning":
       return true;
     case "tool_call":
-      return item.status !== "failed" && item.childThreadIds.length === 0;
+      return item.childThreadIds.length === 0;
     case "notice":
       return item.level === "info" || (item.level === "warning" && isStartupConfigNotice(item.text));
     case "request":
@@ -150,12 +151,6 @@ function isFoldable(item: Item, preambles: Set<string>) {
 
 type Segment = { kind: "item"; item: Item } | { kind: "group"; id: string; items: Item[]; live: boolean };
 
-function isLive(item: Item) {
-  if (item.type === "reasoning") return item.streaming;
-  if (item.type === "tool_call") return item.status === "in_progress" || item.status === "pending";
-  return false;
-}
-
 function segment(items: Item[], running: boolean, preambles: Set<string>): Segment[] {
   const segments: Segment[] = [];
   for (const item of items) {
@@ -165,15 +160,18 @@ function segment(items: Item[], running: boolean, preambles: Set<string>): Segme
     else segments.push({ kind: "group", id: item.id, items: [item], live: false });
   }
   if (!running) return segments;
+  // The group holding the latest step keeps one shape between steps, so that step stays in view
+  // until the next one replaces it. Only a steer in the same turn may follow a live group.
   for (let index = segments.length - 1; index >= 0; index -= 1) {
     const current = segments[index]!;
-    if (current.kind === "item") {
-      const item = current.item;
-      if (item.type === "turn_end" || (item.type === "agent_message" && !item.streaming)) break;
-      continue;
+    if (current.kind === "group") {
+      const turnId = current.items.at(-1)!.turnId;
+      current.live = segments
+        .slice(index + 1)
+        .every((entry) => entry.kind === "item" && entry.item.type === "user_message" && !!turnId && entry.item.turnId === turnId);
+      break;
     }
-    current.live = isLive(current.items.at(-1)!);
-    break;
+    if (current.item.type !== "user_message") break;
   }
   return segments;
 }
@@ -342,6 +340,8 @@ function workSummary(items: Item[], t: Translate): ReactNode[] {
     deletions += stats.deletions;
   }
   const parts: ReactNode[] = [plural(t, items.length, "group.workedOne", "group.worked")];
+  const failure = failureSummary(items, t);
+  if (failure) parts.push(failure);
   if (read) parts.push(plural(t, read, "group.readOne", "group.read"));
   if (edits.length)
     parts.push(
@@ -358,6 +358,25 @@ function workSummary(items: Item[], t: Translate): ReactNode[] {
   if (commands) parts.push(plural(t, commands, "group.ranOne", "group.ran"));
   if (web) parts.push(plural(t, web, "group.webOne", "group.web"));
   return parts;
+}
+
+function failedCount(items: Item[]) {
+  return items.filter((item) => item.type === "tool_call" && item.status === "failed").length;
+}
+
+/** The icon keeps a failure visible even where a narrow row truncates the count. */
+function groupIcon(failed: number) {
+  return <LayersIcon className={cn("size-4", failed > 0 && "text-error")} />;
+}
+
+function failureSummary(items: Item[], t: Translate): ReactNode {
+  const failed = failedCount(items);
+  if (!failed) return null;
+  return (
+    <span key="failed" className="text-destructive-foreground">
+      {plural(t, failed, "group.failedOne", "group.failed")}
+    </span>
+  );
 }
 
 function GroupItems({ items, threadId }: { items: Item[]; threadId: string }) {
@@ -394,13 +413,24 @@ function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; th
   if (live) {
     const done = items.slice(0, -1);
     const current = items.at(-1)!;
+    const failure = failureSummary(done, t);
     return (
       <div data-work-group="live">
         <WorkLogRow
-          icon={<LayersIcon className="size-4" />}
+          icon={groupIcon(failedCount(done))}
           expanded={open}
           onToggle={() => setOpen(!open)}
-          label={<span className="text-secondary-label">{plural(t, done.length, "group.completedOne", "group.completed")}</span>}
+          label={
+            <span className="text-secondary-label">
+              {plural(t, done.length, "group.completedOne", "group.completed")}
+              {failure ? (
+                <>
+                  <span className="text-muted-foreground/60"> · </span>
+                  {failure}
+                </>
+              ) : null}
+            </span>
+          }
         >
           {open ? <GroupItems items={done} threadId={threadId} /> : null}
         </WorkLogRow>
@@ -415,7 +445,7 @@ function WorkGroup({ items, live, threadId }: { items: Item[]; live: boolean; th
   return (
     <div data-work-group="done">
       <WorkLogRow
-        icon={<LayersIcon className="size-4" />}
+        icon={groupIcon(failedCount(items))}
         expanded={open}
         onToggle={() => setOpen(!open)}
         label={

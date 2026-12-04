@@ -1,6 +1,6 @@
 // Row layout adapted from T3 Code's components/chat/WorkLog.tsx (MIT).
 import { ChevronRightIcon } from "lucide-react";
-import { type ReactNode, useId } from "react";
+import { type ComponentProps, type ReactNode, useId } from "react";
 import { cn } from "~/lib/utils";
 
 export function WorkLogRow({
@@ -68,6 +68,6 @@ export function WorkLogRow({
   );
 }
 
-export function WorkLogDetails({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn("ms-7 mt-1 mb-1.5 flex min-w-0 flex-col gap-2 cursor-auto select-text", className)}>{children}</div>;
+export function WorkLogDetails({ className, ...props }: ComponentProps<"div">) {
+  return <div {...props} className={cn("ms-7 mt-1 mb-1.5 flex min-w-0 flex-col gap-2 cursor-auto select-text", className)} />;
 }

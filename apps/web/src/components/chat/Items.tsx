@@ -205,15 +205,48 @@ export const AgentMessage = memo(function AgentMessage({ item }: { item: ItemOf<
   );
 });
 
+/** While thinking streams, the newest heading (or sentence) shows progress; afterwards the start. */
+function reasoningPreview(text: string, streaming: boolean) {
+  const flat = (value: string) => value.replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
+  if (!streaming) return flat(text);
+  const heading = [...text.matchAll(/^[ \t]*\*\*(.+?)\*\*[ \t]*$/gm)].at(-1)?.[1];
+  if (heading) return flat(heading);
+  const paragraph = text.split(/\n\s*\n/).map(flat).filter(Boolean).at(-1) ?? "";
+  let start = 0;
+  let previous = 0;
+  for (let index = 0; index < paragraph.length - 1; index += 1) {
+    const char = paragraph[index]!;
+    if ("。！？".includes(char) || (".!?".includes(char) && paragraph[index + 1] === " ")) {
+      previous = start;
+      start = index + 1;
+    }
+  }
+  const last = paragraph.slice(start).trim();
+  return start > 0 && last.length < 12 ? paragraph.slice(previous).trim() : last;
+}
+
 export const Reasoning = memo(function Reasoning({ item }: { item: ItemOf<"reasoning"> }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const preview = item.text.replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
+  const detailsRef = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  const preview = reasoningPreview(item.text, item.streaming);
+  useLayoutEffect(() => {
+    const details = detailsRef.current;
+    if (details && item.streaming && following.current) details.scrollTop = details.scrollHeight;
+  }, [item.text, item.streaming, open]);
   return (
     <WorkLogRow
       icon={<BrainIcon className="size-4" />}
       expanded={open && !!preview}
-      onToggle={preview ? () => setOpen(!open) : undefined}
+      onToggle={
+        preview
+          ? () => {
+              following.current = true;
+              setOpen(!open);
+            }
+          : undefined
+      }
       label={
         <span className="flex min-w-0 items-baseline gap-1.5">
           <span className={cn("shrink-0 text-foreground/80", item.streaming && "live-tool-shine")}>
@@ -225,7 +258,14 @@ export const Reasoning = memo(function Reasoning({ item }: { item: ItemOf<"reaso
       trailing={<Timestamp ts={item.ts} />}
     >
       {open && preview ? (
-        <WorkLogDetails className="max-h-96 overflow-auto text-sm text-muted-foreground">
+        <WorkLogDetails
+          ref={detailsRef}
+          onScroll={(event) => {
+            const details = event.currentTarget;
+            following.current = details.scrollHeight - details.scrollTop - details.clientHeight < 24;
+          }}
+          className="max-h-96 overflow-auto text-sm text-muted-foreground"
+        >
           <Markdown text={item.text} />
         </WorkLogDetails>
       ) : null}
