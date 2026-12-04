@@ -86,6 +86,9 @@ struct WatchState {
 
 struct WatchInput {
     disk_store: bool,
+    /// Whether the agent binary was found. Without it the agent is never asked, but sessions it
+    /// left on disk are still read.
+    installed: bool,
     fully_watched: bool,
     requested: bool,
     explicit: bool,
@@ -98,12 +101,15 @@ struct WatchInput {
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
     Idle,
-    Drain,
+    Drain { protocol: bool },
     Scan { protocol: bool },
 }
 
 impl WatchState {
     fn step(&self, input: &WatchInput, now: Instant) -> Step {
+        if !input.installed && !input.disk_store {
+            return Step::Idle;
+        }
         let protocol = self.protocol_due(input, now);
         let fallback = if input.fully_watched || !input.disk_store {
             FALLBACK_SCAN
@@ -114,7 +120,11 @@ impl WatchState {
         if input.requested || protocol || fallback_due {
             Step::Scan { protocol }
         } else if !self.queue.is_empty() {
-            Step::Drain
+            Step::Drain {
+                protocol: self.queue_protocol
+                    && input.installed
+                    && (input.visible || input.runtime_running),
+            }
         } else {
             Step::Idle
         }
@@ -122,6 +132,9 @@ impl WatchState {
 
     /// Whether this round may ask the agent itself (and so possibly launch it).
     fn protocol_due(&self, input: &WatchInput, now: Instant) -> bool {
+        if !input.installed {
+            return false;
+        }
         if input.explicit {
             return true;
         }
@@ -260,9 +273,10 @@ impl Core {
                 state.failed.clear();
                 installed = agent.snapshot().is_none_or(|info| info.installed);
             }
-            if installed && self.check_agent_enabled(id).is_ok() {
+            if self.check_agent_enabled(id).is_ok() {
                 let input = WatchInput {
                     disk_store,
+                    installed,
                     fully_watched: watcher.is_some() && watched.len() == watch_paths.len(),
                     requested,
                     explicit,
@@ -273,7 +287,10 @@ impl Core {
                 };
                 match state.step(&input, Instant::now()) {
                     Step::Idle => {}
-                    Step::Drain => self.drain_watched(registry, &agent, &mut state).await,
+                    Step::Drain { protocol } => {
+                        self.drain_watched(registry, &agent, &mut state, protocol)
+                            .await;
+                    }
                     Step::Scan { protocol } => {
                         self.scan_watched(registry, &agent, &mut state, protocol)
                             .await;
@@ -354,12 +371,13 @@ impl Core {
         registry: &Registry,
         agent: &Arc<dyn Agent>,
         state: &mut WatchState,
+        protocol: bool,
     ) {
         let mut synced = Synced {
             total: state.total,
             scanned: state.scanned,
             queue: std::mem::take(&mut state.queue),
-            protocol: state.queue_protocol,
+            protocol,
             ..Synced::default()
         };
         let started = Instant::now();
@@ -2101,6 +2119,7 @@ mod tests {
     fn input() -> WatchInput {
         WatchInput {
             disk_store: false,
+            installed: true,
             fully_watched: true,
             requested: false,
             explicit: false,
@@ -2109,6 +2128,26 @@ mod tests {
             returned_at: None,
             has_open: false,
         }
+    }
+
+    #[test]
+    fn missing_binaries_are_never_asked_but_their_files_are_read() {
+        let start = Instant::now();
+        let state = WatchState::default();
+        let missing = WatchInput {
+            installed: false,
+            explicit: true,
+            requested: true,
+            visible: true,
+            runtime_running: true,
+            ..input()
+        };
+        assert_eq!(state.step(&missing, start), Step::Idle);
+        let on_disk = WatchInput {
+            disk_store: true,
+            ..missing
+        };
+        assert_eq!(state.step(&on_disk, start), Step::Scan { protocol: false });
     }
 
     #[test]
@@ -2238,7 +2277,22 @@ mod tests {
         state
             .queue
             .push((summary("kiro", record("queued")), "mark".into()));
-        assert_eq!(state.step(&protocol_only, at(1)), Step::Drain);
+        assert_eq!(
+            state.step(&protocol_only, at(1)),
+            Step::Drain { protocol: false }
+        );
+        state.queue_protocol = true;
+        let looking = WatchInput {
+            visible: true,
+            ..input()
+        };
+        assert_eq!(state.step(&looking, at(1)), Step::Drain { protocol: true });
+        assert_eq!(
+            state.step(&protocol_only, at(1)),
+            Step::Drain { protocol: false },
+            "nobody looks any more"
+        );
+        state.queue_protocol = false;
         assert_eq!(state.step(&changed, at(1)), Step::Scan { protocol: false });
 
         // Files changed that only the agent itself can list.
