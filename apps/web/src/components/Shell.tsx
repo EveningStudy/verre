@@ -14,6 +14,7 @@ import { EmptyState } from "./EmptyState";
 import { SettingsView } from "./settings/SettingsView";
 import { NewThread } from "./chat/NewThread";
 import { ThreadView } from "./chat/ThreadView";
+import { stepTurn } from "./chat/TurnRail";
 import { SidebarContent, isQuickChatFolder, isScratchOrTempPath } from "./sidebar/Sidebar";
 import { Button } from "./ui/button";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle, Tip } from "./ui/overlay";
@@ -212,6 +213,8 @@ export function Shell() {
         }) ||
         run("changes", () => actions.toggleChangesDrawer(), !!threadId) ||
         run("rawLog", () => actions.toggleRawDrawer(), !!threadId) ||
+        run("previousTurn", () => stepTurn(-1), !!threadId && quiet) ||
+        run("nextTurn", () => stepTurn(1), !!threadId && quiet) ||
         run("previousThread", () => actions.cycleThread(-1), quiet && !(event.target instanceof HTMLSelectElement)) ||
         run("nextThread", () => actions.cycleThread(1), quiet && !(event.target instanceof HTMLSelectElement)) ||
         run("focusComposer", () => document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus(), quiet) ||

@@ -710,6 +710,17 @@ export class MockTransport implements Transport {
       });
       return { matches };
     },
+    "threads.turns": (params) => {
+      const turns: { itemId: string; ordinal: number; prompt: string; reply: string | null }[] = [];
+      for (const item of this.thread(params.threadId).items) {
+        if (item.type === "user_message") {
+          turns.push({ itemId: item.id, ordinal: item.ordinal, prompt: textOf(item).slice(0, 160), reply: null });
+        } else if (item.type === "agent_message" && turns.length) {
+          turns[turns.length - 1]!.reply = textOf(item).slice(0, 160);
+        }
+      }
+      return { turns };
+    },
     "threads.start": (params) => this.startThread(params),
     "threads.send": (params) => {
       const thread = this.thread(params.threadId);

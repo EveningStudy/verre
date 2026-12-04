@@ -1,5 +1,6 @@
 import { ArrowDownIcon, LayersIcon } from "lucide-react";
 import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ThreadTurn } from "~/api/bindings/ThreadTurn";
 import type { ContentBlock, Item, ItemOf, RewindFilesResult } from "~/api/types";
 import { type MessageKey, type Translate, useT } from "~/i18n";
 import { formatDuration } from "~/lib/format";
@@ -25,8 +26,19 @@ import {
   isTimelineScrollTarget,
   markInteractedScroller,
   timelineScrollKeyDirection,
+  visibleRowRange,
 } from "./timelineScroll";
 import { type FindOccurrence, FindRevealContext, ThreadFindBar, collectFindRanges, useFindHighlights, useFindReveal } from "./threadFind";
+import {
+  TURN_RAIL_GUTTER,
+  TURN_TARGET_OFFSET,
+  TurnRail,
+  type TurnView,
+  stepTarget,
+  turnView,
+  useThreadTurns,
+  useTurnStepper,
+} from "./TurnRail";
 import { WorkLogRow } from "./WorkLog";
 
 /** The window counts rendered rows, not items: a long run of tool calls folds into one row. */
@@ -1087,6 +1099,135 @@ function ScrollingTimeline({
     return () => cancelAnimationFrame(frame);
   }, [findActive, persistMemory, syncAtBottom, writeScrollTop]);
 
+  const turns = useThreadTurns(threadId, items, isPrimary);
+  const turnsRef = useRef(turns);
+  turnsRef.current = turns;
+  const ordinals = useMemo(() => new Map(items.map((item) => [item.id, item.ordinal])), [items]);
+  const ordinalsRef = useRef(ordinals);
+  ordinalsRef.current = ordinals;
+  const [turnsInView, setTurnsInView] = useState<TurnView | null>(null);
+  const turnsInViewRef = useRef(turnsInView);
+  turnsInViewRef.current = turnsInView;
+  const [railRoom, setRailRoom] = useState(false);
+  const [turnTarget, setTurnTarget] = useState<{ itemId: string; nonce: number } | null>(null);
+
+  const measureTurns = useCallback(() => {
+    const scroller = scrollerRef.current;
+    const content = contentRef.current;
+    if (!scroller || !content) return;
+    const padding = Number.parseFloat(getComputedStyle(content).paddingLeft) || 0;
+    setRailRoom(content.getBoundingClientRect().left + padding - scroller.getBoundingClientRect().left >= TURN_RAIL_GUTTER);
+    const range = visibleRowRange(scroller);
+    const top = range ? ordinalsRef.current.get(range.top) : undefined;
+    const bottom = range ? ordinalsRef.current.get(range.bottom) : undefined;
+    const next = top === undefined || bottom === undefined ? null : turnView(turnsRef.current, top, bottom);
+    setTurnsInView((prev) =>
+      prev && next && prev.current === next.current && prev.first === next.first && prev.last === next.last ? prev : next,
+    );
+  }, []);
+
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!isPrimary || !scroller || !content) return;
+    let frame = 0;
+    const schedule = () => {
+      if (!frame) {
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          measureTurns();
+        });
+      }
+    };
+    schedule();
+    scroller.addEventListener("scroll", schedule, { passive: true });
+    const observer = new ResizeObserver(schedule);
+    observer.observe(scroller);
+    observer.observe(content);
+    return () => {
+      cancelAnimationFrame(frame);
+      scroller.removeEventListener("scroll", schedule);
+      observer.disconnect();
+    };
+  }, [isPrimary, content, measureTurns]);
+
+  useEffect(() => {
+    if (isPrimary) measureTurns();
+  }, [isPrimary, turns, rows, measureTurns]);
+
+  /** Like a find match, but lands the prompt near the top and returns to following at the end. */
+  const revealTurn = useCallback(
+    (turn: ThreadTurn) => {
+      const seq = ++revealSeqRef.current;
+      void (async () => {
+        try {
+          await actions.loadThrough(threadId, turn.ordinal);
+        } catch {
+          return;
+        }
+        const scroller = scrollerRef.current;
+        const current = useStore.getState().open[threadId];
+        if (seq !== revealSeqRef.current || !mountedRef.current || !scroller || !current) return;
+        const all = buildRows(current.items, isRunningStatus(current.summary.status), dockRequests).segments;
+        const row = rowContaining(all, turn.itemId);
+        if (row < 0) return;
+        if (followRef.current === "following") commitRelease(scroller);
+        const rowStart = first(all[row]!).ordinal;
+        if (rowStart < effectiveStartRef.current) setStartOrdinal(rowStart);
+        setTurnTarget({ itemId: turn.itemId, nonce: seq });
+      })();
+    },
+    [threadId, dockRequests, commitRelease],
+  );
+
+  useLayoutEffect(() => {
+    if (!turnTarget) return;
+    const frame = requestAnimationFrame(() => {
+      const scroller = scrollerRef.current;
+      const row = scroller ? findRowByItemId(scroller, turnTarget.itemId) : null;
+      if (!scroller || !row) return;
+      const offset = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - TURN_TARGET_OFFSET;
+      restoredRef.current = true;
+      followRef.current = "released";
+      writeScrollTop(scroller, scroller.scrollTop + offset);
+      const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      if (maxTop - scroller.scrollTop <= 2) {
+        enterFollow(false);
+        return;
+      }
+      syncAtBottom(maxTop - scroller.scrollTop < BOTTOM_SLACK);
+      persistMemory(scroller, false);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [turnTarget, enterFollow, persistMemory, syncAtBottom, writeScrollTop]);
+
+  useTurnStepper(isPrimary, (delta) => {
+    const target = stepTarget(turnsRef.current, turnsInViewRef.current, delta, atBottomRef.current);
+    if (target) revealTurn(target);
+  });
+
+  /** The rail sits outside the scroller, so wheeling over it scrolls the conversation by hand. */
+  const forwardWheel = useCallback(
+    (event: WheelEvent) => {
+      const scroller = scrollerRef.current;
+      if (!scroller || event.ctrlKey) return;
+      event.preventDefault();
+      markInteractedScroller(scroller);
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroller.clientHeight : 1;
+      const deltaY = event.deltaY * unit;
+      if (deltaY < 0 && hasScrollableHistory(scroller)) {
+        userUpUntilRef.current = performance.now() + USER_INTENT_MS;
+      } else if (deltaY > 0 && followRef.current === "released") {
+        userDownUntilRef.current = performance.now() + USER_INTENT_MS;
+        if (Math.max(0, scroller.scrollHeight - scroller.clientHeight) - scroller.scrollTop <= 2) {
+          enterFollow(false);
+          return;
+        }
+      }
+      scroller.scrollTop += deltaY;
+    },
+    [enterFollow],
+  );
+
   const threadStatus = thread?.summary.status;
   useEffect(() => {
     if (threadStatus && threadStatus !== "running" && threadStatus !== "awaiting_input") {
@@ -1515,6 +1656,9 @@ function ScrollingTimeline({
           {footer}
         </div>
       </div>
+      {isPrimary && railRoom ? (
+        <TurnRail turns={turns} view={turnsInView} atEnd={atBottom} onSelect={revealTurn} onWheel={forwardWheel} />
+      ) : null}
       {loaded && !atBottom ? (
         <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
           <Button

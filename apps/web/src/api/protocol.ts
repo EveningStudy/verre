@@ -42,6 +42,7 @@ import type { ThreadAcknowledgeFailureParams } from "./bindings/ThreadAcknowledg
 import type { ThreadForkParams } from "./bindings/ThreadForkParams";
 import type { ThreadDetachParams } from "./bindings/ThreadDetachParams";
 import type { ThreadIdParams } from "./bindings/ThreadIdParams";
+import type { ThreadTurnsResult } from "./bindings/ThreadTurnsResult";
 import type { ThreadFindParams } from "./bindings/ThreadFindParams";
 import type { ThreadFindResult } from "./bindings/ThreadFindResult";
 import type { ThreadItemsParams } from "./bindings/ThreadItemsParams";
@@ -126,6 +127,7 @@ export interface Methods {
   "push.status": [Empty, PushStatus];
   "push.subscribe": [PushSubscribeParams, PushStatus];
   "push.unsubscribe": [Empty, PushStatus];
+  "threads.turns": [ThreadIdParams, ThreadTurnsResult];
   "app.checkUpdate": [Empty, UpdateCheckResult];
   "app.installUpdate": [UpdateInstallParams, UpdateInstallResult];
   "settings.get": [Empty, Settings];

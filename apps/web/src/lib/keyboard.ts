@@ -9,6 +9,8 @@ export type CommandId =
   | "newThread"
   | "sidebar"
   | "find"
+  | "previousTurn"
+  | "nextTurn"
   | "previousThread"
   | "nextThread"
   | "changes"
@@ -29,6 +31,8 @@ export const COMMANDS: readonly Command[] = [
   { id: "previousThread", label: "keys.previousThread", group: "app" },
   { id: "nextThread", label: "keys.nextThread", group: "app" },
   { id: "find", label: "keys.find", group: "thread" },
+  { id: "previousTurn", label: "keys.previousTurn", group: "thread" },
+  { id: "nextTurn", label: "keys.nextTurn", group: "thread" },
   { id: "changes", label: "keys.changes", group: "thread" },
   { id: "rawLog", label: "keys.rawLog", group: "thread" },
   { id: "focusComposer", label: "keys.focusComposer", group: "composer" },
@@ -47,6 +51,10 @@ export function defaultBinding(id: CommandId): string {
       return "mod+b";
     case "find":
       return "mod+f";
+    case "previousTurn":
+      return "alt+shift+arrowup";
+    case "nextTurn":
+      return "alt+shift+arrowdown";
     case "previousThread":
       return "alt+arrowup";
     case "nextThread":

@@ -44,6 +44,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `threads.close` | `ThreadIdParams` | `Empty` | Unsubscribes. Does not stop the agent. |
 | `threads.items` | `ThreadItemsParams` | `ThreadItemsResult` | Older page. |
 | `threads.find` | `ThreadFindParams` | `ThreadFindResult` | Literal, case-insensitive find over the user and agent messages of one thread, including history the client has not loaded yet. Returns the matching item IDs and ordinals, oldest first, with an occurrence count each. |
+| `threads.turns` | `ThreadIdParams` | `ThreadTurnsResult` | Every user turn of one thread, oldest first, including history the client has not loaded yet: the user message ID and ordinal, the start of its text, and the start of the turn's last agent message. Feeds the turn rail and previous/next turn. |
 | `threads.start` | `ThreadStartParams` | `ThreadResult` | Creates the native session, sends the first message, subscribes. |
 | `threads.fork` | `ThreadForkParams` | `ThreadResult` | Forks an idle native session and subscribes to the new one. The new session reports its own effective options. A checkpoint requires native support. |
 | `threads.send` | `ThreadSendParams` | `Empty` | Resumes the native session if needed. During a running turn: steers when the agent supports it, otherwise queues. |

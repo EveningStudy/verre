@@ -660,6 +660,10 @@ impl Thread {
         ThreadFindResult { matches }
     }
 
+    pub(crate) fn turns(&self) -> ThreadTurnsResult {
+        self.state.lock().unwrap().turns()
+    }
+
     fn listen(
         self: &Arc<Self>,
         generation: u64,
@@ -2153,6 +2157,46 @@ impl Timeline {
         }
     }
 
+    /// The user turns of the whole thread with short previews.
+    pub(crate) fn turns(&self) -> ThreadTurnsResult {
+        const PREVIEW: usize = 160;
+        let preview = |text: &str| -> String {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            match text.char_indices().nth(PREVIEW) {
+                Some((at, _)) => format!("{}…", &text[..at]),
+                None => text,
+            }
+        };
+        let mut turns: Vec<ThreadTurn> = Vec::new();
+        for item in &self.items {
+            match &item.kind {
+                ItemKind::UserMessage { content } => {
+                    let text = content
+                        .iter()
+                        .filter_map(|block| match block {
+                            ContentBlock::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    turns.push(ThreadTurn {
+                        item_id: item.id.clone(),
+                        ordinal: item.ordinal,
+                        prompt: preview(&text),
+                        reply: None,
+                    });
+                }
+                ItemKind::AgentMessage { text, .. } if !text.trim().is_empty() => {
+                    if let Some(turn) = turns.last_mut() {
+                        turn.reply = Some(preview(text));
+                    }
+                }
+                _ => {}
+            }
+        }
+        ThreadTurnsResult { turns }
+    }
+
     fn update_status(&mut self) {
         if self.status != ThreadStatus::Error {
             self.summary.unseen_failure_id = None;
@@ -2429,6 +2473,24 @@ mod tests {
         assert!(!state.store_behind(&store(&["first"])));
         assert!(state.merge_history(complete.items).is_empty());
     }
+    #[test]
+    fn turns_list_each_prompt_with_its_last_answer() {
+        let mut state = Timeline::new(new_summary("codex", "t1", "t1".into(), None));
+        state.item(user("u1", Some("turn-1"), "  first\n question  "));
+        state.item(assistant("a1", Some("turn-1"), "thinking out loud"));
+        state.item(assistant("a2", Some("turn-1"), "final answer"));
+        state.item(user("u2", Some("turn-2"), &"long ".repeat(60)));
+        let turns = state.turns().turns;
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].item_id, "u1");
+        assert_eq!(turns[0].prompt, "first question");
+        assert_eq!(turns[0].reply.as_deref(), Some("final answer"));
+        assert!(turns[0].ordinal < turns[1].ordinal);
+        assert_eq!(turns[1].reply, None);
+        assert_eq!(turns[1].prompt.chars().count(), 161);
+        assert!(turns[1].prompt.ends_with('…'));
+    }
+
     #[test]
     fn history_user_message_reuses_live_local_id() {
         let mut state = Timeline::new(new_summary("codex", "t1", "t1".into(), None));

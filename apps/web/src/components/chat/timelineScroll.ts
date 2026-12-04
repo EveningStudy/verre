@@ -117,6 +117,24 @@ export function findRowByItemId(scroller: HTMLElement, itemId: string): HTMLElem
   return null;
 }
 
+/** The first item id of the first and last rows the scroller shows. */
+export function visibleRowRange(scroller: HTMLElement): { top: string; bottom: string } | null {
+  const box = scroller.getBoundingClientRect();
+  let top: string | null = null;
+  let bottom: string | null = null;
+  for (const row of scroller.querySelectorAll<HTMLElement>("[data-row-id]")) {
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom <= box.top + 4) continue;
+    if (rect.top >= box.bottom - 4) break;
+    const rawId = row.dataset.rowId;
+    if (!rawId) continue;
+    const itemId = rawId.startsWith("group:") ? rawId.slice(6) : rawId;
+    top ??= itemId;
+    bottom = itemId;
+  }
+  return top && bottom ? { top, bottom } : null;
+}
+
 export function captureVisibleAnchor(scroller: HTMLElement): VisibleAnchor | null {
   const rows = scroller.querySelectorAll<HTMLElement>("[data-row-id]");
   if (rows.length === 0) return null;

@@ -438,6 +438,29 @@ pub struct ThreadFindResult {
     pub matches: Vec<ThreadFindMatch>,
 }
 
+/// One user turn of a thread, for navigating long conversations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadTurn {
+    /// The user message that starts the turn.
+    pub item_id: String,
+    #[ts(type = "number")]
+    pub ordinal: u64,
+    /// The start of the user's text.
+    pub prompt: String,
+    /// The start of the turn's last agent message.
+    pub reply: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadTurnsResult {
+    /// Oldest first, including history the client has not loaded yet.
+    pub turns: Vec<ThreadTurn>,
+}
+
 /// Create a native session and send the first message. `content` goes to the agent unchanged.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
