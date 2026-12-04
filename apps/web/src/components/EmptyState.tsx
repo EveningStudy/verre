@@ -1,7 +1,8 @@
 import { SquarePenIcon } from "lucide-react";
 import { useT } from "~/i18n";
 import { actions } from "~/state/store";
-import { cn, isMac } from "~/lib/utils";
+import { formatShortcut, useBinding } from "~/lib/keyboard";
+import { cn } from "~/lib/utils";
 import { MobileSidebarButton, useSidebarCollapsed } from "./Shell";
 import { Button } from "./ui/button";
 import { Kbd } from "./ui/primitives";
@@ -10,6 +11,7 @@ import { useHeaderChromeClass, useIntegratedTitleBar, useWindowDragProps } from 
 
 export function EmptyState() {
   const t = useT();
+  const palette = formatShortcut(useBinding("palette"));
   const collapsed = useSidebarCollapsed();
   const integrated = useIntegratedTitleBar();
   const drag = useWindowDragProps();
@@ -30,7 +32,7 @@ export function EmptyState() {
             {t("sidebar.newThread")}
           </Button>
           <span className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
-            {t("sidebar.search")} <Kbd>{isMac ? "⌘K" : "Ctrl K"}</Kbd>
+            {t("sidebar.search")} {palette ? <Kbd>{palette}</Kbd> : null}
           </span>
         </div>
       </div>

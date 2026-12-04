@@ -34,7 +34,8 @@ import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRe
 import type { AppInfo, Project, ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { normalizePathKey as normalize, relativeTime } from "~/lib/format";
-import { cn, copyText, isMac } from "~/lib/utils";
+import { ariaShortcut, formatShortcut, useBinding } from "~/lib/keyboard";
+import { cn, copyText } from "~/lib/utils";
 import { RpcFailure } from "~/api/protocol";
 import { type SidebarScope, setSidebarGroupOpen, setSidebarScope, THREAD_SOURCES, usePrefs } from "~/state/prefs";
 import { actions, compareActive, hasUnseenFailure, hiddenProjectKeys, isActiveRootThread, isCatalogStub, needsThreadAttention, useIsLocalDesktop, useStore } from "~/state/store";
@@ -1013,6 +1014,8 @@ function FilterMenu() {
 
 export function SidebarContent() {
   const t = useT();
+  const sidebarKey = useBinding("sidebar");
+  const paletteKey = useBinding("palette");
   const now = useNow(30_000);
   const drag = useWindowDragProps();
   const chromeClass = useHeaderChromeClass("sidebar");
@@ -1419,7 +1422,7 @@ export function SidebarContent() {
         <div {...drag} className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 ps-4 pe-2", chromeClass)}>
           <VerreMark className="size-4.5" />
           <span className="ms-1 flex-1 truncate font-medium text-sm tracking-tight">{t("app.name")}</span>
-          <Tip label={`${t("sidebar.collapse")} · ${isMac ? "⌘B" : "Ctrl B"}`}>
+          <Tip label={sidebarKey ? `${t("sidebar.collapse")} · ${formatShortcut(sidebarKey)}` : t("sidebar.collapse")}>
             <Button size="icon-xs" variant="ghost-muted" aria-label={t("sidebar.collapse")} className="max-md:hidden" onClick={actions.toggleSidebar}>
               <PanelLeftCloseIcon />
             </Button>
@@ -1427,10 +1430,10 @@ export function SidebarContent() {
         </div>
         <div className="flex shrink-0 flex-col gap-1 px-2 pb-2">
           <div className="flex items-center gap-1 pointer-coarse:gap-1.5">
-            <Tip label={`${t("sidebar.search")} · ${isMac ? "⌘K" : "Ctrl K"}`} side="bottom">
+            <Tip label={paletteKey ? `${t("sidebar.search")} · ${formatShortcut(paletteKey)}` : t("sidebar.search")} side="bottom">
               <button
                 type="button"
-                aria-keyshortcuts={isMac ? "Meta+K" : "Control+K"}
+                aria-keyshortcuts={ariaShortcut(paletteKey)}
                 onClick={() => useStore.setState({ paletteOpen: true })}
                 className={cn(
                   rowBase,

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useT } from "~/i18n";
 import { getDesktopChrome } from "~/lib/desktopChrome";
 import { samePath } from "~/lib/format";
+import { binding, type CommandId, formatShortcut, isBareShortcut, matchesShortcut, useBinding } from "~/lib/keyboard";
 import { cn, isMac, overlayOpen } from "~/lib/utils";
 import { clampSidebarWidth, SIDEBAR_DEFAULT, SIDEBAR_MIN, setSidebarCollapsed, setSidebarWidth, setUiZoom, usePrefs } from "~/state/prefs";
 import { actions, useStore } from "~/state/store";
@@ -27,6 +28,7 @@ export function useSidebarCollapsed() {
 export function MobileSidebarButton({ className }: { className?: string }) {
   const t = useT();
   const collapsed = useSidebarCollapsed();
+  const shortcut = formatShortcut(useBinding("sidebar"));
   return (
     <>
       <Button
@@ -39,7 +41,7 @@ export function MobileSidebarButton({ className }: { className?: string }) {
         <PanelLeftIcon />
       </Button>
       {collapsed ? (
-        <Tip label={`${t("sidebar.expand")} · ${isMac ? "⌘B" : "Ctrl B"}`} side="bottom">
+        <Tip label={shortcut ? `${t("sidebar.expand")} · ${shortcut}` : t("sidebar.expand")} side="bottom">
           <Button size="icon-sm" variant="ghost" className={cn("-ms-1.5 max-md:hidden", className)} aria-label={t("sidebar.expand")} onClick={actions.toggleSidebar}>
             <PanelLeftOpenIcon />
           </Button>
@@ -175,29 +177,31 @@ export function Shell() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return;
+      if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
       const state = useStore.getState();
-      if ((event.metaKey || event.ctrlKey) && !event.altKey) {
-        const key = event.key.toLowerCase();
-        if (key === "k") {
-          event.preventDefault();
-          useStore.setState((current) => ({ paletteOpen: !current.paletteOpen }));
-          return;
-        }
-        if (!event.shiftKey && key === "f" && state.route.view === "thread" && !state.paletteOpen) {
-          event.preventDefault();
+      const threadId = state.route.view === "thread" ? state.route.threadId : null;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      const typing = !!target?.closest("input, textarea, select, [contenteditable='true']");
+      const inComposer = !!target?.matches("textarea[data-composer]");
+      const run = (id: CommandId, action: () => void, available = true) => {
+        const shortcut = binding(id);
+        if (!available || !matchesShortcut(event, shortcut)) return false;
+        if (isBareShortcut(shortcut) && (id === "stop" ? !inComposer : typing)) return false;
+        event.preventDefault();
+        action();
+        return true;
+      };
+      const summary = threadId ? (state.open[threadId]?.summary ?? state.threads[threadId]) : undefined;
+      const running = summary?.status === "running" || summary?.status === "awaiting_input";
+      const quiet = !overlayOpen() && !state.paletteOpen;
+      if (
+        run("palette", () => useStore.setState((current) => ({ paletteOpen: !current.paletteOpen }))) ||
+        run("find", () => {
           const selected = window.getSelection()?.toString().trim();
-          actions.openFind(state.route.threadId, selected && selected.length <= 200 && !/[\r\n]/.test(selected) ? selected : undefined);
-          return;
-        }
-        if (!event.shiftKey && key === "b") {
-          event.preventDefault();
-          actions.toggleSidebar();
-          return;
-        }
-        if (!event.shiftKey && key === "n") {
-          event.preventDefault();
-          const summary = state.route.view === "thread" ? (state.threads[state.route.threadId] ?? state.open[state.route.threadId]?.summary) : undefined;
+          actions.openFind(threadId!, selected && selected.length <= 200 && !/[\r\n]/.test(selected) ? selected : undefined);
+        }, !!threadId && !state.paletteOpen) ||
+        run("sidebar", () => actions.toggleSidebar()) ||
+        run("newThread", () => {
           const rawCwd = summary?.cwd?.trim() ? summary.cwd : null;
           const known = rawCwd ? state.projects.find((project) => samePath(project.path, rawCwd)) : undefined;
           const cwd =
@@ -205,39 +209,35 @@ export function Shell() {
               ? (known?.path ?? rawCwd)
               : null;
           actions.navigate({ view: "new", projectPath: cwd, agentId: null });
-          return;
-        }
-        if (event.shiftKey && state.route.view === "thread" && (key === "d" || key === "l")) {
-          event.preventDefault();
-          if (key === "d") actions.toggleChangesDrawer();
-          else actions.toggleRawDrawer();
-          return;
-        }
-        if (getDesktopChrome().chrome !== "web") {
-          if (event.key === "=" || event.key === "+") {
-            event.preventDefault();
-            setUiZoom(usePrefs.getState().uiZoom + 0.1);
-            return;
-          }
-          if (event.key === "-" || event.key === "_") {
-            event.preventDefault();
-            setUiZoom(usePrefs.getState().uiZoom - 0.1);
-            return;
-          }
-          if (!event.shiftKey && event.key === "0") {
-            event.preventDefault();
-            setUiZoom(1);
-            return;
-          }
-        }
+        }) ||
+        run("changes", () => actions.toggleChangesDrawer(), !!threadId) ||
+        run("rawLog", () => actions.toggleRawDrawer(), !!threadId) ||
+        run("previousThread", () => actions.cycleThread(-1), quiet && !(event.target instanceof HTMLSelectElement)) ||
+        run("nextThread", () => actions.cycleThread(1), quiet && !(event.target instanceof HTMLSelectElement)) ||
+        run("focusComposer", () => document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus(), quiet) ||
+        run("stop", () => void actions.interrupt(threadId!), !!threadId && running && quiet)
+      ) {
         return;
       }
-      if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && !overlayOpen() && !(event.target instanceof HTMLSelectElement)) {
-        if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (mod && !event.altKey && getDesktopChrome().chrome !== "web") {
+        if (event.key === "=" || event.key === "+") {
           event.preventDefault();
-          actions.cycleThread(event.key === "ArrowDown" ? 1 : -1);
+          setUiZoom(usePrefs.getState().uiZoom + 0.1);
           return;
         }
+        if (event.key === "-" || event.key === "_") {
+          event.preventDefault();
+          setUiZoom(usePrefs.getState().uiZoom - 0.1);
+          return;
+        }
+        if (!event.shiftKey && event.key === "0") {
+          event.preventDefault();
+          setUiZoom(1);
+          return;
+        }
+      }
+      if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && quiet && !(event.target instanceof HTMLSelectElement)) {
         const digit = /^Digit([1-9])$/.exec(event.code)?.[1];
         if (digit) {
           event.preventDefault();
@@ -245,7 +245,7 @@ export function Shell() {
           return;
         }
       }
-      if (event.key === "Escape" && !event.defaultPrevented && state.rightDrawer && !state.paletteOpen && !state.mobileSidebarOpen && !overlayOpen()) {
+      if (event.key === "Escape" && state.rightDrawer && !state.paletteOpen && !state.mobileSidebarOpen && !overlayOpen()) {
         actions.closeDrawer();
       }
     };

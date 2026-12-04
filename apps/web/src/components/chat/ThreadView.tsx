@@ -26,7 +26,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ContentBlock, ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { basename, tildePath } from "~/lib/format";
-import { cn, copyText, isMac } from "~/lib/utils";
+import { formatShortcut, useBinding } from "~/lib/keyboard";
+import { cn, copyText } from "~/lib/utils";
 import { type OpenThread, actions, useIsLocalDesktop, useStore } from "~/state/store";
 import { rememberAgentOption, usePrefs } from "~/state/prefs";
 import { toast } from "~/state/toast";
@@ -112,8 +113,6 @@ export function ThreadView({ threadId }: { threadId: string }) {
   );
 }
 
-const rawLogShortcut = isMac ? "⌘⇧L" : "Ctrl+Shift+L";
-const changesShortcut = isMac ? "⌘⇧D" : "Ctrl Shift D";
 
 function editable(target: EventTarget | null) {
   if (!(target instanceof HTMLElement)) return null;
@@ -253,6 +252,7 @@ function SubSessionsPill({ summary }: { summary: ThreadSummary }) {
 
 function ChangesPill({ threadId, cwd }: { threadId: string; cwd: string | null }) {
   const t = useT();
+  const changesShortcut = formatShortcut(useBinding("changes"));
   const status = useStore((s) => (cwd ? s.gitStatus[cwd] : undefined));
   const edited = useEditedFiles(threadId);
   const active = useStore((s) => s.rightDrawer?.kind === "changes");
@@ -263,7 +263,7 @@ function ChangesPill({ threadId, cwd }: { threadId: string; cwd: string | null }
   const additions = fromGit ? git.reduce((sum, file) => sum + (file.additions ?? 0), 0) : edited.reduce((sum, file) => sum + file.additions, 0);
   const deletions = fromGit ? git.reduce((sum, file) => sum + (file.deletions ?? 0), 0) : edited.reduce((sum, file) => sum + file.deletions, 0);
   return (
-    <Tip label={`${t("changes.pill", { n: count })} · ${changesShortcut}`}>
+    <Tip label={changesShortcut ? `${t("changes.pill", { n: count })} · ${changesShortcut}` : t("changes.pill", { n: count })}>
       <Button
         size="xs"
         variant="ghost-muted"
@@ -312,6 +312,7 @@ function OpenMenu({ cwd }: { cwd: string }) {
 
 function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; threadId: string }) {
   const t = useT();
+  const rawLogShortcut = formatShortcut(useBinding("rawLog"));
   const summary = useStore((s) => s.threads[threadId] ?? s.open[threadId]?.summary)!;
   const agent = useStore((s) => s.agents.find((a) => a.id === summary.agentId));
   const home = useStore((s) => s.app?.homeDir);
@@ -462,7 +463,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
             <MenuItem onClick={actions.openRawDrawer}>
               <ScrollTextIcon />
               {t("thread.rawLog")}
-              <kbd className="ms-auto font-sans text-xs text-muted-foreground">{rawLogShortcut}</kbd>
+              {rawLogShortcut ? <kbd className="ms-auto font-sans text-xs text-muted-foreground">{rawLogShortcut}</kbd> : null}
             </MenuItem>
             {parent ? (
               <MenuItem onClick={() => actions.navigate({ view: "thread", threadId: parent.id })}>

@@ -4,6 +4,7 @@ import { client } from "~/api/client";
 import type { VoiceModelInfo } from "~/api/types";
 import { type Translate, useT } from "~/i18n";
 import { type RecordingSession, startRecording } from "~/lib/audioRecorder";
+import { binding, formatShortcut, matchesCommand, releasesShortcut, useBinding } from "~/lib/keyboard";
 import { cn, isMac, overlayOpen } from "~/lib/utils";
 import { actions, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
@@ -33,12 +34,6 @@ export function voiceModelDescription(t: Translate, model: Pick<VoiceModelInfo, 
 }
 
 const HOLD_MS = 300;
-const shortcutLabel = isMac ? "⌘⇧M" : "Ctrl Shift M";
-
-function isShortcut(event: KeyboardEvent) {
-  const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-  return mod && event.shiftKey && !event.altKey && event.code === "KeyM";
-}
 
 function formatClock(seconds: number) {
   const mins = Math.floor(seconds / 60);
@@ -54,6 +49,7 @@ export function VoiceButton({
   onTranscript: (text: string) => void;
 }) {
   const t = useT();
+  const shortcutLabel = formatShortcut(useBinding("voiceHold"));
   const voice = useStore((s) => s.voice);
   const progress = useStore((s) => s.voiceProgress);
   const localDesktop = useIsLocalDesktop();
@@ -258,12 +254,12 @@ export function VoiceButton({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!isShortcut(event) || event.isComposing) return;
+      if (!matchesCommand(event, "voiceHold") || event.isComposing) return;
       event.preventDefault();
       if (!event.repeat && !overlayOpen()) pressRef.current(true);
     };
     const onKeyUp = (event: KeyboardEvent) => {
-      if (holdRef.current?.key && (event.code === "KeyM" || ["Shift", "Control", "Meta"].includes(event.key))) releaseRef.current();
+      if (holdRef.current?.key && releasesShortcut(event, binding("voiceHold"))) releaseRef.current();
     };
     const onBlur = () => {
       if (holdRef.current) releaseRef.current();
@@ -340,7 +336,7 @@ export function VoiceButton({
 
   if (ready || phase === "starting") {
     return (
-      <Tip label={`${t("voice.dictate")} · ${shortcutLabel}`}>
+      <Tip label={shortcutLabel ? `${t("voice.dictate")} · ${shortcutLabel}` : t("voice.dictate")}>
         <button
           type="button"
           disabled={disabled || phase === "starting"}

@@ -5,7 +5,8 @@ import { client } from "~/api/client";
 import type { SearchHit, ThreadSummary } from "~/api/types";
 import { ensureLocale, loadedTranslations, useT } from "~/i18n";
 import { relativeTime, samePath } from "~/lib/format";
-import { cn, isMac } from "~/lib/utils";
+import { binding, formatShortcut } from "~/lib/keyboard";
+import { cn } from "~/lib/utils";
 import { setTheme, setThemeId, usePrefs } from "~/state/prefs";
 import { BUILT_IN_THEMES, type BuiltInTheme, type CustomTheme, resolveTheme } from "~/styles/themes";
 import { actions, isCatalogStub, isExcludedCodexThread, useHiddenFilter, useStore } from "~/state/store";
@@ -199,7 +200,7 @@ export function CommandPalette() {
         key: "new",
         icon: <SquarePenIcon className="size-4 text-muted-foreground" />,
         title: t("sidebar.newThread"),
-        meta: isMac ? "⌘N" : "Ctrl N",
+        meta: formatShortcut(binding("newThread")) || undefined,
         run: () => {
           close();
           actions.navigate({ view: "new", projectPath: null, agentId: null });
@@ -209,7 +210,7 @@ export function CommandPalette() {
         key: "sidebar",
         icon: <PanelLeftIcon className="size-4 text-muted-foreground" />,
         title: t("sidebar.toggle"),
-        meta: isMac ? "⌘B" : "Ctrl B",
+        meta: formatShortcut(binding("sidebar")) || undefined,
         run: () => {
           actions.toggleSidebar();
           close();

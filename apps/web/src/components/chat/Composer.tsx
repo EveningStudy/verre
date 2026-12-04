@@ -5,6 +5,7 @@ import type { AgentInfo, ConfigOption, ContentBlock, MentionKind, MentionTarget,
 import { useT } from "~/i18n";
 import { basename, formatTokens } from "~/lib/format";
 import { getDesktopChrome, listenFileDrops, pickSystemFiles } from "~/lib/desktopChrome";
+import { sendsMessage } from "~/lib/keyboard";
 import { cn } from "~/lib/utils";
 import { usePrefs } from "~/state/prefs";
 import { type DraftAttachment, actions, emptyDraft, nextAttachmentId, useStore } from "~/state/store";
@@ -671,7 +672,7 @@ export function Composer(props: ComposerProps) {
               setTrigger(null);
               return;
             }
-            if (event.key === "Enter" && !event.shiftKey) {
+            if (sendsMessage(event, usePrefs.getState().sendKey, draft)) {
               event.preventDefault();
               void submit();
             }
