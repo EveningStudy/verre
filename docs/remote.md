@@ -76,7 +76,7 @@ Over Tailscale Serve or your own HTTPS proxy, a phone can install Verre as an ap
 
 - The icon opens the same paired session in Chrome. On iPhone and iPad the home-screen app keeps its own storage, so pair it once more from inside the app.
 - Over the plain-HTTP local network connection, browsers only add a shortcut that opens in the browser.
-- On a laptop, Chrome and Edge install the same page as an app (**⋮ → Install** or the install icon in the address bar), with its own window and push notifications. The desktop app runs its own core and is not meant as a client for another host.
+- On a laptop, Chrome and Edge install the same page as an app (**⋮ → Install** or the install icon in the address bar), with its own window and push notifications. The desktop app runs its own core and cannot connect to another host yet.
 
 ### Notifications on the phone
 
