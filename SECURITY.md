@@ -67,14 +67,15 @@ Paired remote browsers share the UI over HTTPS with strict host-only guards:
   or interrupt turns, answer approvals/questions, inspect raw logs, view
   read-only Git status/diff/worktrees and file previews (capped at 256 KiB text /
   4 MiB raster image) **only inside known project roots**, save that device's
-  own UI preferences, turn push notifications on or off for itself, and revoke
-  its own pairing.
-- **Desktop-only (blocked remotely)**: browsing or reading outside known
-  project roots, `projects.add` / `projects.remove`, `settings.update`,
+  own UI preferences, turn push notifications on or off for itself, revoke
+  its own pairing, and remove a manually added project that has no sessions
+  (`projects.remove`, which only narrows what remote devices can reach).
+- **Host-only (blocked remotely)**: browsing or reading outside known
+  project roots, `projects.add`, `settings.update`,
   `agents.authenticate`, `workspace.openExternal`, `voice.install` /
-  `voice.uninstall`, `remote.set` / `remote.createPairing`, `app.notify`, and
-  `app.setBadge`. `settings.get` masks all agent environment variable values as
-  `***`.
+  `voice.uninstall`, `remote.set` / `remote.createPairing`, `app.notify`,
+  `app.setBadge`, and `app.installUpdate`. `settings.get` masks all agent
+  environment variable values as `***`.
 
 ## Reporting a vulnerability
 

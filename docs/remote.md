@@ -1,8 +1,8 @@
 # Remote access
 
-The computer running Verre hosts every agent session. Open **Settings → Remote access** on the host and pick a connection method. Paired browsers can browse threads, send or steer prompts, answer approval requests, and view read-only diffs and files inside known project folders.
+The computer running Verre hosts every agent session. Open **Settings → Remote access** on the host and pick a connection method. Paired browsers can browse threads, send or steer prompts, answer approval requests, view read-only diffs and files inside known project folders, and remove a manually added project that has no sessions.
 
-Host-only actions (adding or removing projects, changing settings, running agent sign-in, opening external apps, voice model setup, and managing pairings) stay restricted to the computer running Verre. See [SECURITY.md](../SECURITY.md) for the full boundary list.
+Host-only actions (adding projects, changing settings, running agent sign-in, opening external apps, voice model setup, and managing pairings) stay restricted to the computer running Verre. On a headless host, do them [through an SSH tunnel](#managing-a-headless-host). See [SECURITY.md](../SECURITY.md) for the full boundary list.
 
 ## Basics
 
@@ -60,12 +60,23 @@ The Linux CLI on the Releases page is statically linked (`verre-cli-linux-x64`, 
 
 To keep the desktop app on a fixed loopback port across restarts, set `"port": 47600` in `~/.verre/config.json`. Desktop launches start with remote access turned off; once you click **Start** again with the same URL, already paired devices reconnect.
 
-## On the phone's home screen
+## Managing a headless host
+
+A browser on the host's own loopback address counts as the computer running Verre, so an SSH tunnel to the port given to `verre serve --port` gives a laptop the host-only actions as well:
+
+```sh
+ssh -L 47600:127.0.0.1:47600 you@host
+```
+
+Then open the link that `verre serve` printed at startup (`http://127.0.0.1:47600/#token=…`) in the laptop's browser; with a different local port, change only the port. The token stays the same across restarts, so a service manager's log keeps a working copy. Treat the link like a password: it grants full local access.
+
+## Installing it as an app
 
 Over Tailscale Serve or your own HTTPS proxy, a phone can install Verre as an app that opens full screen without the browser bar: in Safari tap **Share → Add to Home Screen**; in Chrome on Android tap **⋮ → Add to Home screen** (or **Install app**).
 
 - The icon opens the same paired session in Chrome. On iPhone and iPad the home-screen app keeps its own storage, so pair it once more from inside the app.
 - Over the plain-HTTP local network connection, browsers only add a shortcut that opens in the browser.
+- On a laptop, Chrome and Edge install the same page as an app (**⋮ → Install** or the install icon in the address bar), with its own window and push notifications. The desktop app runs its own core and is not meant as a client for another host.
 
 ### Notifications on the phone
 

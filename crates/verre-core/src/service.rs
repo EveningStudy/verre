@@ -1521,10 +1521,10 @@ impl Core {
         self.project_changed(&path)
     }
 
+    /// Takes the path exactly as `projects.list` reports it, so a paired device's request never
+    /// makes the host touch a path it does not already list.
     pub(crate) fn remove_project(&self, params: ProjectAddParams) -> Result<()> {
-        let path = files::normalize(Path::new(&params.path))
-            .to_string_lossy()
-            .into_owned();
+        let path = params.path;
         let project = self
             .projects()?
             .into_iter()

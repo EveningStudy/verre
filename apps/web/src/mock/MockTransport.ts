@@ -639,7 +639,6 @@ export class MockTransport implements Transport {
       return project;
     },
     "projects.remove": (params) => {
-      this.desktopOnly();
       const index = this.projects.findIndex((p) => p.path === params.path);
       if (index < 0) throw new RpcFailure("not_found", "Unknown project");
       if ([...this.threads.values()].some((t) => t.summary.cwd === params.path)) return {};

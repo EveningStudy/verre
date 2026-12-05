@@ -36,7 +36,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `agents.options` | `AgentOptionsParams` | `AgentOptionsResult` | Options and slash commands for a new thread, from Verre's versioned cache of the native options. A response with `needsSession: true` may contain partial options. An explicit `prepare: true` refreshes the options and may prepare the session that the next start will use. |
 | `projects.list` | `Empty` | `ProjectsResult` | Includes hidden projects. Missing directories sort last. |
 | `projects.add` | `ProjectAddParams` | `Project` | Desktop client only. Adds a folder to Verre's list. |
-| `projects.remove` | `ProjectAddParams` | `Empty` | Desktop client only. Removes a manually added folder. Projects discovered from sessions can only be hidden. |
+| `projects.remove` | `ProjectAddParams` | `Empty` | Removes a manually added folder that no session points at; paired devices may call it, since it only narrows what they reach. Projects discovered from sessions can only be hidden. |
 | `projects.update` | `ProjectUpdateParams` | `Project` | Verre-local name, pin, hide. |
 | `threads.list` | `ThreadsListParams` | `ThreadsListResult` | Newest first, paged. Linked children appear when `includeChildren` is true or `parentId` is supplied. Automated/internal sessions (`internal: true`) are omitted unless `includeInternal` is true. |
 | `threads.active` | `{}` | `ThreadsListResult` | Running root threads, roots awaiting input, and attached roots with an unreviewed failure, independent of history filters and pagination. |
@@ -94,7 +94,8 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 - `thread.completed`: the native runtime confirmed a live turn ended with a normal stop reason. Emitted once per turn and never inferred from history, idle status, or startup events. Carries `{ thread: ThreadSummary }` and reaches all connections.
 - `threads.upserted` / `threads.removed`: the thread list changed (new session, title, status, link, history refresh). Sent to every connection.
 - `agents.changed`: a single agent with a newly observed official rate-limit snapshot. The core also broadcasts the updated agent list via `agents.updated`.
-- `agents.updated`, `projects.updated`, `index.progress`, `remote.updated`, `app.navigate`, `voice.progress`, `update.progress`.
+- `agents.updated`, `projects.updated`, `index.progress`, `remote.updated`, `voice.progress`, `update.progress`.
+- `app.navigate`: the desktop shell asks its window to show a thread, for example after a notification click. Only local clients receive it.
 - `app.resync`: replace cached lists and snapshots of open threads after a history replacement or missed events.
 
 Listings and searches use the local index immediately. During a rebuild its initial results can be incomplete. `index.progress` reports a scan per agent. `done` means the scan ended, including sessions whose transcripts require sign-in. `threads.upserted` carries newly indexed summaries and changes to links. Open history threads receive item events as their native transcripts change.

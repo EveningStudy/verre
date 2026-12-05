@@ -332,6 +332,7 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
     let transport = if client.remote() { "remote" } else { "local" };
     let presence = state.core.presence_join(client.device_key());
     connection.presence = Some(presence.id());
+    connection.remote = client.remote();
     let mut requests = tokio::task::JoinSet::new();
     let mut pending_opens = HashMap::new();
     let invalidated = client.invalidated(&state, state.auth.changes());

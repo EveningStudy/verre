@@ -103,7 +103,8 @@ pub enum ServerEvent {
     },
     #[serde(rename = "remote.updated")]
     RemoteUpdated { status: RemoteStatus },
-    /// Local desktop shell request to focus a specific thread (e.g. notification click).
+    /// Local desktop shell request to focus a specific thread (e.g. notification click). Only
+    /// local clients receive it; paired devices stay where they are.
     #[serde(rename = "app.navigate")]
     AppNavigate { thread_id: String },
     /// Download and install progress for the on-demand local voice engine.

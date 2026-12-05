@@ -25,6 +25,8 @@ pub(super) struct Connection {
     pub(super) hello: bool,
     /// Set on the socket's own connection, so `app.presence` knows which client it describes.
     pub(super) presence: Option<u64>,
+    /// A paired device does not follow the desktop shell to the thread of a clicked notification.
+    pub(super) remote: bool,
     subscriptions: HashMap<String, Subscription>,
 }
 
@@ -97,7 +99,7 @@ fn client_message_key(
 
 impl Connection {
     pub(super) fn accepts(&mut self, event: &ServerEvent) -> bool {
-        if !self.hello {
+        if !self.hello || (self.remote && matches!(event, ServerEvent::AppNavigate { .. })) {
             return false;
         }
         if let ServerEvent::Thread { thread_id, seq, .. } = event {
@@ -223,7 +225,6 @@ async fn call(
             output(core.add_project(parse(params)?)?)
         }
         "projects.remove" => {
-            client.desktop()?;
             core.remove_project(parse(params)?)?;
             empty()
         }

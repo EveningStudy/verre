@@ -283,6 +283,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         .unwrap(),
     );
     std::env::set_var("VERRE_TEST_TAILSCALE_PORT", marker_port.to_string());
+    let navigator = core.clone();
     let server = Server::bind(core, Some(0)).await.unwrap();
     std::env::set_var("PATH", paths);
     let addr = server.address();
@@ -557,6 +558,34 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
             "unauthorized"
         );
     }
+    let spare = path.join("spare-project");
+    fs::create_dir(&spare).unwrap();
+    navigator.emit_navigate("fake:clicked".into());
+    drop(navigator);
+    let added = first.call("projects.add", json!({"path": spare})).await["path"].clone();
+    let listed = |projects: &Value| {
+        projects["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|project| project["path"] == added)
+    };
+    let navigated = first
+        .take_event(|frame| frame["event"] == "app.navigate")
+        .await;
+    assert_eq!(navigated["data"]["threadId"], "fake:clicked");
+    // Events arrive in order, so the remote device has passed the navigation once it sees the project.
+    remote
+        .take_event(|frame| frame["event"] == "projects.updated" && listed(&frame["data"]))
+        .await;
+    assert!(!remote
+        .events
+        .iter()
+        .any(|frame| frame["event"] == "app.navigate"));
+    assert!(listed(&first.call("projects.list", json!({})).await));
+    remote.call("projects.remove", json!({"path": added})).await;
+    assert!(!listed(&first.call("projects.list", json!({})).await));
+    fs::remove_dir(&spare).unwrap();
     assert!(remote.call("fs.list", json!({"path": cwd})).await["parent"].is_null());
     assert_eq!(
         remote
@@ -1462,6 +1491,20 @@ impl Client {
 
     async fn thread_event(&mut self, id: &str) -> (u64, Value) {
         self.until_event(id, |_| true).await
+    }
+
+    /// Takes the first matching event and leaves the others queued for later steps.
+    async fn take_event(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
+        if let Some(index) = self.events.iter().position(&predicate) {
+            return self.events.remove(index).unwrap();
+        }
+        loop {
+            let frame = self.recv().await;
+            if predicate(&frame) {
+                return frame;
+            }
+            self.events.push_back(frame);
+        }
     }
 
     async fn until_agent_auth(&mut self, state: &str) {
