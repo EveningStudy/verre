@@ -93,13 +93,14 @@ export function OptionPicker({
   onChange,
   defaultValue,
   disabled,
-  compact,
+  iconOnly,
 }: {
   option: ConfigOption;
   onChange: (value: string) => void;
   defaultValue?: string;
   disabled?: boolean;
-  compact?: boolean;
+  /** A narrow composer shows the setting by its icon; the name and value stay in the tooltip. */
+  iconOnly?: boolean;
 }) {
   const t = useT();
   const choices = useMemo(() => prepare(option), [option]);
@@ -112,19 +113,20 @@ export function OptionPicker({
   const tooltip = description ? `${option.name}: ${label} — ${description}` : `${option.name}: ${label}`;
   const triggerClass = cn(
     composerControlClass,
-    "min-w-0 shrink",
-    option.category === "model"
-      ? "min-w-[5.5rem] max-w-[13rem]"
-      : option.category === "thought_level"
-        ? "max-w-[7.5rem]"
-        : "max-w-[10rem] @min-[44rem]:max-w-[12rem] @max-[32rem]:px-1.5",
+    iconOnly
+      ? "px-1.5"
+      : option.category === "model"
+        ? "min-w-0 shrink min-w-[5.5rem] max-w-[13rem]"
+        : option.category === "thought_level"
+          ? "min-w-0 shrink max-w-[7.5rem]"
+          : "min-w-0 shrink max-w-[10rem] @min-[44rem]:max-w-[12rem] @max-[32rem]:px-1.5",
     danger && "text-foreground [&_svg:not([class*='text-'])]:text-warning-foreground",
     emphasized && "text-foreground [&_svg:not([class*='text-'])]:text-foreground/80",
   );
   const trigger = (
     <>
-      {option.category !== "model" || compact || danger ? <Icon /> : null}
-      <span className={cn("min-w-0 max-w-44 truncate", !current && "text-muted-foreground")}>{label}</span>
+      {option.category !== "model" || danger || iconOnly ? <Icon /> : null}
+      {iconOnly ? null : <span className={cn("min-w-0 max-w-44 truncate", !current && "text-muted-foreground")}>{label}</span>}
       <ChevronDownIcon className="-me-1 size-3 shrink-0 opacity-70" />
     </>
   );

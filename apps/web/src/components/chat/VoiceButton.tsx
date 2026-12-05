@@ -291,6 +291,9 @@ export function VoiceButton({
   const ready = !!voice?.ready;
   const activeModel = voice?.models?.find((model) => model.id === voice.activeModelId);
   const percent = progress && progress.totalBytes > 0 ? Math.min(100, Math.round((progress.downloadedBytes / progress.totalBytes) * 100)) : 0;
+  // Voice is set up on the computer running Verre, so elsewhere the button waits until it works.
+  const installable = localDesktop && voice?.supported !== false;
+  if (phase === "idle" && !ready && !installing && !installable) return null;
 
   if (phase === "recording") {
     return (

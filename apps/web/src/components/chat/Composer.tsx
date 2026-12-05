@@ -15,6 +15,7 @@ import { Spinner } from "../ui/primitives";
 import { OptionPicker, composerControlClass, isDangerChoice } from "./OptionPicker";
 import { RateLimitBadge, type UsageTone, rateLimitSource, usageChipClass, usageValueClass } from "./RateLimits";
 import { VoiceButton } from "./VoiceButton";
+import { useComposerFit } from "./composerFit";
 
 /** `@` offers files and the agent's own mention targets, such as Codex skills. */
 type Trigger = { kind: "mention" | "command"; query: string; start: number; end: number };
@@ -94,6 +95,10 @@ function readImage(file: File): Promise<Omit<DraftAttachment, "id">> {
 
 /** Orders composer options into fixed canonical slots across every agent:
  * model -> thinking level -> primary mode -> approval policy -> active danger. Remaining options go to overflow. */
+function dangerActive(option: ConfigOption) {
+  return option.choices.some((choice) => choice.value === option.currentValue && isDangerChoice(option, choice));
+}
+
 export function partitionOptions(options: ConfigOption[]) {
   const primary: ConfigOption[] = [];
   const seen = new Set<string>();
@@ -111,9 +116,7 @@ export function partitionOptions(options: ConfigOption[]) {
   push(primaryMode);
   push(approvalMode);
   for (const option of options) {
-    if (option.choices.some((choice) => choice.value === option.currentValue && isDangerChoice(option, choice))) {
-      push(option);
-    }
+    if (dangerActive(option)) push(option);
   }
 
   const remaining = options.filter((option) => !seen.has(option.id));
@@ -451,6 +454,28 @@ export function Composer(props: ComposerProps) {
   };
 
   const { primary, extra } = useMemo(() => partitionOptions(props.options), [props.options]);
+  const slotsRef = useRef<HTMLDivElement>(null);
+  const probeRef = useRef<HTMLDivElement>(null);
+  const fit = useComposerFit(
+    slotsRef,
+    probeRef,
+    primary.map((option) => ({ id: option.id, model: option.category === "model", danger: dangerActive(option) })),
+    extra.length > 0,
+  );
+  const overflow = [...primary.filter((_, index) => fit.hidden.has(index)), ...extra];
+  const overflowKey = overflow.map((option) => option.id).join("\n");
+  const [moreOpen, setMoreOpen] = useState(false);
+  useEffect(() => {
+    // A setting that leaves the open menu, such as a mode switched to skip approvals, takes the
+    // keyboard focus with it; the message box takes it over, as it does after the add menu.
+    if (!moreOpen) return;
+    const active = document.activeElement;
+    if (overflow.length > 0 && active && active !== document.body) return;
+    setMoreOpen(false);
+    textareaRef.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overflowKey]);
+  const iconProbe = primary.find((option) => option.category !== "model") ?? primary[0];
   const showStop = !!props.running && !!props.onStop;
   const contextUsed = props.usage?.lastTurn?.contextUsed ?? props.usage?.lastTurn?.input ?? null;
   const contextWindow = props.usage?.lastTurn?.contextWindow ?? props.usage?.total?.contextWindow ?? null;
@@ -680,7 +705,7 @@ export function Composer(props: ComposerProps) {
           className="block max-h-[calc(var(--verre-viewport-height,100dvh)*0.4)] min-h-[3.25rem] w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-base leading-relaxed text-foreground outline-none placeholder:text-placeholder disabled:cursor-not-allowed sm:text-sm"
         />
         <div className="flex items-end gap-1.5 px-2 pt-1 pb-2">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-0.5 gap-y-1">
+          <div className="flex min-w-0 flex-1 items-center gap-x-0.5">
             <Menu>
               <Tip label={t("composer.add")}>
                 <MenuTrigger disabled={props.readOnly} className={cn(composerControlClass, "px-1.5")} aria-label={t("composer.add")}>
@@ -712,40 +737,59 @@ export function Composer(props: ComposerProps) {
               </MenuPopup>
             </Menu>
             {props.leading}
-            {primary.map((option) => (
-              <OptionPicker
-                key={option.id}
-                option={option}
-                defaultValue={props.defaultOptions?.[option.id]}
-                compact={option.category !== "model"}
-                disabled={props.readOnly}
-                onChange={(value) => props.onOptionChange(option.id, value)}
-              />
-            ))}
-            {extra.length > 0 ? (
-              <Popover>
-                <Tip label={t("composer.moreOptions")}>
-                  <PopoverTrigger disabled={props.readOnly} className={cn(composerControlClass, "px-1.5")} aria-label={t("composer.moreOptions")}>
-                    <SlidersHorizontalIcon />
-                  </PopoverTrigger>
-                </Tip>
-                <PopoverPopup side="top" align="start" className="w-80 p-1.5">
-                  {extra.map((option) => (
-                    <div key={option.id} className="flex min-w-0 items-center justify-between gap-3 rounded-md ps-2">
-                      <span className="min-w-0 truncate text-sm text-muted-foreground" title={option.description ?? option.name}>
-                        {option.name}
-                      </span>
-                      <OptionPicker
-                        option={option}
-                        defaultValue={props.defaultOptions?.[option.id]}
-                        disabled={props.readOnly}
-                        onChange={(value) => props.onOptionChange(option.id, value)}
-                      />
-                    </div>
-                  ))}
-                </PopoverPopup>
-              </Popover>
-            ) : null}
+            <div ref={slotsRef} className={cn("flex min-w-0 flex-1 items-center gap-x-0.5", fit.wrap && "flex-wrap gap-y-1")}>
+              {primary.map((option, index) =>
+                fit.hidden.has(index) ? null : (
+                  <OptionPicker
+                    key={option.id}
+                    option={option}
+                    defaultValue={props.defaultOptions?.[option.id]}
+                    iconOnly={fit.iconOnly.has(index)}
+                    disabled={props.readOnly}
+                    onChange={(value) => props.onOptionChange(option.id, value)}
+                  />
+                ),
+              )}
+              {overflow.length > 0 ? (
+                <Popover open={moreOpen} onOpenChange={setMoreOpen}>
+                  <Tip label={t("composer.moreOptions")}>
+                    <PopoverTrigger disabled={props.readOnly} className={cn(composerControlClass, "px-1.5")} aria-label={t("composer.moreOptions")}>
+                      <SlidersHorizontalIcon />
+                    </PopoverTrigger>
+                  </Tip>
+                  <PopoverPopup side="top" align="start" className="w-80 p-1.5">
+                    {overflow.map((option) => (
+                      <div key={option.id} className="flex min-w-0 items-center justify-between gap-3 rounded-md ps-2">
+                        <span className="min-w-0 truncate text-sm text-muted-foreground" title={option.description ?? option.name}>
+                          {option.name}
+                        </span>
+                        <OptionPicker
+                          option={option}
+                          defaultValue={props.defaultOptions?.[option.id]}
+                          disabled={props.readOnly}
+                          onChange={(value) => props.onOptionChange(option.id, value)}
+                        />
+                      </div>
+                    ))}
+                  </PopoverPopup>
+                </Popover>
+              ) : null}
+            </div>
+            <div ref={probeRef} aria-hidden inert className="pointer-events-none invisible absolute top-0 left-0 flex w-max items-center">
+              {primary.map((option) => (
+                <span key={option.id} data-probe="option" className="flex">
+                  <OptionPicker option={option} defaultValue={props.defaultOptions?.[option.id]} disabled onChange={() => undefined} />
+                </span>
+              ))}
+              {iconProbe ? (
+                <span data-probe="icon" className="flex">
+                  <OptionPicker option={iconProbe} iconOnly disabled onChange={() => undefined} />
+                </span>
+              ) : null}
+              <span data-probe="more" className={cn(composerControlClass, "px-1.5")}>
+                <SlidersHorizontalIcon />
+              </span>
+            </div>
           </div>
           <input
             ref={fileInputRef}
