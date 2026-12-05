@@ -21,6 +21,8 @@ use crate::mapping::{array, timestamp};
 pub struct QuotaCommand {
     pub args: &'static [&'static str],
     pub parse: fn(&Value) -> Vec<RateLimit>,
+    #[cfg(windows)]
+    windows_env: &'static [(&'static str, &'static str)],
 }
 
 impl QuotaCommand {
@@ -28,6 +30,8 @@ impl QuotaCommand {
     pub const ANTIGRAVITY: Self = Self {
         args: &["usage", "--json"],
         parse: antigravity_usage,
+        #[cfg(windows)]
+        windows_env: &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
     };
 }
 
@@ -65,6 +69,13 @@ impl QuotaReader {
         }
         let mut spec = spec.clone();
         spec.args = self.command.args.iter().map(Into::into).collect();
+        #[cfg(windows)]
+        spec.env.extend(
+            self.command
+                .windows_env
+                .iter()
+                .map(|&(key, value)| (key.into(), value.into())),
+        );
         let reading = run(spec).await.and_then(|output| {
             let limits = (self.command.parse)(&serde_json::from_str(output.trim()).ok()?);
             let observed = SystemTime::now()

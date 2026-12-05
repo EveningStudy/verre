@@ -28,15 +28,22 @@ fn main() {
     match env::args().nth(1).as_deref() {
         Some("--agent") => fake(env::args().nth(2).as_deref().unwrap_or_default()),
         Some("--version") => println!("fake-acp 1.0"),
-        Some("usage") if env::args().nth(2).as_deref() == Some("--json") => println!(
-            "{}",
-            json!({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
+        Some("usage") if env::args().nth(2).as_deref() == Some("--json") => {
+            #[cfg(windows)]
+            assert_eq!(
+                env::var("AGY_CLI_DISABLE_AUTO_UPDATE").as_deref(),
+                Ok("true")
+            );
+            println!(
+                "{}",
+                json!({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
                 {"name": "Fake Models", "buckets": [
                     {"window": "5h", "remaining_fraction": 0.25, "reset_time": "2030-01-01T00:00:00Z"},
                     {"window": "weekly", "remaining_fraction": 0.9, "reset_time": "2030-01-05T00:00:00Z"}
                 ]}
-            ]}}})
-        ),
+                ]}}})
+            )
+        }
         Some("auth") if env::args().nth(2).as_deref() == Some("status") => {
             if env::var_os("VERRE_FAKE_DEVIN_LOGGED_IN").is_some() {
                 println!("Logged in");
@@ -1315,6 +1322,9 @@ async fn antigravity_turbo_mode() {
 async fn native_quota_command() {
     let mut spec = SpawnSpec::new(env::current_exe().unwrap());
     spec.args = vec!["--agent".into(), "dynamic-options".into()];
+    #[cfg(windows)]
+    spec.env
+        .insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "false".into());
     let plain = AcpAgent::new("plain", "Plain ACP", spec.clone());
     assert!(plain.info().await.rate_limits.is_empty());
     plain.shutdown().await;
