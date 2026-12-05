@@ -196,6 +196,72 @@ function routeToUrl(route: Route) {
   return `${path}${search ? `?${search}` : ""}`;
 }
 
+/** Kept by the browser rather than with the synced preferences: it changes on every thread switch,
+ * and each tab would otherwise send its whole preference snapshot to the core just to record it. */
+const LAST_THREAD_KEY = "verre:last-thread";
+/** The thread reopened at launch until it has loaded once. */
+let resumedThreadId: string | null = null;
+/** Set when the app launched in a hidden window; the thread is reopened once someone looks, so a
+ * login launch does not wake its agent. */
+let deferredResume: string | null = null;
+
+function storedLastThread() {
+  try {
+    return localStorage.getItem(LAST_THREAD_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** A launch at the root reopens the thread this browser had open last. The fragment stays: the
+ * sign-in token and pairing code are read from it after the store is created. */
+function launchRoute(): Route {
+  const route = routeFromLocation();
+  const last = storedLastThread();
+  if (route.view !== "empty" || !last) return route;
+  if (document.hidden) {
+    deferredResume = last;
+    document.addEventListener("visibilitychange", resumeDeferred);
+    return route;
+  }
+  resumedThreadId = last;
+  const resumed: Route = { view: "thread", threadId: last };
+  history.replaceState(null, "", `${routeToUrl(resumed)}${location.hash}`);
+  return resumed;
+}
+
+function resumeDeferred() {
+  if (document.hidden) return;
+  document.removeEventListener("visibilitychange", resumeDeferred);
+  const threadId = deferredResume;
+  deferredResume = null;
+  if (!threadId || get().route.view !== "empty") return;
+  resumedThreadId = threadId;
+  actions.navigate({ view: "thread", threadId }, true);
+}
+
+function rememberRoute(route: Route) {
+  deferredResume = null;
+  if (route.view === "settings") return;
+  const threadId = route.view === "thread" ? route.threadId : null;
+  if (resumedThreadId !== threadId) resumedThreadId = null;
+  try {
+    if (threadId) localStorage.setItem(LAST_THREAD_KEY, threadId);
+    else localStorage.removeItem(LAST_THREAD_KEY);
+  } catch {
+    // Without persistent storage every launch starts at the start page.
+  }
+}
+
+/** A thread reopened at launch that no longer exists gives way to the start page without an error. */
+function abandonResume(threadId: string, error: unknown) {
+  if (resumedThreadId !== threadId || !(error instanceof RpcFailure && error.code === "not_found")) return false;
+  resumedThreadId = null;
+  const route = get().route;
+  if (route.view === "thread" && route.threadId === threadId) actions.navigate({ view: "empty" }, true);
+  return true;
+}
+
 function initialDrawer(panel: string | null): RightDrawer | null {
   if (panel === "raw") return { kind: "raw" };
   if (panel === "changes") return { kind: "changes" };
@@ -214,7 +280,7 @@ export const useStore = create<State>(() => ({
   threadsLoaded: false,
   open: {},
   remote: null,
-  route: routeFromLocation(),
+  route: launchRoute(),
   filters: sanitizeFilters(getPrefs().filters),
   projectExpanded: getPrefs().projectExpanded ?? {},
   rightDrawer: initialDrawer(new URLSearchParams(location.search).get("panel")),
@@ -699,6 +765,10 @@ export function startSync() {
   if (started) return;
   started = true;
   useStore.subscribe(syncBadge);
+  useStore.subscribe((state, previous) => {
+    if (state.route !== previous.route) rememberRoute(state.route);
+  });
+  if (get().route.view === "thread") rememberRoute(get().route);
   const unlock = () => unlockNotificationAudio();
   window.addEventListener("pointerdown", unlock, { once: true, passive: true });
   window.addEventListener("keydown", unlock, { once: true, passive: true });
@@ -1049,6 +1119,7 @@ export const actions = {
       .request("threads.open", { threadId, limit: 200 })
       .then((result) => {
         if (generations.get(threadId) !== generation) return;
+        if (resumedThreadId === threadId) resumedThreadId = null;
         if (closeAfterOpen.has(threadId)) {
           closeAfterOpen.delete(threadId);
           void client().request("threads.close", { threadId }).catch(() => undefined);
@@ -1075,7 +1146,7 @@ export const actions = {
         if (result.thread.childCount > 0) void loadChildren(threadId).catch(() => undefined);
       })
       .catch((error) => {
-        toast.error(errorMessage(error));
+        if (generations.get(threadId) !== generation || !abandonResume(threadId, error)) toast.error(errorMessage(error));
         throw error;
       })
       .finally(() => {

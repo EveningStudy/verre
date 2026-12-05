@@ -203,7 +203,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function capture(name, path, view, actions = []) {
   const lang = path.includes("lang=") ? "" : "&lang=en";
   const url = `http://127.0.0.1:${port}${path}${path.includes("?") ? "&" : "?"}mock=1${lang}`;
-  const { targetId } = await cdp("Target.createTarget", { url: "about:blank" });
+  // A fresh context per shot keeps remembered preferences, such as the last thread, from leaking into the next shot.
+  const { browserContextId } = await cdp("Target.createBrowserContext");
+  const { targetId } = await cdp("Target.createTarget", { url: "about:blank", browserContextId });
   const { sessionId } = await cdp("Target.attachToTarget", { targetId, flatten: true });
   try {
     await cdp("Page.enable", {}, sessionId);
@@ -236,7 +238,7 @@ async function capture(name, path, view, actions = []) {
   } catch (error) {
     console.log(`✗ ${name}: ${error.message}`);
   } finally {
-    await cdp("Target.closeTarget", { targetId }).catch(() => undefined);
+    await cdp("Target.disposeBrowserContext", { browserContextId }).catch(() => undefined);
   }
 }
 
