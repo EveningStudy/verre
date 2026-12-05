@@ -455,7 +455,7 @@ export const ko: Record<MessageKey, string> = {
   "history.rewindUnavailable": "이 메시지에 사용할 수 있는 파일 체크포인트가 없습니다.",
   "history.rewindNoFiles": "변경될 파일이 없습니다.",
   "history.rewindFileList": "복원할 파일 ({n})",
-  "history.rewindSkipped": "다음 링크는 건너뜁니다:",
+  "history.rewoundSkipped": "경로에 링크가 있어 안전하게 복원할 수 없는 파일은 그대로 두었습니다({n}개).",
   "history.rewindConfirm": "파일 되돌리기",
   "history.rewound": "파일을 되돌렸습니다",
   "drawer.children": "연결된 세션 ({n})",

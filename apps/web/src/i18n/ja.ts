@@ -455,7 +455,7 @@ export const ja: Record<MessageKey, string> = {
   "history.rewindUnavailable": "このメッセージには利用可能なファイルチェックポイントがありません。",
   "history.rewindNoFiles": "変更されるファイルはありません。",
   "history.rewindFileList": "復元するファイル ({n})",
-  "history.rewindSkipped": "次のリンクはスキップされます:",
+  "history.rewoundSkipped": "パスにリンクがあり安全に復元できないファイルは、そのままにしました（{n} 件）。",
   "history.rewindConfirm": "ファイルを戻す",
   "history.rewound": "ファイルを戻しました",
   "drawer.children": "リンク済みセッション ({n})",

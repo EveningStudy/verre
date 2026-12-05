@@ -455,7 +455,7 @@ export const zhHant: Record<MessageKey, string> = {
   "history.rewindUnavailable": "此訊息沒有可用的檔案檢查點。",
   "history.rewindNoFiles": "沒有檔案會變更。",
   "history.rewindFileList": "將還原的檔案（{n}）",
-  "history.rewindSkipped": "以下連結將會略過：",
+  "history.rewoundSkipped": "部分檔案的路徑上有連結，還原不安全，已維持原狀（{n} 個）。",
   "history.rewindConfirm": "回溯檔案",
   "history.rewound": "檔案已回溯",
   "drawer.children": "關聯工作階段（{n}）",

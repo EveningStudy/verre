@@ -455,7 +455,7 @@ export const es: Record<MessageKey, string> = {
   "history.rewindUnavailable": "No hay punto de control de archivos disponible para este mensaje.",
   "history.rewindNoFiles": "No cambiaría ningún archivo.",
   "history.rewindFileList": "Archivos a restaurar ({n})",
-  "history.rewindSkipped": "Se omitirán estos enlaces:",
+  "history.rewoundSkipped": "Algunos archivos se dejaron como estaban porque un enlace en su ruta hacía inseguro restaurarlos ({n}).",
   "history.rewindConfirm": "Revertir archivos",
   "history.rewound": "Archivos revertidos",
   "drawer.children": "Sesiones vinculadas ({n})",

@@ -146,6 +146,71 @@ async fn native_stream_permission_queue_and_resume() {
 }
 
 #[tokio::test]
+#[ignore = "Uses installed Claude Code and sends one short prompt to Haiku"]
+async fn native_file_rewind() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let scratch = root.join(".orchestra/smoke");
+    fs::create_dir_all(&scratch).unwrap();
+    let cwd = tempfile::Builder::new()
+        .prefix("claude-rewind-")
+        .tempdir_in(scratch)
+        .unwrap();
+    let probe = cwd.path().join("rewind-probe.txt");
+    let agent = ClaudeAgent::default();
+    let (sink, mut events) = unbounded_channel();
+    let session = agent
+        .start(
+            StartRequest {
+                cwd: cwd.path().to_path_buf(),
+                content: prompt("Use the Write tool once to create rewind-probe.txt containing OK in the current directory, then reply with exactly: DONE"),
+                options: BTreeMap::from([
+                    ("model".into(), "haiku".into()),
+                    ("mode".into(), "acceptEdits".into()),
+                ]),
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+    let mut checkpoint = None;
+    while let Some(event) = next(&mut events).await {
+        match event {
+            SessionEvent::Closed { error } => panic!("Claude closed early: {error:?}"),
+            SessionEvent::Item(item) => match item.kind {
+                ItemKind::UserMessage { .. } => checkpoint = Some(item.id),
+                ItemKind::TurnEnd { .. } => break,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    println!("native session: {}", session.native_id());
+    assert!(probe.exists(), "Claude did not write the probe file");
+    let checkpoint = checkpoint.expect("no user message id");
+    let preview = session.rewind_files(&checkpoint, true).await.unwrap();
+    println!("preview: {preview:?}");
+    assert!(preview.can_rewind && preview.skipped_links == 0);
+    assert!(preview
+        .files_changed
+        .iter()
+        .any(|file| file.ends_with("rewind-probe.txt")));
+    let applied = session.rewind_files(&checkpoint, false).await.unwrap();
+    println!("applied: {applied:?}");
+    for row in session.wire_log().snapshot() {
+        if row.text.contains("canRewind") {
+            println!("{:?} {}", row.direction, row.text);
+        }
+    }
+    session.detach().await;
+    assert!(applied.can_rewind && applied.error.is_none());
+    assert_eq!(applied.skipped_links, 0);
+    assert!(!probe.exists(), "the rewind left the probe file in place");
+}
+
+#[tokio::test]
 #[ignore = "Reads real Claude Code history; sends no prompts"]
 async fn native_history() {
     let agent = ClaudeAgent::default();

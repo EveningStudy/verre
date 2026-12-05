@@ -455,7 +455,7 @@ export const de: Record<MessageKey, string> = {
   "history.rewindUnavailable": "Für diese Nachricht ist kein Datei-Checkpoint verfügbar.",
   "history.rewindNoFiles": "Keine Dateien würden geändert.",
   "history.rewindFileList": "Wiederherzustellende Dateien ({n})",
-  "history.rewindSkipped": "Diese Links werden übersprungen:",
+  "history.rewoundSkipped": "Einige Dateien blieben unverändert, weil ein Link in ihrem Pfad die Wiederherstellung unsicher macht ({n}).",
   "history.rewindConfirm": "Dateien zurückspulen",
   "history.rewound": "Dateien zurückgespult",
   "drawer.children": "Verknüpfte Sitzungen ({n})",

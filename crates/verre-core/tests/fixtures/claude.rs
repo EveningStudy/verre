@@ -70,7 +70,7 @@ pub async fn exercise() {
         result,
         json!({
             "canRewind": true, "dryRun": true, "error": null, "filesChanged": ["tracked.rs"],
-            "insertions": 2, "deletions": null, "skippedLinks": []
+            "insertions": 2, "deletions": null, "skippedLinks": 0
         })
     );
     assert_eq!(
@@ -80,7 +80,7 @@ pub async fn exercise() {
     let result = client.call("threads.rewindFiles", checkpoint).await;
     assert_eq!(result["canRewind"], true);
     assert_eq!(result["dryRun"], false);
-    assert_eq!(result["skippedLinks"], json!(["escape"]));
+    assert_eq!(result["skippedLinks"], 1);
     client.call("threads.detach", thread.clone()).await;
 
     let options = set_option(&mut client, "effort", "low").await;
@@ -396,7 +396,7 @@ pub fn fake() {
                         json!({"canRewind": true, "filesChanged": ["tracked.rs"], "insertions": 2})
                     }
                     false => {
-                        json!({"canRewind": true, "filesChanged": ["tracked.rs"], "skippedLinks": ["escape"]})
+                        json!({"canRewind": true, "skippedLinks": 1})
                     }
                 }
             }

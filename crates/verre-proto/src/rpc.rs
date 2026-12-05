@@ -561,7 +561,10 @@ pub struct RewindFilesResult {
     pub insertions: Option<u64>,
     #[ts(type = "number | null")]
     pub deletions: Option<u64>,
-    pub skipped_links: Vec<String>,
+    /// How many files the agent left alone because a link made restoring them unsafe.
+    /// Only a real rewind reports it; a preview always says 0.
+    #[ts(type = "number")]
+    pub skipped_links: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

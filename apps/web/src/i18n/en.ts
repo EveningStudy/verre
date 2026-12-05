@@ -453,7 +453,7 @@ export const en = {
   "history.rewindUnavailable": "No file checkpoint is available for this message.",
   "history.rewindNoFiles": "No files would change.",
   "history.rewindFileList": "Files to restore ({n})",
-  "history.rewindSkipped": "These links will be skipped:",
+  "history.rewoundSkipped": "Some files were left as they are because a link in their path made restoring them unsafe ({n}).",
   "history.rewindConfirm": "Rewind files",
   "history.rewound": "Files rewound",
   "drawer.children": "Linked sessions ({n})",

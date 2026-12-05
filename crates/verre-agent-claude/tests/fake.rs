@@ -330,11 +330,11 @@ async fn test() {
     assert_eq!(preview.files_changed, ["file.rs"]);
     assert_eq!(preview.insertions, Some(2));
     assert_eq!(preview.deletions, Some(1));
-    assert!(preview.error.is_none() && preview.skipped_links.is_empty());
+    assert!(preview.error.is_none() && preview.skipped_links == 0);
     let applied = session.rewind_files(checkpoint, false).await.unwrap();
     assert!(applied.can_rewind && !applied.dry_run);
-    assert_eq!(applied.files_changed, ["file.rs"]);
-    assert_eq!(applied.skipped_links, ["unsafe-link"]);
+    assert!(applied.files_changed.is_empty());
+    assert_eq!(applied.skipped_links, 1);
     assert_eq!(applied.insertions, None);
     let unavailable = session.rewind_files(ID, true).await.unwrap();
     assert!(!unavailable.can_rewind && unavailable.dry_run);
@@ -724,7 +724,7 @@ fn fake(args: &[String]) {
                         } else if dry_run {
                             json!({"canRewind": true, "filesChanged": ["file.rs"], "insertions": 2, "deletions": 1})
                         } else {
-                            json!({"canRewind": true, "filesChanged": ["file.rs"], "skippedLinks": ["unsafe-link"]})
+                            json!({"canRewind": true, "skippedLinks": 1})
                         }
                     }
                     _ => panic!("unexpected control request"),

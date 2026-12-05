@@ -674,7 +674,7 @@ export const zh: Record<MessageKey, string> = {
   "history.rewindUnavailable": "此消息没有可用的文件检查点。",
   "history.rewindNoFiles": "没有文件会改变。",
   "history.rewindFileList": "将恢复的文件（{n}）",
-  "history.rewindSkipped": "以下链接将被跳过：",
+  "history.rewoundSkipped": "有些文件的路径上有链接，恢复不安全，已保持原样（{n} 个）。",
   "history.rewindConfirm": "恢复文件",
   "history.rewound": "文件已恢复",
   "update.title": "版本更新",

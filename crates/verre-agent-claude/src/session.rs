@@ -5,7 +5,6 @@ use std::{
     time::Duration,
 };
 
-use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
 use verre_agent_api::{
@@ -25,17 +24,6 @@ use crate::{bad_request, events::Timeline, history, io_error, string, uuid};
 
 const DISABLE_CHECKPOINTING: &str = "CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING";
 const ENABLE_CHECKPOINTING: &str = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING";
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RewindReply {
-    can_rewind: bool,
-    error: Option<String>,
-    files_changed: Option<Vec<String>>,
-    insertions: Option<u64>,
-    deletions: Option<u64>,
-    skipped_links: Option<Vec<String>>,
-}
 
 pub(crate) struct ClaudeSession {
     id: String,
@@ -691,20 +679,34 @@ impl Session for ClaudeSession {
                 Duration::from_secs(30),
             )
             .await?;
-        let reply: RewindReply = serde_json::from_value(reply).map_err(|error| {
-            AgentError::new(
-                ErrorCode::Internal,
-                format!("Invalid Claude rewind result: {error}"),
-            )
-        })?;
+        // A real rewind has already changed the files when Claude answers, so only `canRewind`
+        // decides the outcome and a detail field Verre cannot read is dropped, not reported.
+        let can_rewind = reply
+            .get("canRewind")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| AgentError::new(ErrorCode::Internal, "Invalid Claude rewind result"))?;
+        let files_changed = reply
+            .get("filesChanged")
+            .and_then(Value::as_array)
+            .map(|files| {
+                files
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(RewindFilesResult {
-            can_rewind: reply.can_rewind,
+            can_rewind,
             dry_run,
-            error: reply.error,
-            files_changed: reply.files_changed.unwrap_or_default(),
-            insertions: reply.insertions,
-            deletions: reply.deletions,
-            skipped_links: reply.skipped_links.unwrap_or_default(),
+            error: string(&reply, "error").map(str::to_owned),
+            files_changed,
+            insertions: reply.get("insertions").and_then(Value::as_u64),
+            deletions: reply.get("deletions").and_then(Value::as_u64),
+            skipped_links: reply
+                .get("skippedLinks")
+                .and_then(Value::as_u64)
+                .unwrap_or_default(),
         })
     }
 

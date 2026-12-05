@@ -18,6 +18,8 @@ The handshake carries only `subtype: initialize`. Its reply supplies models, com
 
 On 2.1.330, a prompt-free `--no-session-persistence` probe reported `applied.effort: medium` through `get_settings`. `set_effort` returned an unsupported subtype error, and `set_model` with an `effort` field left the applied effort at `medium`. `apply_flag_settings` with `settings: { "effortLevel": "high" }` changed the session's applied effort to `high`. Verre uses this session-scoped control request while idle. If the CLI reports that the request is unsupported, Verre resumes the idle session with `--effort` and any saved model and permission mode choices. Verre keeps these choices in its thread overlay and passes them when resuming a detached session.
 
+File rewind sends `rewind_files` with `user_message_id` and `dry_run`; checkpoints exist because Verre passes `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=true`. The schema in the 2.1.337 executable answers `{canRewind, error?, filesChanged?, insertions?, deletions?, skippedLinks?}`, where `skippedLinks` is a count of files left alone for link safety. A preview carries the file list and line counts but never `skippedLinks`. A real rewind answers only `canRewind` and `skippedLinks` (0 when nothing was skipped). Verre requires only `canRewind`, because the files have already changed when the reply arrives.
+
 ## Trimmed native wire
 
 IDs below are replaced with placeholders. Hook and initialization payloads are reduced to the fields shown. The markers in brackets summarize data present in the wire.
