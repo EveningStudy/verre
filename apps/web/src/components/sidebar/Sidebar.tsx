@@ -100,13 +100,13 @@ type Heading = "active" | "pinned" | "quick" | "projects";
 
 type SidebarRow =
   | { kind: "project"; key: string; project: Pick<Project, "path" | "name" | "exists" | "pinned" | "hidden">; suffix?: string; count: number; archivable: number; collapsed: boolean; attention: string | null }
-  | { kind: "thread"; key: string; thread: ThreadSummary; context?: string; childrenOpen?: boolean; parentId?: string }
+  | { kind: "thread"; key: string; thread: ThreadSummary; inProject: boolean; context?: string; childrenOpen?: boolean; parentId?: string }
   | { kind: "more"; key: string; path: string; hidden: number; remote: number; expanded: boolean; flat?: boolean }
   | { kind: "section"; key: string; group: SectionGroup; count: number; open: boolean }
   | { kind: "subgroup"; key: string; group: string; count: number; open: boolean }
   | { kind: "heading"; key: string; heading: Heading; count: number }
   | { kind: "loadall"; key: string }
-  | { kind: "empty"; key: string; text: string; nested?: boolean };
+  | { kind: "empty"; key: string; text: string; inProject?: boolean; nested?: boolean };
 
 type SectionGroup = "older" | "missing" | "archived";
 
@@ -269,6 +269,7 @@ const ThreadRow = memo(function ThreadRow({
   thread,
   active,
   now,
+  inProject,
   context,
   childrenOpen,
   onToggleChildren,
@@ -277,6 +278,7 @@ const ThreadRow = memo(function ThreadRow({
   thread: ThreadSummary;
   active: boolean;
   now: number;
+  inProject: boolean;
   context?: string;
   childrenOpen?: boolean;
   onToggleChildren?: (threadId: string) => void;
@@ -307,7 +309,9 @@ const ThreadRow = memo(function ThreadRow({
         title={context ? `${thread.title} · ${thread.cwd ?? context}` : undefined}
         className={cn(
           rowBase,
-          parentId ? "h-9 ps-4 pe-2.5" : "h-9 px-2.5",
+          "h-9 pe-2.5",
+          parentId ? "ps-4" : "ps-2.5",
+          inProject && (parentId ? "ps-6" : "ps-4.5"),
           active
             ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
             : "text-sidebar-foreground hover:bg-sidebar-row-hover data-popup-open:bg-sidebar-row-hover",
@@ -720,7 +724,7 @@ function SubgroupRow({ row, onToggle }: { row: Extract<SidebarRow, { kind: "subg
       type="button"
       aria-expanded={row.open}
       onClick={() => onToggle(row.group, !row.open)}
-      className="flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md ps-3 text-left text-xs text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      className="flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md ps-5 text-left text-xs text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
       <ChevronDownIcon className={cn("size-3 shrink-0 transition-transform", !row.open && "-rotate-90")} />
       <span className="min-w-0 flex-1 truncate">{t("sidebar.automated", { n: row.count })}</span>
@@ -785,6 +789,7 @@ function VirtualRows({
                   thread={row.thread}
                   active={row.thread.id === activeId}
                   now={now}
+                  inProject={row.inProject}
                   context={row.context}
                   childrenOpen={row.childrenOpen}
                   onToggleChildren={row.parentId ? undefined : onToggleChildren}
@@ -801,7 +806,11 @@ function VirtualRows({
               ) : row.kind === "loadall" ? (
                 <LoadAllRow />
               ) : (
-                <div className={cn("flex h-full items-center text-xs text-sidebar-muted-foreground", row.nested ? "ps-10" : "ps-9")}>{row.text}</div>
+                <div className={cn(
+                  "flex h-full items-center text-xs text-sidebar-muted-foreground",
+                  row.nested ? "ps-10" : "ps-9",
+                  row.inProject && (row.nested ? "ps-12" : "ps-11"),
+                )}>{row.text}</div>
               )}
             </div>
           ))}
@@ -840,7 +849,7 @@ function MoreRow({ row, onToggle }: { row: Extract<SidebarRow, { kind: "more" }>
       }}
       className={cn(
         "h-7 w-full rounded-md text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-        row.flat ? "ps-3" : "ps-9",
+        row.flat ? "ps-3" : "ps-11",
       )}
     >
       {!row.expanded && row.hidden > 0
@@ -1226,28 +1235,29 @@ export function SidebarContent() {
     const explicit = (path: string): boolean | undefined => projectExpanded[path] ?? projectExpanded[normalize(path)];
     const activeThread = activeId ? (threads[activeId] ?? openSummary) : undefined;
 
-    const pushThread = (thread: ThreadSummary, prefix: string, context?: string) => {
+    const pushThread = (thread: ThreadSummary, section: "active" | "pinned" | "quick" | "project" | "archived", context?: string) => {
+      const inProject = section === "project";
       const open = thread.childCount > 0 && !!childrenOpen[thread.id];
-      out.push({ kind: "thread", key: `${prefix}:${thread.id}`, thread, context, childrenOpen: open });
+      out.push({ kind: "thread", key: `${section}:${thread.id}`, thread, inProject, context, childrenOpen: open });
       if (!open) return;
       const children = childrenOf.get(thread.id) ?? [];
       if (children.length === 0) {
-        out.push({ kind: "empty", key: `ce:${prefix}:${thread.id}`, text: childrenLoading[thread.id] ? t("common.loading") : t("drawer.noChildren"), nested: true });
+        out.push({ kind: "empty", key: `ce:${section}:${thread.id}`, text: childrenLoading[thread.id] ? t("common.loading") : t("drawer.noChildren"), inProject, nested: true });
       }
-      for (const child of children) out.push({ kind: "thread", key: `c:${prefix}:${thread.id}:${child.id}`, thread: child, parentId: thread.id });
+      for (const child of children) out.push({ kind: "thread", key: `c:${section}:${thread.id}:${child.id}`, thread: child, inProject, parentId: thread.id });
     };
 
     if (groups.attention.length > 0) {
       out.push({ kind: "heading", key: "h:active", heading: "active", count: groups.attention.length });
       for (const thread of groups.attention) {
-        pushThread(thread, "a", isQuickChatFolder(thread.cwd, projects, app) ? t("sidebar.quickChats") : basename(thread.cwd) || undefined);
+        pushThread(thread, "active", isQuickChatFolder(thread.cwd, projects, app) ? t("sidebar.quickChats") : basename(thread.cwd) || undefined);
       }
     }
 
     if (groups.pinnedThreads.length > 0) {
       out.push({ kind: "heading", key: "h:pinned", heading: "pinned", count: groups.pinnedThreads.length });
       for (const thread of groups.pinnedThreads) {
-        pushThread(thread, "pin", isQuickChatFolder(thread.cwd, projects, app) ? t("sidebar.quickChats") : basename(thread.cwd) || undefined);
+        pushThread(thread, "pinned", isQuickChatFolder(thread.cwd, projects, app) ? t("sidebar.quickChats") : basename(thread.cwd) || undefined);
       }
     }
 
@@ -1258,7 +1268,7 @@ export function SidebarContent() {
       const expanded = !!expandedMore[QUICK_KEY];
       const activeIndex = quick.findIndex((thread) => thread.id === activeId);
       const limit = expanded ? quick.length : Math.max(PAGE, activeIndex + 1);
-      for (const thread of quick.slice(0, limit)) pushThread(thread, "q");
+      for (const thread of quick.slice(0, limit)) pushThread(thread, "quick");
       const hidden = quick.length - Math.min(limit, quick.length);
       if (hidden > 0 || expanded) out.push({ kind: "more", key: "m:quick", path: QUICK_KEY, hidden, remote: 0, expanded, flat: true });
     };
@@ -1301,7 +1311,7 @@ export function SidebarContent() {
       const normal = automated.length > 0 ? list.filter((thread) => !thread.internal) : list;
       if (list.length === 0) {
         if (remote > 0) out.push({ kind: "more", key: `m:${project.path}`, path: project.path, hidden: 0, remote, expanded: true });
-        else out.push({ kind: "empty", key: `e:${project.path}`, text: project.exists ? t("sidebar.noThreads") : t("sidebar.missing") });
+        else out.push({ kind: "empty", key: `e:${project.path}`, text: project.exists ? t("sidebar.noThreads") : t("sidebar.missing"), inProject: true });
         return;
       }
       const expanded = !!expandedMore[project.path];
@@ -1309,7 +1319,7 @@ export function SidebarContent() {
       const limit = expanded ? normal.length : Math.max(PAGE, activeIndex + 1);
       for (const thread of normal.slice(0, limit)) {
         const wtInfo = groups.worktreeParent.get(normalize(thread.cwd));
-        pushThread(thread, "t", wtInfo?.label);
+        pushThread(thread, "project", wtInfo?.label);
       }
       const hidden = normal.length - Math.min(limit, normal.length);
       if (hidden > 0 || remote > 0 || expanded) out.push({ kind: "more", key: `m:${project.path}`, path: project.path, hidden, remote, expanded });
@@ -1317,7 +1327,7 @@ export function SidebarContent() {
         const group = `auto:${project.path}`;
         const open = groupsOpen[group] ?? automated.some((thread) => thread.id === activeId);
         out.push({ kind: "subgroup", key: `g:${project.path}`, group, count: automated.length, open });
-        if (open) for (const thread of automated) pushThread(thread, "t");
+        if (open) for (const thread of automated) pushThread(thread, "project");
       }
     };
 
@@ -1385,7 +1395,7 @@ export function SidebarContent() {
         const expanded = !!expandedMore["\u0000archived"];
         const limit = expanded ? groups.archivedShelf.length : Math.max(PAGE * 2, groups.archivedShelf.findIndex((th) => th.id === activeId) + 1);
         for (const thread of groups.archivedShelf.slice(0, limit)) {
-          pushThread(thread, "arch", isQuickChatFolder(thread.cwd, projects, app) ? t("sidebar.quickChats") : basename(thread.cwd) || undefined);
+          pushThread(thread, "archived", isQuickChatFolder(thread.cwd, projects, app) ? t("sidebar.quickChats") : basename(thread.cwd) || undefined);
         }
         const hidden = groups.archivedShelf.length - Math.min(limit, groups.archivedShelf.length);
         if (hidden > 0 || expanded) out.push({ kind: "more", key: "m:archived", path: "\u0000archived", hidden, remote: 0, expanded, flat: true });
