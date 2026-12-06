@@ -1,4 +1,4 @@
-// Monogram derivation and palette adapted from T3 Code (MIT).
+// Palette adapted from T3 Code (MIT).
 import { cn } from "~/lib/utils";
 
 const SINGLE_GLYPH_SCRIPT = /^[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]/u;
@@ -30,20 +30,8 @@ function graphemesOf(text: string): string[] {
 }
 
 export function projectMonogram(name: string): string {
-  const words = name.normalize("NFKC").trim().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
-  const firstWord = words[0];
-  if (!firstWord) return "PR";
-
-  const glyphs = graphemesOf(firstWord);
-  const first = glyphs[0] ?? "P";
-  if (SINGLE_GLYPH_SCRIPT.test(first)) return first;
-  if (words.length === 1 && glyphs.length === 1) return first.toUpperCase();
-
-  const second =
-    glyphs.slice(1).find((glyph) => /\p{N}/u.test(glyph)) ??
-    (words.length > 1 ? graphemesOf(words.at(-1) ?? "")[0] : glyphs.at(-1)) ??
-    first;
-  return graphemesOf(`${first}${second}`.toUpperCase()).slice(0, 2).join("");
+  const firstWord = name.normalize("NFKC").trim().match(/[\p{L}\p{M}\p{N}]+/u)?.[0];
+  return (firstWord ? graphemesOf(firstWord)[0] : undefined)?.toLocaleUpperCase() ?? "P";
 }
 
 export function projectColorClass(name: string): string {
@@ -57,27 +45,19 @@ export function projectColorClass(name: string): string {
 
 export function ProjectMonogram({ name, className }: { name: string; className?: string }) {
   const text = projectMonogram(name);
-  const glyphs = graphemesOf(text);
-  const single = glyphs.length <= 1;
-  const cjk = single && SINGLE_GLYPH_SCRIPT.test(text);
+  const wide = SINGLE_GLYPH_SCRIPT.test(text);
   return (
     <span aria-hidden="true" data-slot="project-monogram" className={cn("inline-flex size-4 shrink-0 items-center justify-center", className)}>
-      <svg
-        viewBox="0 0 16 16"
-        className={cn("mx-0! size-full overflow-hidden rounded-[25%] select-none", projectColorClass(name))}
-        style={{ backgroundColor: "color-mix(in srgb, currentColor 14%, transparent)" }}
-      >
+      <svg viewBox="0 0 16 16" className={cn("mx-0! size-full font-sans select-none", projectColorClass(name))}>
+        <rect width="16" height="16" rx="4.5" fill="currentColor" fillOpacity="0.15" />
         <text
           x="8"
-          y={cjk ? "8.35" : "8.2"}
+          y={wide ? "8.4" : "8.5"}
           textAnchor="middle"
           dominantBaseline="central"
           fill="currentColor"
-          className={cjk ? "font-sans" : "font-mono"}
-          fontSize={cjk ? "9.5" : single ? "9" : "7.5"}
-          fontWeight={cjk ? "600" : "700"}
-          letterSpacing={single ? undefined : "-0.02em"}
-          textRendering="geometricPrecision"
+          fontSize={wide ? "9.5" : "10.5"}
+          fontWeight="600"
         >
           {text}
         </text>
