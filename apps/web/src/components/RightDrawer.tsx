@@ -16,7 +16,7 @@ import { RawLogPanel } from "./RawLogPanel";
 import { Button } from "./ui/button";
 import { Tip } from "./ui/overlay";
 import { Spinner } from "./ui/primitives";
-import { useHeaderChromeClass, useWindowDragProps } from "./WindowChrome";
+import { DrawerHeader } from "./drawer/DrawerHeader";
 
 const MAX_VIEWPORT_SHARE = 0.72;
 
@@ -101,8 +101,6 @@ export function RightDrawer({ threadId }: { threadId: string }) {
 
 function ChildSessionsList({ parentId }: { parentId: string }) {
   const t = useT();
-  const drag = useWindowDragProps();
-  const chromeClass = useHeaderChromeClass("drawer");
   const now = useNow(30_000);
   const threads = useStore((s) => s.threads);
   const parent = useStore((s) => s.threads[parentId] ?? s.open[parentId]?.summary);
@@ -124,7 +122,7 @@ function ChildSessionsList({ parentId }: { parentId: string }) {
 
   return (
     <>
-      <div {...drag} className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 border-b ps-4 pe-2", chromeClass)}>
+      <DrawerHeader>
         <CornerDownRightIcon className="size-4 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate text-sm font-medium">
           {t("drawer.children", { n: Math.max(children.length, parent?.childCount ?? 0) })}
@@ -135,7 +133,7 @@ function ChildSessionsList({ parentId }: { parentId: string }) {
             <XIcon />
           </Button>
         </Tip>
-      </div>
+      </DrawerHeader>
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {children.length === 0 && !loading ? <p className="px-2 py-6 text-center text-sm text-muted-foreground">{t("drawer.noChildren")}</p> : null}
         {children.map((child) => (
@@ -165,8 +163,6 @@ function ChildSessionsList({ parentId }: { parentId: string }) {
 
 function ChildSessionPeek({ threadId, fromParentId }: { threadId: string; fromParentId?: string }) {
   const t = useT();
-  const drag = useWindowDragProps();
-  const chromeClass = useHeaderChromeClass("drawer");
   const summary = useStore((s) => s.threads[threadId] ?? s.open[threadId]?.summary);
   const agentId = summary?.agentId ?? threadId.split(":")[0]!;
 
@@ -177,7 +173,7 @@ function ChildSessionPeek({ threadId, fromParentId }: { threadId: string; fromPa
 
   return (
     <>
-      <div {...drag} className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 border-b ps-2 pe-2", chromeClass)}>
+      <DrawerHeader className="ps-2">
         {fromParentId ? (
           <Tip label={t("drawer.backToList")}>
             <Button size="icon-sm" variant="ghost" aria-label={t("drawer.backToList")} onClick={() => actions.openChildrenDrawer(fromParentId)}>
@@ -187,7 +183,7 @@ function ChildSessionPeek({ threadId, fromParentId }: { threadId: string; fromPa
         ) : (
           <span className="w-2" />
         )}
-        <AgentIcon agentId={agentId} className="size-4" />
+        <AgentIcon agentId={agentId} className="size-4 shrink-0" />
         <span className="min-w-0 flex-1 truncate text-sm font-medium" title={summary?.title}>
           {summary?.title ?? t("drawer.child")}
         </span>
@@ -195,20 +191,21 @@ function ChildSessionPeek({ threadId, fromParentId }: { threadId: string; fromPa
         <Button
           size="xs"
           variant="ghost-muted"
+          aria-label={t("drawer.openFull")}
           onClick={() => {
             actions.closeDrawer();
             actions.navigate({ view: "thread", threadId });
           }}
         >
           <ExternalLinkIcon />
-          <span className="max-sm:hidden">{t("drawer.openFull")}</span>
+          <span className="@max-[17rem]:hidden">{t("drawer.openFull")}</span>
         </Button>
         <Tip label={t("common.close")}>
           <Button size="icon-sm" variant="ghost" aria-label={t("common.close")} onClick={actions.closeDrawer}>
             <XIcon />
           </Button>
         </Tip>
-      </div>
+      </DrawerHeader>
       <Timeline threadId={threadId} />
     </>
   );

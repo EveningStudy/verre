@@ -1,4 +1,4 @@
-import { CodeIcon, CopyIcon, FileIcon, FolderOpenIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { CodeIcon, CopyIcon, EyeIcon, FileIcon, FolderOpenIcon, MoreHorizontalIcon, RefreshCwIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { WorkspaceFileResult } from "~/api/types";
@@ -10,10 +10,9 @@ import { errorMessage, toast } from "~/state/toast";
 import { useHighlighter } from "../chat/highlight";
 import { Markdown } from "../chat/Markdown";
 import { Button } from "../ui/button";
-import { Tip } from "../ui/overlay";
+import { Menu, MenuItem, MenuPopup, MenuTrigger, Tip } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
-import { Segmented } from "../ui/segmented";
-import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
+import { DrawerHeader } from "./DrawerHeader";
 
 const EXECUTABLE = /\.(?:exe|msi|dll|dmg|appimage|so|dylib|pkg|deb|rpm|iso)$/i;
 const PER_LINE_LIMIT = 4000;
@@ -100,8 +99,6 @@ function SourceView({ text, language, line }: { text: string; language: string |
 /** Read-only preview of one workspace file: source with line numbers, rendered Markdown or an image. */
 export function PreviewPanel({ cwd, path, line }: { cwd: string; path: string; line?: number }) {
   const t = useT();
-  const drag = useWindowDragProps();
-  const chromeClass = useHeaderChromeClass("drawer");
   const local = useIsLocalDesktop();
   const [state, setState] = useState<LoadState>({ loading: true });
   const [attempt, setAttempt] = useState(0);
@@ -125,6 +122,16 @@ export function PreviewPanel({ cwd, path, line }: { cwd: string; path: string; l
   const name = basename(path) || path;
   const copyPath = () => void copyText(result?.resolvedPath ?? path).then((ok) => ok && toast.success(t("common.copied")));
   const language = content?.kind === "text" ? (content.language ?? path.split(".").at(-1)) : undefined;
+  const fileActions = [
+    local ? { id: "reveal", label: t("open.reveal"), icon: <FolderOpenIcon />, run: () => void actions.openExternal(cwd, "folder", path) } : null,
+    local && !EXECUTABLE.test(path)
+      ? { id: "editor", label: t("open.editor"), icon: <CodeIcon />, run: () => void actions.openExternal(cwd, "editor", path, line) }
+      : null,
+    { id: "copy", label: t("open.copyFilePath"), icon: <CopyIcon />, run: copyPath },
+  ].filter((action) => action !== null);
+  /** In a narrow drawer the file actions fold into one menu so the bar keeps room for the name. */
+  const foldable = fileActions.length > 1;
+  const rendered = mode === "preview";
 
   useEffect(() => {
     if (isMarkdown && line) setMode("source");
@@ -132,50 +139,62 @@ export function PreviewPanel({ cwd, path, line }: { cwd: string; path: string; l
 
   return (
     <>
-      <div {...drag} className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 border-b ps-4 pe-2", chromeClass)}>
+      <DrawerHeader>
         <FileIcon className="size-4 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate text-sm font-medium" title={result?.resolvedPath ?? path}>
           {name}
         </span>
-        {result ? <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-2xs tabular-nums text-muted-foreground">{formatBytes(result.sizeBytes)}</span> : null}
-        <span className="flex-1" />
-        {isMarkdown ? (
-          <Segmented
-            value={mode}
-            onChange={setMode}
-            label={t("preview.mode")}
-            className="shrink-0 [&>button]:h-6 [&>button]:px-2"
-            options={[
-              { value: "preview", label: t("preview.rendered") },
-              { value: "source", label: t("preview.source") },
-            ]}
-          />
+        {result ? (
+          <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-2xs tabular-nums text-muted-foreground @max-[20rem]:hidden">
+            {formatBytes(result.sizeBytes)}
+          </span>
         ) : null}
-        {local ? (
-          <Tip label={t("open.reveal")}>
-            <Button size="icon-sm" variant="ghost" aria-label={t("open.reveal")} onClick={() => void actions.openExternal(cwd, "folder", path)}>
-              <FolderOpenIcon />
+        <div className="ms-auto flex shrink-0 items-center gap-0.5">
+          {isMarkdown ? (
+            <Tip label={t("preview.rendered")}>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={t("preview.rendered")}
+                aria-pressed={rendered}
+                className={cn(rendered && "bg-accent text-foreground")}
+                onClick={() => setMode(rendered ? "source" : "preview")}
+              >
+                <EyeIcon />
+              </Button>
+            </Tip>
+          ) : null}
+          {fileActions.map((action) => (
+            <Tip key={action.id} label={action.label}>
+              <Button size="icon-sm" variant="ghost" aria-label={action.label} className={cn(foldable && "@max-[16rem]:hidden")} onClick={action.run}>
+                {action.icon}
+              </Button>
+            </Tip>
+          ))}
+          {foldable ? (
+            <Menu>
+              <Tip label={t("thread.more")}>
+                <MenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label={t("thread.more")} className="hidden @max-[16rem]:inline-flex" />}>
+                  <MoreHorizontalIcon />
+                </MenuTrigger>
+              </Tip>
+              <MenuPopup align="end" className="w-56">
+                {fileActions.map((action) => (
+                  <MenuItem key={action.id} onClick={action.run}>
+                    {action.icon}
+                    {action.label}
+                  </MenuItem>
+                ))}
+              </MenuPopup>
+            </Menu>
+          ) : null}
+          <Tip label={t("common.close")}>
+            <Button size="icon-sm" variant="ghost" aria-label={t("common.close")} onClick={actions.closeDrawer}>
+              <XIcon />
             </Button>
           </Tip>
-        ) : null}
-        {local && !EXECUTABLE.test(path) ? (
-          <Tip label={t("open.editor")}>
-            <Button size="icon-sm" variant="ghost" aria-label={t("open.editor")} onClick={() => void actions.openExternal(cwd, "editor", path, line)}>
-              <CodeIcon />
-            </Button>
-          </Tip>
-        ) : null}
-        <Tip label={t("open.copyFilePath")}>
-          <Button size="icon-sm" variant="ghost" aria-label={t("open.copyFilePath")} onClick={copyPath}>
-            <CopyIcon />
-          </Button>
-        </Tip>
-        <Tip label={t("common.close")}>
-          <Button size="icon-sm" variant="ghost" aria-label={t("common.close")} onClick={actions.closeDrawer}>
-            <XIcon />
-          </Button>
-        </Tip>
-      </div>
+        </div>
+      </DrawerHeader>
       <div className="min-h-0 flex-1 overflow-auto">
         {state.loading ? (
           <div className="flex justify-center py-10">

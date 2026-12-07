@@ -12,7 +12,7 @@ import { OpenFileButton } from "../OpenFileButton";
 import { Button } from "../ui/button";
 import { Tip } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
-import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
+import { DrawerHeader } from "./DrawerHeader";
 
 type DiffContent = Extract<ToolContent, { type: "diff" }>;
 
@@ -170,8 +170,6 @@ function Expanded({ children }: { children: React.ReactNode }) {
  * edits when the folder is not a repository. */
 export function ChangesPanel({ threadId }: { threadId: string }) {
   const t = useT();
-  const drag = useWindowDragProps();
-  const chromeClass = useHeaderChromeClass("drawer");
   const cwd = useStore((s) => (s.threads[threadId] ?? s.open[threadId]?.summary)?.cwd ?? null);
   const status = useStore((s) => (cwd ? s.gitStatus[cwd] : undefined));
   const edited = useEditedFiles(threadId);
@@ -213,18 +211,17 @@ export function ChangesPanel({ threadId }: { threadId: string }) {
 
   return (
     <>
-      <div {...drag} className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 border-b ps-4 pe-2", chromeClass)}>
+      <DrawerHeader>
         <FileDiffIcon className="size-4 shrink-0 text-muted-foreground" />
-        <span className="text-sm font-medium">{t("changes.title")}</span>
+        <span className="min-w-0 truncate text-sm font-medium">{t("changes.title")}</span>
         {repo?.branch ? (
-          <span className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground" title={repo.root ?? undefined}>
+          <span className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground @max-[16rem]:hidden" title={repo.root ?? undefined}>
             <GitBranchIcon className="size-3 shrink-0" />
             <span className="truncate font-mono">{repo.branch}</span>
           </span>
         ) : null}
-        <span className="flex-1" />
         <Tip label={t("changes.refresh")}>
-          <Button size="icon-sm" variant="ghost" aria-label={t("changes.refresh")} disabled={!cwd || refreshing} onClick={refresh}>
+          <Button size="icon-sm" variant="ghost" className="ms-auto" aria-label={t("changes.refresh")} disabled={!cwd || refreshing} onClick={refresh}>
             {refreshing ? <Spinner className="size-3.5" /> : <RefreshCwIcon />}
           </Button>
         </Tip>
@@ -233,7 +230,7 @@ export function ChangesPanel({ threadId }: { threadId: string }) {
             <XIcon />
           </Button>
         </Tip>
-      </div>
+      </DrawerHeader>
       <ThreadCwdContext value={openCwd}>
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
           {!cwd ? (
