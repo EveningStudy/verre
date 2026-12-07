@@ -28,7 +28,7 @@ import { useT } from "~/i18n";
 import { basename, tildePath } from "~/lib/format";
 import { formatShortcut, useBinding } from "~/lib/keyboard";
 import { cn, copyText } from "~/lib/utils";
-import { type OpenThread, actions, useIsLocalDesktop, useStore } from "~/state/store";
+import { type OpenThread, actions, canAskSide, useIsLocalDesktop, useStore } from "~/state/store";
 import { rememberAgentOption, usePrefs } from "~/state/prefs";
 import { toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
@@ -515,7 +515,7 @@ function ThreadComposer({ thread }: { thread: OpenThread }) {
   const agentName = agent?.name ?? summary.agentId;
   const running = summary.status === "running" || summary.status === "awaiting_input";
   const [signIn, setSignIn] = useState(false);
-  const sideQuestion = !!agent?.capabilities.sideQuestion && summary.resumable && !thread.commands.some((command) => command.name === "btw");
+  const sideQuestion = useStore((s) => canAskSide(s, thread.summary.id)) && !thread.commands.some((command) => command.name === "btw");
   const commands = useMemo(
     () => (sideQuestion ? [...thread.commands, { name: "btw", description: t("side.command"), inputHint: null }] : thread.commands),
     [sideQuestion, thread.commands, t],

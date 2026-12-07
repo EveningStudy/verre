@@ -30,6 +30,7 @@ import type {
 import { translate } from "~/i18n";
 import { normalizePathKey } from "~/lib/format";
 import { syncPush } from "~/lib/push";
+import { insertBlock } from "~/lib/quote";
 import { randomId } from "~/lib/utils";
 import {
   type NotificationKind,
@@ -146,6 +147,8 @@ interface State {
   drafts: Record<string, Draft>;
   unconfirmedDrafts: Record<string, boolean>;
   sideQuestions: Record<string, SideQuestion[]>;
+  /** Unsent text in each thread's side question box. */
+  sideDrafts: Record<string, string>;
   authLost: boolean;
   /** Cursor of the newest-first list; null when everything is loaded. */
   threadsCursor: string | null;
@@ -290,6 +293,7 @@ export const useStore = create<State>(() => ({
   drafts: {},
   unconfirmedDrafts: {},
   sideQuestions: {},
+  sideDrafts: {},
   authLost: false,
   threadsCursor: null,
   projectCursors: {},
@@ -336,6 +340,12 @@ export function hasUnseenFailure(thread: ThreadSummary) {
 
 export function needsThreadAttention(thread: ThreadSummary) {
   return BUSY.has(thread.status) || hasUnseenFailure(thread);
+}
+
+/** Whether a thread takes side questions right now: a resumable thread whose agent has them. */
+export function canAskSide(state: Pick<State, "threads" | "open" | "agents">, threadId: string) {
+  const summary = state.threads[threadId] ?? state.open[threadId]?.summary;
+  return !!summary?.resumable && !!state.agents.find((agent) => agent.id === summary.agentId)?.capabilities.sideQuestion;
 }
 
 function isThreadVisible(threadId: string) {
@@ -479,9 +489,11 @@ function handleEvent(event: ServerEvent) {
       const version = ++summaryVersion;
       const threads = { ...get().threads };
       const unreadCompleted = { ...get().unreadCompleted };
+      const sideDrafts = { ...get().sideDrafts };
       let unreadChanged = false;
       for (const id of event.data.threadIds) {
         delete threads[id];
+        delete sideDrafts[id];
         summaryUpdatedAt.delete(id);
         summaryRemovedAt.set(id, version);
         if (unreadCompleted[id]) {
@@ -489,7 +501,7 @@ function handleEvent(event: ServerEvent) {
           unreadChanged = true;
         }
       }
-      set(unreadChanged ? { threads, unreadCompleted } : { threads });
+      set(unreadChanged ? { threads, sideDrafts, unreadCompleted } : { threads, sideDrafts });
       if (unreadChanged) saveUnreadCompleted(unreadCompleted);
       break;
     }
@@ -785,7 +797,7 @@ export function startSync() {
           if (get().app?.remoteClient) {
             draftStorageKey = null;
             sendAttempts.clear();
-            set({ authLost: true, drafts: {}, unconfirmedDrafts: {} });
+            set({ authLost: true, drafts: {}, unconfirmedDrafts: {}, sideDrafts: {} });
           } else {
             set({ authLost: true });
           }
@@ -1387,6 +1399,18 @@ export const actions = {
 
   openSideDrawer() {
     set({ rightDrawer: { kind: "side" } });
+  },
+
+  setSideDraft(threadId: string, text: string) {
+    const { [threadId]: _, ...rest } = get().sideDrafts;
+    set({ sideDrafts: text ? { ...rest, [threadId]: text } : rest });
+  },
+
+  /** Adds a quote to the end of the side question box and opens the side panel. */
+  quoteAside(threadId: string, quote: string) {
+    const current = get().sideDrafts[threadId] ?? "";
+    const { text } = insertBlock(current, current.length, current.length, quote);
+    set({ sideDrafts: { ...get().sideDrafts, [threadId]: text }, rightDrawer: { kind: "side" } });
   },
 
   clearSide(threadId: string) {

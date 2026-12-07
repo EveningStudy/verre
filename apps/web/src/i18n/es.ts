@@ -465,6 +465,7 @@ export const es: Record<MessageKey, string> = {
   "side.empty": "Las respuestas usan el contexto de esta conversación y no se añaden a ella.",
   "side.command": "Hacer una pregunta aparte sin interrumpir",
   "side.textOnly": "Las preguntas aparte solo admiten texto.",
+  "selection.quote": "Citar",
   "drawer.backToList": "Volver a sesiones vinculadas",
   "drawer.resize": "Redimensionar panel",
   "drawer.link.exact": "vinculada",

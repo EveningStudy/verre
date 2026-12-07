@@ -465,6 +465,7 @@ export const fr: Record<MessageKey, string> = {
   "side.empty": "Les réponses utilisent le contexte de cette conversation sans s’y ajouter.",
   "side.command": "Poser une question en aparté sans interrompre",
   "side.textOnly": "Les questions en aparté n’acceptent que du texte.",
+  "selection.quote": "Citer",
   "drawer.backToList": "Retour aux sessions liées",
   "drawer.resize": "Redimensionner le panneau",
   "drawer.link.exact": "liée",

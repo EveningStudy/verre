@@ -1,7 +1,7 @@
 import { ArrowUpIcon, CircleAlertIcon, Trash2Icon, XIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { useT } from "~/i18n";
-import { actions, type SideQuestion, useStore } from "~/state/store";
+import { actions, canAskSide, type SideQuestion, useStore } from "~/state/store";
 import { Markdown } from "../chat/Markdown";
 import { Button } from "../ui/button";
 import { Tip } from "../ui/overlay";
@@ -13,17 +13,18 @@ const NONE: SideQuestion[] = [];
 export function SidePanel({ threadId }: { threadId: string }) {
   const t = useT();
   const entries = useStore((s) => s.sideQuestions[threadId] ?? NONE);
-  const supported = useStore((s) => {
-    const summary = s.threads[threadId] ?? s.open[threadId]?.summary;
-    return !!summary?.resumable && !!s.agents.find((agent) => agent.id === summary.agentId)?.capabilities.sideQuestion;
-  });
-  const [text, setText] = useState("");
+  const supported = useStore((s) => canAskSide(s, threadId));
+  const text = useStore((s) => s.sideDrafts[threadId] ?? "");
+  const setText = (value: string) => actions.setSideDraft(threadId, value);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const pending = entries.some((entry) => entry.answer === null && entry.error === null);
 
   useEffect(() => {
-    if (matchMedia("(pointer: fine)").matches) inputRef.current?.focus();
+    const input = inputRef.current;
+    if (!input || !matchMedia("(pointer: fine)").matches) return;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
   }, [threadId]);
 
   useEffect(() => {
@@ -81,6 +82,7 @@ export function SidePanel({ threadId }: { threadId: string }) {
         <div className="flex items-end gap-1.5 rounded-2xl border bg-card/60 p-1.5 focus-within:border-ring/50">
           <textarea
             ref={inputRef}
+            data-side-input={threadId}
             value={text}
             rows={1}
             disabled={!supported}

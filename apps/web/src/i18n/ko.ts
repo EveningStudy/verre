@@ -465,6 +465,7 @@ export const ko: Record<MessageKey, string> = {
   "side.empty": "답변은 이 대화의 맥락을 사용하지만 대화에 추가되지 않습니다.",
   "side.command": "작업을 중단하지 않고 곁 질문하기",
   "side.textOnly": "곁 질문은 텍스트만 지원합니다.",
+  "selection.quote": "인용",
   "drawer.backToList": "연결된 세션 목록으로",
   "drawer.resize": "패널 크기 조절",
   "drawer.link.exact": "연결됨",

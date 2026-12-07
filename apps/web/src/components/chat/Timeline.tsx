@@ -13,6 +13,7 @@ import { Dialog, DialogDescription, DialogPopup, DialogTitle } from "../ui/overl
 import { Spinner } from "../ui/primitives";
 import { ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
 import { AnswerFooter, AgentMessage, NoticeRow, PlanCard, Reasoning, RequestItem, ToolCallRow, TurnEnd, UserMessage } from "./Items";
+import { SelectionActions } from "./SelectionActions";
 import { stripRefTagsToMarkdown } from "./math";
 import { diffStats } from "./ToolDetails";
 import {
@@ -1656,6 +1657,7 @@ function ScrollingTimeline({
           {footer}
         </div>
       </div>
+      {isPrimary ? <SelectionActions threadId={threadId} scrollerRef={scrollerRef} /> : null}
       {isPrimary && railRoom ? (
         <TurnRail turns={turns} view={turnsInView} atEnd={atBottom} onSelect={revealTurn} onWheel={forwardWheel} />
       ) : null}

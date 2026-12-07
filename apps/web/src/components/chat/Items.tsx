@@ -198,7 +198,7 @@ export const UserMessage = memo(function UserMessage({
 
 export const AgentMessage = memo(function AgentMessage({ item }: { item: ItemOf<"agent_message"> }) {
   return (
-    <div data-find-text className="min-w-0 px-0.5 text-sm leading-relaxed text-foreground">
+    <div data-find-text data-quote-source className="min-w-0 px-0.5 text-sm leading-relaxed text-foreground">
       {item.text ? <Markdown text={item.text} className={item.streaming ? "streaming" : undefined} /> : null}
       {item.streaming && !item.text ? <span className="inline-block h-3.5 w-1.5 animate-pulse rounded-[1px] bg-foreground/55" /> : null}
     </div>

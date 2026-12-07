@@ -6,6 +6,7 @@ import { useT } from "~/i18n";
 import { basename, formatTokens } from "~/lib/format";
 import { getDesktopChrome, listenFileDrops, pickSystemFiles } from "~/lib/desktopChrome";
 import { sendsMessage } from "~/lib/keyboard";
+import { insertBlock } from "~/lib/quote";
 import { cn } from "~/lib/utils";
 import { usePrefs } from "~/state/prefs";
 import { type DraftAttachment, actions, emptyDraft, nextAttachmentId, useStore } from "~/state/store";
@@ -129,6 +130,23 @@ export function partitionOptions(options: ConfigOption[]) {
   };
 }
 
+/** Mounted composers by draft key; the newest one for a key takes inserted blocks. */
+const blockInserters = new Map<string, ((block: string) => void)[]>();
+
+/** Puts a block such as a quote into a composer at its caret and focuses it, or at the end of the
+ * stored draft when that composer is not on screen. */
+export function insertComposerBlock(draftKey: string, block: string) {
+  const insert = blockInserters.get(draftKey)?.at(-1);
+  if (insert) {
+    insert(block);
+    return;
+  }
+  actions.updateDraft(draftKey, (current) => ({
+    ...current,
+    text: insertBlock(current.text, current.text.length, current.text.length, block).text,
+  }));
+}
+
 export interface ComposerProps {
   draftKey: string;
   agentName: string;
@@ -167,7 +185,7 @@ export function Composer(props: ComposerProps) {
   const [dragging, setDragging] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const voiceCaretRef = useRef<{ draftKey: string; start: number; end: number } | null>(null);
+  const caretRef = useRef<{ draftKey: string; start: number; end: number } | null>(null);
 
   const setDraft = (text: string) => actions.updateDraft(props.draftKey, (current) => ({ ...current, text }));
   const appendAttachments = (images: Omit<DraftAttachment, "id">[]) => {
@@ -177,16 +195,48 @@ export function Composer(props: ComposerProps) {
   };
 
   useEffect(() => {
-    voiceCaretRef.current = null;
+    caretRef.current = null;
+  }, [props.draftKey]);
+
+  /** The live selection while the box has focus, else the one it had last, else the end. */
+  const caretIn = (current: string) => {
+    const area = textareaRef.current;
+    if (area && document.activeElement === area) return { start: area.selectionStart, end: area.selectionEnd };
+    const remembered = caretRef.current?.draftKey === props.draftKey ? caretRef.current : null;
+    const start = Math.min(current.length, remembered?.start ?? current.length);
+    return { start, end: Math.min(current.length, Math.max(start, remembered?.end ?? start)) };
+  };
+
+  const insertBlockAtCaret = (block: string) => {
+    const current = useStore.getState().drafts[props.draftKey]?.text ?? "";
+    const { start, end } = caretIn(current);
+    const { text, caret } = insertBlock(current, start, end, block);
+    setDraft(text);
+    caretRef.current = { draftKey: props.draftKey, start: caret, end: caret };
+    const area = textareaRef.current;
+    if (!area || area.disabled) return;
+    area.focus({ preventScroll: true });
+    requestAnimationFrame(() => {
+      if (document.activeElement === area) area.setSelectionRange(caret, caret);
+    });
+  };
+  const insertBlockRef = useRef(insertBlockAtCaret);
+  insertBlockRef.current = insertBlockAtCaret;
+
+  useEffect(() => {
+    const key = props.draftKey;
+    const insert = (block: string) => insertBlockRef.current(block);
+    blockInserters.set(key, [...(blockInserters.get(key) ?? []), insert]);
+    return () => {
+      const rest = (blockInserters.get(key) ?? []).filter((entry) => entry !== insert);
+      if (rest.length) blockInserters.set(key, rest);
+      else blockInserters.delete(key);
+    };
   }, [props.draftKey]);
 
   const insertTranscript = (spoken: string) => {
-    const area = textareaRef.current;
     const current = useStore.getState().drafts[props.draftKey]?.text ?? "";
-    const focused = area && document.activeElement === area;
-    const remembered = voiceCaretRef.current?.draftKey === props.draftKey ? voiceCaretRef.current : null;
-    const start = focused ? area.selectionStart : Math.min(current.length, remembered?.start ?? current.length);
-    const end = focused ? area.selectionEnd : Math.min(current.length, remembered?.end ?? start);
+    const { start, end } = caretIn(current);
     const before = current.slice(0, start);
     const after = current.slice(end);
     const needLeadSpace = before.length > 0 && /[A-Za-z0-9.,!?;:]$/.test(before) && /^[A-Za-z0-9]/.test(spoken);
@@ -195,7 +245,7 @@ export function Composer(props: ComposerProps) {
     const next = before + inserted + after;
     setDraft(next);
     const caret = start + inserted.length;
-    voiceCaretRef.current = { draftKey: props.draftKey, start: caret, end: caret };
+    caretRef.current = { draftKey: props.draftKey, start: caret, end: caret };
     requestAnimationFrame(() => {
       if (textareaRef.current && document.activeElement === textareaRef.current) {
         textareaRef.current.setSelectionRange(caret, caret);
@@ -429,18 +479,18 @@ export function Composer(props: ComposerProps) {
       actions.updateDraft(props.draftKey, (current) => {
         const keptAttachments = current.attachments.filter((attachment) => !attachments.includes(attachment));
         if (current.text === text) {
-          if (voiceCaretRef.current?.draftKey === props.draftKey) {
-            voiceCaretRef.current = { draftKey: props.draftKey, start: 0, end: 0 };
+          if (caretRef.current?.draftKey === props.draftKey) {
+            caretRef.current = { draftKey: props.draftKey, start: 0, end: 0 };
           }
           return { text: "", attachments: keptAttachments, mentioned: [] };
         }
         if (text && current.text.startsWith(text)) {
           const remainder = current.text.slice(text.length).replace(/^\s+/, "");
           const removed = current.text.length - remainder.length;
-          if (voiceCaretRef.current?.draftKey === props.draftKey) {
-            const start = Math.max(0, voiceCaretRef.current.start - removed);
-            const end = Math.max(start, voiceCaretRef.current.end - removed);
-            voiceCaretRef.current = { draftKey: props.draftKey, start, end };
+          if (caretRef.current?.draftKey === props.draftKey) {
+            const start = Math.max(0, caretRef.current.start - removed);
+            const end = Math.max(start, caretRef.current.end - removed);
+            caretRef.current = { draftKey: props.draftKey, start, end };
           }
           return { text: remainder, attachments: keptAttachments, mentioned: [] };
         }
@@ -636,7 +686,7 @@ export function Composer(props: ComposerProps) {
           disabled={props.readOnly}
           placeholder={props.placeholder}
           onChange={(event) => {
-            voiceCaretRef.current = {
+            caretRef.current = {
               draftKey: props.draftKey,
               start: event.target.selectionStart,
               end: event.target.selectionEnd,
@@ -646,7 +696,7 @@ export function Composer(props: ComposerProps) {
           }}
           onSelect={(event) => {
             if (document.activeElement === event.currentTarget) {
-              voiceCaretRef.current = {
+              caretRef.current = {
                 draftKey: props.draftKey,
                 start: event.currentTarget.selectionStart,
                 end: event.currentTarget.selectionEnd,
@@ -655,7 +705,7 @@ export function Composer(props: ComposerProps) {
             updateTrigger(event.currentTarget.value, event.currentTarget.selectionStart);
           }}
           onBlur={(event) => {
-            voiceCaretRef.current = {
+            caretRef.current = {
               draftKey: props.draftKey,
               start: event.currentTarget.selectionStart,
               end: event.currentTarget.selectionEnd,

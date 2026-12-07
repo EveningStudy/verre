@@ -463,6 +463,7 @@ export const en = {
   "side.empty": "Answers use the context of this conversation and stay out of it.",
   "side.command": "Ask a side question without interrupting",
   "side.textOnly": "Side questions accept text only.",
+  "selection.quote": "Quote",
   "drawer.backToList": "Back to linked sessions",
   "drawer.resize": "Resize panel",
   "drawer.link.exact": "linked",

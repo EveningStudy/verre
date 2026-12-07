@@ -465,6 +465,7 @@ export const zhHant: Record<MessageKey, string> = {
   "side.empty": "回答會用到此對話的脈絡，但不會寫進對話。",
   "side.command": "旁問一句，不打斷目前的工作",
   "side.textOnly": "旁問僅支援文字。",
+  "selection.quote": "引用",
   "drawer.backToList": "返回關聯工作階段",
   "drawer.resize": "調整面板寬度",
   "drawer.link.exact": "已關聯",

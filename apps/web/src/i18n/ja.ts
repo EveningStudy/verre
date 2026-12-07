@@ -465,6 +465,7 @@ export const ja: Record<MessageKey, string> = {
   "side.empty": "回答にはこの会話の文脈が使われますが、会話には追加されません。",
   "side.command": "作業を中断せずにサイド質問をする",
   "side.textOnly": "サイド質問はテキストのみ対応しています。",
+  "selection.quote": "引用",
   "drawer.backToList": "リンク済みセッションへ戻る",
   "drawer.resize": "パネルサイズを変更",
   "drawer.link.exact": "リンク済み",

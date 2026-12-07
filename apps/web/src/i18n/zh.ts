@@ -439,6 +439,7 @@ export const zh: Record<MessageKey, string> = {
   "side.empty": "回答会用到这个对话的上下文，但不会写进对话。",
   "side.command": "旁问一句，不打断当前任务",
   "side.textOnly": "旁问只支持文字。",
+  "selection.quote": "引用",
   "drawer.backToList": "返回关联会话",
   "drawer.resize": "调整面板宽度",
   "drawer.link.exact": "已关联",

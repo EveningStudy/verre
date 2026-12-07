@@ -465,6 +465,7 @@ export const de: Record<MessageKey, string> = {
   "side.empty": "Antworten nutzen den Kontext dieser Unterhaltung, werden ihr aber nicht hinzugefügt.",
   "side.command": "Eine Nebenfrage stellen, ohne zu unterbrechen",
   "side.textOnly": "Nebenfragen unterstützen nur Text.",
+  "selection.quote": "Zitieren",
   "drawer.backToList": "Zurück zu verknüpften Sitzungen",
   "drawer.resize": "Panelgröße ändern",
   "drawer.link.exact": "verknüpft",
