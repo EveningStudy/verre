@@ -9,12 +9,14 @@ export interface DesktopChromeState {
   platform: DesktopPlatform;
   chrome: DesktopChromeMode;
   maximized: boolean;
+  /** macOS full screen, where the traffic lights leave the title strip. */
+  fullscreen: boolean;
   embeddedCore: boolean;
 }
 
 declare global {
   interface Window {
-    __VERRE_DESKTOP__?: { platform?: string; chrome?: string; maximized?: boolean; embeddedCore?: boolean };
+    __VERRE_DESKTOP__?: { platform?: string; chrome?: string; maximized?: boolean; fullscreen?: boolean; embeddedCore?: boolean };
     __TAURI_INTERNALS__?: {
       invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
       transformCallback?: (callback: (event: { payload: unknown }) => void, once?: boolean) => number;
@@ -22,14 +24,20 @@ declare global {
   }
 }
 
-const WEB: DesktopChromeState = { platform: "web", chrome: "web", maximized: false, embeddedCore: false };
+const WEB: DesktopChromeState = { platform: "web", chrome: "web", maximized: false, fullscreen: false, embeddedCore: false };
 
 function detect(): DesktopChromeState {
   const injected = window.__VERRE_DESKTOP__;
   if (injected) {
     const platform = injected.platform === "windows" || injected.platform === "macos" ? injected.platform : "linux";
     const chrome = injected.chrome === "custom" || injected.chrome === "overlay" ? injected.chrome : "native";
-    return { platform, chrome, maximized: injected.maximized === true, embeddedCore: injected.embeddedCore === true };
+    return {
+      platform,
+      chrome,
+      maximized: injected.maximized === true,
+      fullscreen: injected.fullscreen === true,
+      embeddedCore: injected.embeddedCore === true,
+    };
   }
   const params = new URLSearchParams(location.search);
   if (import.meta.env.DEV || import.meta.env.VITE_MOCK === "1" || params.get("mock") === "1") {
@@ -42,16 +50,19 @@ function detect(): DesktopChromeState {
 
 let state = detect();
 const listeners = new Set<() => void>();
+document.documentElement.dataset.chrome = state.chrome;
 
-function setMaximized(maximized: boolean) {
-  if (state.maximized === maximized) return;
-  state = { ...state, maximized };
+function setWindowState(patch: Partial<Pick<DesktopChromeState, "maximized" | "fullscreen">>) {
+  const next = { ...state, ...patch };
+  if (next.maximized === state.maximized && next.fullscreen === state.fullscreen) return;
+  state = next;
   for (const listener of listeners) listener();
 }
 
 window.addEventListener("verre:window-state", (event) => {
-  const detail = (event as CustomEvent<{ maximized?: unknown }>).detail;
-  if (typeof detail?.maximized === "boolean") setMaximized(detail.maximized);
+  const detail = (event as CustomEvent<{ maximized?: unknown; fullscreen?: unknown }>).detail;
+  if (typeof detail?.maximized === "boolean") setWindowState({ maximized: detail.maximized });
+  if (typeof detail?.fullscreen === "boolean") setWindowState({ fullscreen: detail.fullscreen });
 });
 
 function subscribe(listener: () => void) {
@@ -85,6 +96,7 @@ export async function setDesktopZoom(factor: number): Promise<boolean> {
   if (!invoke) return false;
   try {
     await invoke("plugin:webview|set_webview_zoom", { label: "main", value: factor });
+    document.documentElement.style.setProperty("--desktop-zoom", String(factor));
     return true;
   } catch {
     return false;
@@ -205,19 +217,24 @@ export function listenFileDrops(handler: (event: FileDropEvent) => void): (() =>
   };
 }
 
-export async function queryWindowMaximized(): Promise<boolean | undefined> {
-  const result = await invokeWindow("is_maximized");
+async function queryWindowFlag(command: "is_maximized" | "is_fullscreen"): Promise<boolean | undefined> {
+  const result = await invokeWindow(command);
   return typeof result === "boolean" ? result : undefined;
 }
 
 export function useDesktopChrome(): DesktopChromeState {
   const current = useSyncExternalStore(subscribe, getDesktopChrome);
-  const custom = current.chrome === "custom";
+  const chrome = current.chrome;
   useEffect(() => {
-    if (!custom) return;
-    void queryWindowMaximized().then((maximized) => {
-      if (maximized !== undefined) setMaximized(maximized);
-    });
-  }, [custom]);
+    if (chrome === "custom") {
+      void queryWindowFlag("is_maximized").then((maximized) => {
+        if (maximized !== undefined) setWindowState({ maximized });
+      });
+    } else if (chrome === "overlay") {
+      void queryWindowFlag("is_fullscreen").then((fullscreen) => {
+        if (fullscreen !== undefined) setWindowState({ fullscreen });
+      });
+    }
+  }, [chrome]);
   return current;
 }

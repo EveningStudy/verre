@@ -65,7 +65,7 @@ import {
   Tip,
 } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
-import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
+import { useHeaderChromeClass, useSidebarBrand, useWindowDragProps } from "../WindowChrome";
 import { VerreMark } from "../VerreMark";
 
 const PAGE = 5;
@@ -1028,6 +1028,7 @@ export function SidebarContent() {
   const now = useNow(30_000);
   const drag = useWindowDragProps();
   const chromeClass = useHeaderChromeClass("sidebar");
+  const brand = useSidebarBrand();
   const projects = useStore((s) => s.projects);
   const threads = useStore((s) => s.threads);
   const unreadCompleted = useStore((s) => s.unreadCompleted);
@@ -1430,10 +1431,20 @@ export function SidebarContent() {
     <RenameContext value={setRenaming}>
       <div className="flex h-full min-h-0 flex-col select-none">
         <div {...drag} className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 ps-4 pe-2", chromeClass)}>
-          <VerreMark className="size-4.5" />
-          <span className="ms-1 flex-1 truncate font-medium text-sm tracking-tight">{t("app.name")}</span>
+          {brand ? (
+            <>
+              <VerreMark className="size-4.5" />
+              <span className="ms-1 flex-1 truncate font-medium text-sm tracking-tight">{t("app.name")}</span>
+            </>
+          ) : null}
           <Tip label={sidebarKey ? `${t("sidebar.collapse")} · ${formatShortcut(sidebarKey)}` : t("sidebar.collapse")}>
-            <Button size="icon-xs" variant="ghost-muted" aria-label={t("sidebar.collapse")} className="max-md:hidden" onClick={actions.toggleSidebar}>
+            <Button
+              size={brand ? "icon-xs" : "icon-sm"}
+              variant="ghost-muted"
+              aria-label={t("sidebar.collapse")}
+              className={cn("max-md:hidden", !brand && "-ms-1.5")}
+              onClick={actions.toggleSidebar}
+            >
               <PanelLeftCloseIcon />
             </Button>
           </Tip>

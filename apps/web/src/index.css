@@ -43,6 +43,13 @@
   }
 }
 
+/* macOS traffic lights ignore page zoom, so the title strip and the room kept for them stay in
+   native points. The desktop shell centres the lights in a 48pt strip (MACOS_TOPBAR_HEIGHT). */
+:root[data-chrome="overlay"] {
+  --workspace-topbar-height: calc(48px / var(--desktop-zoom, 1));
+  --traffic-lights-inset: calc(90px / var(--desktop-zoom, 1));
+}
+
 @theme {
   --font-sans: "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "Microsoft YaHei UI", "PingFang SC", sans-serif;
   --font-mono: "SF Mono", "SFMono-Regular", Menlo, Consolas, "Cascadia Mono", "Liberation Mono", "Microsoft YaHei UI", "PingFang SC", monospace;

@@ -7,7 +7,7 @@ use std::error::Error;
 use std::ffi::OsStr;
 #[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -30,6 +30,11 @@ use verre_core::{Core, WindowTheme};
 use crate::core::{CoreHandle, ShutdownHandle};
 
 const MAIN_WINDOW: &str = "main";
+
+/// Matches `--workspace-topbar-height` in apps/web/src/index.css, which the page keeps in native
+/// points at every zoom level so the traffic lights stay centred in it.
+#[cfg(target_os = "macos")]
+const MACOS_TOPBAR_HEIGHT: f64 = 48.0;
 
 pub(crate) struct CoreShutdown(pub(crate) Mutex<Option<ShutdownHandle>>);
 
@@ -260,7 +265,8 @@ fn core_window(
     let (builder, platform, chrome) = (
         builder
             .title_bar_style(tauri::TitleBarStyle::Overlay)
-            .hidden_title(true),
+            .hidden_title(true)
+            .traffic_light_position(traffic_light_inset()),
         "macos",
         "overlay",
     );
@@ -270,7 +276,7 @@ fn core_window(
     let embedded_core = handle.embedded_core.strong_count() > 0;
     let window = builder
         .initialization_script(format!(
-            r#"window.__VERRE_DESKTOP__ = {{ platform: "{platform}", chrome: "{chrome}", maximized: false, embeddedCore: {embedded_core} }};"#
+            r#"window.__VERRE_DESKTOP__ = {{ platform: "{platform}", chrome: "{chrome}", maximized: false, fullscreen: false, embeddedCore: {embedded_core} }};"#
         ))
         .on_navigation({
             let app = app.clone();
@@ -294,11 +300,10 @@ fn core_window(
         })
         .build()?;
     watch_window_close(&window, handle.embedded_core.clone());
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    watch_window_state(&window);
     #[cfg(target_os = "windows")]
-    {
-        watch_window_maximized(&window);
-        allow_loopback_microphone(&window, allowed_mic_origin);
-    }
+    allow_loopback_microphone(&window, allowed_mic_origin);
     if let Some(mut theme) = handle.theme_rx {
         let window = window.clone();
         tauri::async_runtime::spawn(async move {
@@ -440,6 +445,47 @@ fn window_builder<'app>(
     }
 }
 
+/// Places the traffic lights so they are centred in the page's top strip. tao grows the title bar
+/// container to `button height + y` and leaves each button at its own distance from the
+/// container's bottom, so a button's top lands at `y` minus that distance. Button size and that
+/// distance change between macOS releases, so they are read from a window that is never shown.
+#[cfg(target_os = "macos")]
+fn traffic_light_inset() -> tauri::LogicalPosition<f64> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSBackingStoreType, NSWindow, NSWindowButton, NSWindowStyleMask};
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+
+    let measure = || -> Option<f64> {
+        let mtm = MainThreadMarker::new()?;
+        let style = NSWindowStyleMask::Titled
+            | NSWindowStyleMask::Closable
+            | NSWindowStyleMask::Miniaturizable
+            | NSWindowStyleMask::Resizable
+            | NSWindowStyleMask::FullSizeContentView;
+        let probe = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                mtm.alloc(),
+                CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(400.0, 300.0)),
+                style,
+                NSBackingStoreType::Buffered,
+                true,
+            )
+        };
+        unsafe { probe.setReleasedWhenClosed(false) };
+        let button = probe.standardWindowButton(NSWindowButton::CloseButton)?;
+        let container = unsafe { button.superview()?.superview()? };
+        let button_rect = button.convertRect_toView(button.bounds(), None);
+        let container_rect = container.convertRect_toView(container.bounds(), None);
+        let from_bottom = button_rect.origin.y - container_rect.origin.y;
+        let height = button_rect.size.height;
+        (height > 0.0 && from_bottom >= 0.0 && from_bottom + height <= container_rect.size.height)
+            .then(|| MACOS_TOPBAR_HEIGHT / 2.0 - height / 2.0 + from_bottom)
+    };
+    // The fallback is the macOS 15 layout: 16pt buttons 6pt above the bottom of the title bar.
+    let y = measure().unwrap_or(MACOS_TOPBAR_HEIGHT / 2.0 - 8.0 + 6.0);
+    tauri::LogicalPosition::new(16.0, y)
+}
+
 #[cfg(not(target_os = "macos"))]
 fn verre_home(app: &AppHandle) -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("VERRE_HOME") {
@@ -500,17 +546,26 @@ fn allow_loopback_microphone(window: &WebviewWindow, allowed_origin: String) {
     });
 }
 
-#[cfg(target_os = "windows")]
-fn watch_window_maximized(window: &WebviewWindow) {
-    let maximized = AtomicBool::new(false);
+/// Tells the page about the window state its title bar depends on: maximized on Windows (the
+/// caption button glyph), full screen on macOS (the traffic lights leave the title strip).
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn watch_window_state(window: &WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    let (field, read): (&str, fn(&WebviewWindow) -> bool) =
+        ("maximized", |window| window.is_maximized().unwrap_or(false));
+    #[cfg(target_os = "macos")]
+    let (field, read): (&str, fn(&WebviewWindow) -> bool) = ("fullscreen", |window| {
+        window.is_fullscreen().unwrap_or(false)
+    });
+    let last = AtomicBool::new(false);
     let target = window.clone();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Resized(_) | WindowEvent::Moved(_)) {
-            let current = target.is_maximized().unwrap_or(false);
-            if maximized.swap(current, Ordering::Relaxed) != current {
+            let current = read(&target);
+            if last.swap(current, Ordering::Relaxed) != current {
                 let _ = target.eval(format!(
-                    r#"if (window.__VERRE_DESKTOP__) {{ window.__VERRE_DESKTOP__.maximized = {current}; }}
-window.dispatchEvent(new CustomEvent("verre:window-state", {{ detail: {{ maximized: {current} }} }}));"#
+                    r#"if (window.__VERRE_DESKTOP__) {{ window.__VERRE_DESKTOP__.{field} = {current}; }}
+window.dispatchEvent(new CustomEvent("verre:window-state", {{ detail: {{ {field}: {current} }} }}));"#
                 ));
             }
         }
