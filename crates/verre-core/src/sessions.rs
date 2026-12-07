@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::Path,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, Weak,
     },
     time::{Duration, Instant},
@@ -30,6 +30,8 @@ pub(crate) struct Thread {
     core: Weak<Core>,
     /// Orders writes of remembered options, so a slower writer never replaces a newer report.
     options_write: Mutex<()>,
+    /// An idle thread is reading its agent's options because nothing was cached for it.
+    options_filling: AtomicBool,
 }
 
 struct Timeline {
@@ -163,6 +165,8 @@ impl Core {
             let (cached, own) = self.cached_thread_options(&snapshot.thread);
             if own || !cached.options.is_empty() {
                 snapshot.options = cached.options;
+            } else if snapshot.options.is_empty() {
+                self.fill_idle_options(&thread, &snapshot.thread);
             }
             if !cached.commands.is_empty() {
                 snapshot.commands = cached.commands;
@@ -170,6 +174,62 @@ impl Core {
         }
         verre_agent_api::normalize_option_danger(&mut snapshot.options);
         Ok((snapshot, thread))
+    }
+
+    /// An idle thread whose agent has no options cached yet (first use, or after the cache was
+    /// cleared) reads them the way a new thread does, so its composer shows the model and other
+    /// choices before the session resumes. Only agents whose read is passive qualify: browsing
+    /// history must not start an agent process or run the user's hooks.
+    fn fill_idle_options(self: &Arc<Self>, thread: &Arc<Thread>, summary: &ThreadSummary) {
+        let Ok(agent) = self.registry().get(&summary.agent_id) else {
+            return;
+        };
+        if !summary.resumable
+            || !agent.options_are_passive()
+            || thread.options_filling.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let core = self.clone();
+        let thread = thread.clone();
+        let summary = summary.clone();
+        tokio::spawn(async move {
+            let cwd = summary.cwd.clone().filter(|cwd| Path::new(cwd).is_dir());
+            let read = |selected: Option<BTreeMap<String, String>>| {
+                core.agent_options(AgentOptionsParams {
+                    agent_id: summary.agent_id.clone(),
+                    cwd: cwd.clone(),
+                    selected,
+                    prepare: None,
+                })
+            };
+            if let Ok(defaults) = read(None).await {
+                // Choices such as effort depend on the model, so the thread's own model is read too.
+                if let Some(option) = defaults
+                    .options
+                    .iter()
+                    .find(|option| option.category == ConfigCategory::Model)
+                {
+                    let saved = core.home.read_state(|state| {
+                        state
+                            .threads
+                            .get(&summary.id)
+                            .and_then(|overlay| overlay.options.get(&option.id).cloned())
+                    });
+                    if let Some(model) = saved.or_else(|| summary.model.clone()).filter(|model| {
+                        model != &option.current_value
+                            && option.choices.iter().any(|choice| &choice.value == model)
+                    }) {
+                        let _ = read(Some(BTreeMap::from([(option.id.clone(), model)]))).await;
+                    }
+                }
+                let (cached, own) = core.cached_thread_options(&summary);
+                if !own {
+                    thread.show_idle_options(&core, cached);
+                }
+            }
+            thread.options_filling.store(false, Ordering::Release);
+        });
     }
 
     pub(crate) async fn thread(self: &Arc<Self>, id: &str) -> Result<Arc<Thread>> {
@@ -439,6 +499,7 @@ impl Thread {
             state: Mutex::new(state),
             core: Arc::downgrade(core),
             options_write: Mutex::new(()),
+            options_filling: AtomicBool::new(false),
         }
     }
 
@@ -455,6 +516,30 @@ impl Thread {
     /// This thread's options came from its session during this run, so they beat any cache.
     pub(crate) fn options_reported(&self) -> bool {
         self.state.lock().unwrap().options_live
+    }
+
+    /// Shows cached options and commands on a thread that has none, unless its session attached
+    /// or reported its own in the meantime.
+    fn show_idle_options(&self, core: &Core, cached: AgentOptionsResult) {
+        let mut state = self.state.lock().unwrap();
+        if state.session.is_some() || state.options_live {
+            return;
+        }
+        if state.options.is_empty() && !cached.options.is_empty() {
+            let mut options = cached.options;
+            verre_agent_api::normalize_option_danger(&mut options);
+            state.options.clone_from(&options);
+            state.emit(core, ThreadEvent::Options { options });
+        }
+        if state.commands.is_empty() && !cached.commands.is_empty() {
+            state.commands.clone_from(&cached.commands);
+            state.emit(
+                core,
+                ThreadEvent::Commands {
+                    commands: cached.commands,
+                },
+            );
+        }
     }
 
     pub(crate) fn updated_at(&self) -> i64 {

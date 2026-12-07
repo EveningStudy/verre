@@ -1244,11 +1244,25 @@ mod tests {
             _: Option<&Path>,
             _: &BTreeMap<String, String>,
         ) -> Result<AgentOptions> {
-            unreachable!()
+            if self.id != "qwen" {
+                return Err(AgentError::new(ErrorCode::AgentUnavailable, "no options"));
+            }
+            Ok(AgentOptions {
+                options: serde_json::from_value(json!([{
+                    "id": "model", "name": "Model", "category": "model", "currentValue": "auto",
+                    "choices": [{"name": "Auto", "value": "auto"}, {"name": "Max", "value": "max"}]
+                }]))
+                .unwrap(),
+                commands: Vec::new(),
+            })
         }
 
         async fn list(&self, _: Option<String>) -> Result<SessionPage> {
             self.listing.lock().unwrap().clone()
+        }
+
+        fn options_are_passive(&self) -> bool {
+            self.id == "qwen"
         }
 
         async fn list_without_runtime(&self) -> Result<Option<SessionPage>> {
@@ -2115,6 +2129,56 @@ mod tests {
         assert_eq!(index.thread_options("kiro:idle").unwrap(), None);
     }
 
+    #[tokio::test]
+    async fn idle_threads_with_nothing_cached_read_their_agent_options() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let mut idle = record("idle");
+        idle.model = Some("max".into());
+        let agent = Arc::new(InventoryAgent {
+            id: "qwen",
+            auth: Mutex::new(None),
+            initial_usage: None,
+            listing: Mutex::new(Ok(SessionPage {
+                sessions: vec![idle],
+                ..Default::default()
+            })),
+        });
+        let registry = Registry::new([agent as Arc<dyn Agent>]).unwrap();
+        let core = Core::new(home, registry);
+        core.agents(false).await;
+        core.refresh_history().await;
+        let current = |options: &[ConfigOption]| {
+            options
+                .iter()
+                .map(|option| format!("{}={}", option.id, option.current_value))
+                .collect::<Vec<_>>()
+        };
+
+        let mut events = core.events.subscribe();
+        let open = core.open_thread("qwen:idle", None).await.unwrap();
+        assert!(open.options.is_empty());
+        let shown = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let verre_proto::rpc::ServerEvent::Thread {
+                    thread_id,
+                    event: verre_proto::ThreadEvent::Options { options },
+                    ..
+                } = &*events.recv().await.unwrap()
+                {
+                    if thread_id == "qwen:idle" {
+                        break options.clone();
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(current(&shown), ["model=max"], "the thread's own model");
+        let reopened = core.open_thread("qwen:idle", None).await.unwrap();
+        assert_eq!(current(&reopened.options), ["model=max"]);
+    }
+
     fn input() -> WatchInput {
         WatchInput {
             disk_store: false,
@@ -2454,7 +2518,7 @@ mod tests {
             _: Option<&Path>,
             _: &BTreeMap<String, String>,
         ) -> Result<AgentOptions> {
-            unreachable!()
+            Err(AgentError::new(ErrorCode::AgentUnavailable, "no options"))
         }
 
         async fn list(&self, _: Option<String>) -> Result<SessionPage> {

@@ -230,6 +230,11 @@ impl Agent for CodexAgent {
         })
     }
 
+    /// The catalogue comes from read-only calls to the app server that history reads already use.
+    fn options_are_passive(&self) -> bool {
+        true
+    }
+
     async fn mentions(&self, cwd: &Path) -> Result<Vec<MentionTarget>> {
         let result = self
             .app()

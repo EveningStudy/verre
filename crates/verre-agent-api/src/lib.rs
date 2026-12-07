@@ -379,6 +379,11 @@ pub trait Agent: Send + Sync + 'static {
     fn options_need_session(&self) -> bool {
         false
     }
+    /// Reading options without a session starts no new agent process and runs none of the user's
+    /// hooks, so an idle thread may read them only to show its pickers.
+    fn options_are_passive(&self) -> bool {
+        false
+    }
     async fn options_without_session(&self, _cwd: Option<&Path>) -> Result<AgentOptions> {
         Ok(AgentOptions::default())
     }
