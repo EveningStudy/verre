@@ -77,7 +77,7 @@ impl Antigravity {
             .map(|record| (record.native_id.clone(), record))
             .collect();
         let mut disk_error = None;
-        let cli_resumable = sessions.values().any(|record| record.resumable);
+        let cli_resumable = self.disk_resumable();
         for result in disk.await.map_err(internal)? {
             match result {
                 Ok(records) => {
@@ -111,6 +111,16 @@ impl Antigravity {
             next_cursor: None,
             incomplete,
         })
+    }
+
+    /// Whether CLI sessions the agent did not list can be continued. Before the agent has started
+    /// in this process, being installed is the best guess, so a scan that never asked it (or a
+    /// listing that came back empty) does not turn every session read-only; `attach` corrects a
+    /// wrong guess.
+    fn disk_resumable(&self) -> bool {
+        self.acp
+            .can_resume()
+            .unwrap_or_else(|| self.acp.snapshot().is_some_and(|info| info.installed))
     }
 }
 
@@ -230,7 +240,25 @@ impl Agent for Antigravity {
 
 #[cfg(test)]
 mod tests {
+    use verre_agent_acp::SpawnSpec;
+
     use super::*;
+
+    #[test]
+    fn disk_sessions_stay_resumable_until_the_agent_says_otherwise() {
+        let home = tempfile::tempdir().unwrap();
+        let adapter = |program: PathBuf| {
+            Antigravity::new(
+                AcpAgent::new("antigravity", "Antigravity", SpawnSpec::new(program)),
+                home.path().into(),
+            )
+        };
+        let missing = adapter(home.path().join("missing-agy"));
+        assert!(!missing.disk_resumable());
+        let installed = adapter(std::env::current_exe().unwrap());
+        assert_eq!(installed.acp.can_resume(), None);
+        assert!(installed.disk_resumable());
+    }
 
     #[test]
     fn only_cli_records_inherit_protocol_resumability() {

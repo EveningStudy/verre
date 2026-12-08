@@ -43,6 +43,8 @@ pub struct AcpAgent {
     runtime: AsyncMutex<Option<Arc<Runtime>>>,
     directories: Mutex<HashMap<String, PathBuf>>,
     connection: Mutex<Weak<Connection>>,
+    /// Whether the last runtime that started can load or resume sessions; kept after it exits.
+    resumes: Mutex<Option<bool>>,
     previous_method: Option<Arc<Mutex<Option<String>>>>,
     quota: Option<Arc<quota::QuotaReader>>,
 }
@@ -91,6 +93,7 @@ impl AcpAgent {
             runtime: AsyncMutex::new(None),
             directories: Mutex::new(HashMap::new()),
             connection: Mutex::new(Weak::new()),
+            resumes: Mutex::new(None),
             quota: None,
         }
     }
@@ -204,9 +207,17 @@ impl AcpAgent {
                 })
                 .collect(),
         });
+        *self.resumes.lock().unwrap() =
+            Some(runtime.capabilities.load || runtime.capabilities.resume);
         *current = Some(Arc::clone(&runtime));
         *self.connection.lock().unwrap() = Arc::downgrade(&runtime.connection);
         Ok(runtime)
+    }
+
+    /// Whether the agent said it can continue earlier sessions, as of the last time it started.
+    /// `None` until it has started in this process.
+    pub fn can_resume(&self) -> Option<bool> {
+        *self.resumes.lock().unwrap()
     }
 
     fn resolved_spec(&self) -> Result<SpawnSpec> {

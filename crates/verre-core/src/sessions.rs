@@ -30,9 +30,15 @@ pub(crate) struct Thread {
     core: Weak<Core>,
     /// Orders writes of remembered options, so a slower writer never replaces a newer report.
     options_write: Mutex<()>,
+    /// Orders listings applied to this thread, so one read from the index earlier cannot land
+    /// after a newer one.
+    listing: Mutex<()>,
     /// An idle thread is reading its agent's options because nothing was cached for it.
     options_filling: AtomicBool,
 }
+
+/// Options a new session started with, and the key of its agent's cache they belong under.
+type StartingOptions = (String, AgentOptionsResult);
 
 struct Timeline {
     summary: ThreadSummary,
@@ -58,10 +64,27 @@ struct Timeline {
     native_user_ids: HashMap<String, String>,
     confirmed_turn_ends: HashSet<String>,
     index_dirty: bool,
-    /// `options` came from the agent's session rather than a cache.
+    /// `options` came from the agent's session, or were shown again when it ended, so they beat
+    /// any cache.
     options_live: bool,
     /// The session's latest options are not yet remembered for this thread.
     options_dirty: bool,
+    /// What the thread showed before its session reported options that offer fewer, or the
+    /// options a confirmed turn vouched for. An agent that lost its backend can come up with a
+    /// partial list, so such options are held back until vouched for, and later reports are
+    /// compared with this until one is remembered. If the session ends first, the thread shows
+    /// and remembers these again, with the options the session did show.
+    options_before: Option<Vec<ConfigOption>>,
+    /// Options of one session generation that are remembered whenever it shows them, even if
+    /// they offer fewer than the thread showed before: the agent confirmed a turn while showing
+    /// them, or they followed the user's change of model.
+    vouched_options: Option<(u64, Vec<ConfigOption>)>,
+    /// Saved choices the session could not apply. Those its options still do not offer are
+    /// forgotten once the agent confirms a turn.
+    unapplied_choices: Vec<(String, String)>,
+    /// Options a new session started with that would make the agent's cache forget some. They
+    /// are cached under this key once the agent confirms a turn.
+    initial_options: Option<StartingOptions>,
     history_reload_needed: bool,
     side_questions: usize,
     /// A live session added items since the timeline was last built from stored history.
@@ -268,7 +291,9 @@ impl Core {
         state.merge_history_usage(transcript.usage);
         state.update_status();
         let candidate = Arc::new(Thread::new(self, state));
-        Ok(self.sessions.insert(candidate))
+        let thread = self.sessions.insert(candidate);
+        thread.refresh_listing();
+        Ok(thread)
     }
 
     pub(crate) async fn start(
@@ -329,25 +354,45 @@ impl Core {
             let overlay = state.threads.entry(summary.id.clone()).or_default();
             overlay.created_here = true;
             if !params.options.is_empty() {
-                overlay.options = params.options;
+                overlay.options = params.options.clone();
             }
         }) {
             self.home
                 .log(&format!("Could not save thread choices: {error}"));
         }
+        let mut initial_options = None;
+        let mut options_before = None;
         if let Some(options) = session.initial_options() {
-            if let Err(error) = self
+            match self
                 .remember_initial_options(&params.agent_id, &cwd, options)
                 .await
             {
-                self.home
-                    .log(&format!("Could not cache new session options: {error}"));
+                Ok(held) => {
+                    if let Some((key, options, cached)) = held {
+                        initial_options = Some((key, options));
+                        options_before = Some(cached);
+                    }
+                }
+                Err(error) => self
+                    .home
+                    .log(&format!("Could not cache new session options: {error}")),
             }
         }
         let (cached, _) = self.cached_thread_options(&summary);
         let mut state = Timeline::new(summary.clone());
+        state.initial_options = initial_options;
+        state.options_before = options_before;
         match session.current_options() {
-            Some(options) => state.set_options(&options),
+            Some(options) => {
+                if params
+                    .options
+                    .iter()
+                    .any(|(id, value)| shows_model(&options, id, value))
+                {
+                    state.vouched_options = Some((state.generation, options.clone()));
+                }
+                state.set_options(&options);
+            }
             None => state.show_options(&cached.options),
         }
         state.commands = cached.commands;
@@ -499,6 +544,7 @@ impl Thread {
             state: Mutex::new(state),
             core: Arc::downgrade(core),
             options_write: Mutex::new(()),
+            listing: Mutex::new(()),
             options_filling: AtomicBool::new(false),
         }
     }
@@ -629,20 +675,40 @@ impl Thread {
         }
     }
 
-    pub(crate) fn refresh_links(&self, summary: &ThreadSummary) {
+    /// Applies what the index now lists for this thread when its transcript is not reread:
+    /// links, archive and hidden state, and, while no session is attached, whether it can be
+    /// continued. Without the last one a thread opened while the agent called it read-only would
+    /// keep refusing to send after the list and the client had recovered. The row is read here
+    /// rather than taken from the caller, so a listing published late cannot undo a newer one.
+    pub(crate) fn refresh_listing(&self) {
+        let _listing = self.listing.lock().unwrap();
+        let id = self.state.lock().unwrap().summary.id.clone();
+        if let Ok(Some(listed)) = self.core().store.get(&id) {
+            self.apply_listing(&listed);
+        }
+    }
+
+    fn apply_listing(&self, summary: &ThreadSummary) {
         let core = self.core();
         let Ok(children) = core.store.children(&summary.id) else {
             return;
         };
         let mut state = self.state.lock().unwrap();
+        let resumable = if state.session.is_some() {
+            state.summary.resumable
+        } else {
+            summary.resumable
+        };
         let summary_changed = state.summary.parent != summary.parent
             || state.summary.child_count != summary.child_count
             || state.summary.internal != summary.internal
-            || state.summary.archived != summary.archived;
+            || state.summary.archived != summary.archived
+            || state.summary.resumable != resumable;
         state.summary.archived = summary.archived;
         state.summary.parent.clone_from(&summary.parent);
         state.summary.child_count = summary.child_count;
         state.summary.internal = summary.internal;
+        state.summary.resumable = resumable;
         if summary_changed {
             let thread = core.overlay(state.summary.clone());
             state.emit(&core, ThreadEvent::Summary { thread });
@@ -805,12 +871,16 @@ impl Thread {
         let mut bump_updated = true;
         let event = match event {
             SessionEvent::TurnConfirmed { end_item_id } => {
-                if state.confirm_turn_end(end_item_id) {
-                    core.publish(ServerEvent::ThreadCompleted {
-                        thread: core.overlay(state.summary.clone()),
-                    });
-                    core.push_thread(&state.summary, crate::push::PushKind::Finished);
+                if !state.confirm_turn_end(end_item_id) {
+                    return true;
                 }
+                core.publish(ServerEvent::ThreadCompleted {
+                    thread: core.overlay(state.summary.clone()),
+                });
+                core.push_thread(&state.summary, crate::push::PushKind::Finished);
+                let initial = state.vouch_confirmed(generation);
+                drop(state);
+                self.turn_confirmed(&core, generation, initial);
                 return true;
             }
             SessionEvent::Item(draft) => {
@@ -989,6 +1059,7 @@ impl Thread {
             remove_incompatible_option(&summary.id, &mut saved, id);
             saved.insert(id.to_owned(), value.to_owned());
         }
+        let chosen = saved.clone();
         let (launch, mut choices): (Vec<_>, Vec<_>) = saved
             .into_iter()
             .partition(|(id, _)| agent.resume_option_at_launch(id));
@@ -1057,16 +1128,8 @@ impl Thread {
             }
         }
         if !stale.is_empty() {
-            let stale_keys: Vec<String> = stale.iter().map(|(id, _)| id.clone()).collect();
-            let _ = core.home.change_state(|state| {
-                if let Some(overlay) = state.threads.get_mut(&summary.id) {
-                    for key in &stale_keys {
-                        overlay.options.remove(key);
-                    }
-                }
-            });
             let note = stale
-                .into_iter()
+                .iter()
                 .map(|(id, value)| format!("{id}={value}"))
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -1076,6 +1139,14 @@ impl Thread {
             ));
             state.emit(&core, event);
         }
+        let vouched = restored
+            .clone()
+            .or_else(|| session.current_options())
+            .filter(|options| {
+                chosen
+                    .iter()
+                    .any(|(id, value)| shows_model(options, id, value))
+            });
         if let Some(options) = restored {
             let _ = sink.send(SessionEvent::Options(options));
         }
@@ -1087,6 +1158,10 @@ impl Thread {
                 state.generation += 1;
                 self.persist_log(&core, &summary.id, previous);
             }
+            state.unapplied_choices = stale;
+            state.initial_options = None;
+            let generation = state.generation;
+            state.vouched_options = vouched.map(|options| (generation, options));
             if let Some(options) = requested_options {
                 state.set_options(&options);
                 state.emit(&core, ThreadEvent::Options { options });
@@ -1098,10 +1173,10 @@ impl Thread {
             self.listen(state.generation, events);
             previous
         };
+        self.remember_options(&core);
         if let Some(previous) = previous {
             previous.detach().await;
         }
-        self.remember_options(&core);
         Ok(session)
     }
 
@@ -1279,6 +1354,7 @@ impl Thread {
             && (live || !agent.resume_option_at_launch(&params.option_id))
         {
             let session = self.attach(None).await?;
+            let generation = self.state.lock().unwrap().generation;
             let result = core
                 .user_agent_call_on(&registry, &agent_id, || {
                     session.set_option(&params.option_id, &params.value)
@@ -1286,9 +1362,29 @@ impl Thread {
                 .await;
             match result {
                 Ok(options) => {
-                    Self::save_option(&core, &params.thread_id, &params.option_id, &params.value)?;
-                    let generation = self.state.lock().unwrap().generation;
-                    self.handle(generation, SessionEvent::Options(options.clone()));
+                    {
+                        let _write = self.options_write.lock().unwrap();
+                        Self::save_option(
+                            &core,
+                            &params.thread_id,
+                            &params.option_id,
+                            &params.value,
+                        )?;
+                        let mut state = self.state.lock().unwrap();
+                        state
+                            .unapplied_choices
+                            .retain(|(id, _)| id != &params.option_id);
+                        if state.generation == generation
+                            && shows_model(&options, &params.option_id, &params.value)
+                        {
+                            state.vouched_options = Some((generation, options.clone()));
+                        }
+                    }
+                    if !self.handle(generation, SessionEvent::Options(options.clone())) {
+                        let options = self.state.lock().unwrap().options.clone();
+                        return Ok(OptionsResult { options });
+                    }
+                    self.remember_options(&core);
                     return Ok(OptionsResult { options });
                 }
                 Err(error) if agent.retry_option_on_resume(&params.option_id, &error) => {}
@@ -1301,22 +1397,122 @@ impl Thread {
         Ok(OptionsResult { options })
     }
 
+    /// Applies what a confirmed turn settles beyond the thread's own options: saved choices its
+    /// session could not apply and does not offer are forgotten, and the options it started with
+    /// are cached for its agent. Then the options it vouched for are remembered. Unapplied
+    /// choices are taken under `options_write`, so a choice the user saves again meanwhile stays.
+    fn turn_confirmed(&self, core: &Core, generation: u64, initial: Option<StartingOptions>) {
+        {
+            let _write = self.options_write.lock().unwrap();
+            let (id, forget) = {
+                let mut state = self.state.lock().unwrap();
+                let confirmed = state
+                    .vouched_options
+                    .as_ref()
+                    .filter(|(vouched, _)| *vouched == generation && state.generation == generation)
+                    .map(|(_, options)| options.clone());
+                let mut forget = Vec::new();
+                if let Some(options) = confirmed {
+                    forget = std::mem::take(&mut state.unapplied_choices);
+                    forget.retain(|(id, value)| !offers_choice(&options, id, value));
+                }
+                (state.summary.id.clone(), forget)
+            };
+            if !forget.is_empty() {
+                let forgotten = core.home.change_state(|state| {
+                    if let Some(overlay) = state.threads.get_mut(&id) {
+                        for (key, value) in &forget {
+                            if overlay.options.get(key) == Some(value) {
+                                overlay.options.remove(key);
+                            }
+                        }
+                    }
+                });
+                if let Err(error) = forgotten {
+                    core.home.log(&format!(
+                        "Could not forget unavailable choices of {id}: {error}"
+                    ));
+                }
+            }
+            if let Some((key, options)) = initial {
+                if let Err(error) = core
+                    .home
+                    .change_state(|state| state.options.insert(key, options))
+                {
+                    core.home
+                        .log(&format!("Could not cache new session options: {error}"));
+                }
+            }
+        }
+        self.remember_options(core);
+    }
+
     /// Keeps the options a live session last reported, so this thread shows them again after the
-    /// agent is released or Verre restarts. Writers take `options_write` before reading the
-    /// state, so the last writer always stores the newest report.
+    /// agent is released or Verre restarts. Options that offer fewer than the thread showed
+    /// before are held back until vouched for; if the session ends first, the thread shows and
+    /// remembers the earlier ones again. Writers take `options_write` before reading the state,
+    /// so the last writer always stores the newest report.
     fn remember_options(&self, core: &Core) {
         let _write = self.options_write.lock().unwrap();
-        let changed = {
-            let mut state = self.state.lock().unwrap();
-            (state.options_live && std::mem::take(&mut state.options_dirty))
-                .then(|| (state.summary.id.clone(), state.options.clone()))
-        };
-        if let Some((id, options)) = changed {
-            if let Err(error) = core.store.set_thread_options(&id, &options) {
-                self.state.lock().unwrap().options_dirty = true;
-                core.home
-                    .log(&format!("Could not remember options of {id}: {error}"));
+        let (summary, options, generation, before, vouched) = {
+            let state = self.state.lock().unwrap();
+            if !state.options_live || !state.options_dirty {
+                return;
             }
+            let vouched = state
+                .vouched_options
+                .as_ref()
+                .is_some_and(|(generation, options)| {
+                    *options == state.options
+                        && (*generation == state.generation || state.session.is_none())
+                });
+            let held = state
+                .options_before
+                .as_ref()
+                .is_some_and(|before| offers_fewer(&state.options, before));
+            if held && !vouched && state.session.is_some() {
+                return;
+            }
+            (
+                state.summary.clone(),
+                state.options.clone(),
+                state.generation,
+                state.options_before.clone(),
+                vouched,
+            )
+        };
+        let mut remembered = options;
+        if !vouched {
+            let before = before.unwrap_or_else(|| core.cached_thread_options(&summary).0.options);
+            if offers_fewer(&remembered, &before) {
+                let mut state = self.state.lock().unwrap();
+                if state.generation != generation || state.options != remembered {
+                    return;
+                }
+                if state.session.is_some() {
+                    state.options_before = Some(before);
+                    return;
+                }
+                remembered = shown_again(before, &remembered);
+                verre_agent_api::normalize_option_danger(&mut remembered);
+                state.options.clone_from(&remembered);
+                let options = remembered.clone();
+                state.emit(core, ThreadEvent::Options { options });
+            }
+        }
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.options == remembered {
+                state.options_dirty = false;
+                state.options_before = None;
+            }
+        }
+        if let Err(error) = core.store.set_thread_options(&summary.id, &remembered) {
+            self.state.lock().unwrap().options_dirty = true;
+            core.home.log(&format!(
+                "Could not remember options of {}: {error}",
+                summary.id
+            ));
         }
     }
 
@@ -1636,6 +1832,7 @@ impl Thread {
             state.changed_without_bump(&core);
             (session, state.summary.id.clone())
         };
+        self.remember_options(&core);
         let reason = match (force, idle) {
             (true, _) => "shutdown",
             (false, Some(idle)) if idle.is_zero() => "history edit",
@@ -1793,6 +1990,10 @@ impl Timeline {
             index_dirty: false,
             options_live: false,
             options_dirty: false,
+            options_before: None,
+            vouched_options: None,
+            unapplied_choices: Vec::new(),
+            initial_options: None,
             history_reload_needed: false,
             side_questions: 0,
             session_items: false,
@@ -2199,11 +2400,26 @@ impl Timeline {
         })
     }
 
-    /// Options the agent's session reported; they are remembered for the thread.
+    /// Options the agent's session reported; `remember_options` decides whether they are
+    /// remembered for the thread.
     fn set_options(&mut self, options: &[ConfigOption]) {
         self.show_options(options);
         self.options_live = true;
         self.options_dirty = true;
+    }
+
+    /// The agent confirmed a turn while this showed its options, so its session works: they are
+    /// vouched for, and later reports are compared with them. Returns the options it started
+    /// with, to cache for its agent unless it has offered more since.
+    fn vouch_confirmed(&mut self, generation: u64) -> Option<StartingOptions> {
+        let options = self.options.clone();
+        let initial = self
+            .initial_options
+            .take()
+            .filter(|(_, initial)| !offers_fewer(&initial.options, &options));
+        self.options_before = Some(options.clone());
+        self.vouched_options = Some((generation, options));
+        initial
     }
 
     /// Options shown until the session reports its own.
@@ -2331,6 +2547,44 @@ impl Timeline {
         );
         core.thread_changed(self.summary.clone());
     }
+}
+
+/// Whether `options` are `before` with some options missing and none of their own, as an agent
+/// that lost its backend reports them. A catalog that changed brings options of its own, so it
+/// is remembered as reported.
+pub(crate) fn offers_fewer(options: &[ConfigOption], before: &[ConfigOption]) -> bool {
+    let has = |options: &[ConfigOption], id: &str| options.iter().any(|option| option.id == id);
+    before.iter().any(|old| !has(options, &old.id))
+        && options.iter().all(|option| has(before, &option.id))
+}
+
+/// Whether `options` show `value` as the model; an agent that lost its backend offers no models.
+fn shows_model(options: &[ConfigOption], id: &str, value: &str) -> bool {
+    options.iter().any(|option| {
+        option.id == id && option.category == ConfigCategory::Model && option.current_value == value
+    })
+}
+
+fn offers_choice(options: &[ConfigOption], id: &str, value: &str) -> bool {
+    options
+        .iter()
+        .any(|option| option.id == id && option.choices.iter().any(|choice| choice.value == value))
+}
+
+/// The options a thread shows again when its session ended while showing `shown`, fewer than
+/// `before`: `before`, with the options the session showed in place of the earlier ones, so a
+/// choice made or refused during the session stays as the agent reported it.
+fn shown_again(before: Vec<ConfigOption>, shown: &[ConfigOption]) -> Vec<ConfigOption> {
+    before
+        .into_iter()
+        .map(|earlier| {
+            shown
+                .iter()
+                .find(|option| option.id == earlier.id)
+                .cloned()
+                .unwrap_or(earlier)
+        })
+        .collect()
 }
 
 fn split_id(id: &str) -> Result<(&str, &str)> {
@@ -2817,5 +3071,408 @@ mod tests {
         state.update_status();
         assert_eq!(state.status, ThreadStatus::Idle);
         assert_eq!(state.summary.status, ThreadStatus::Idle);
+    }
+
+    /// A session that does nothing; a stuck one never finishes detaching.
+    struct Quiet {
+        stuck: bool,
+    }
+
+    #[verre_agent_api::async_trait]
+    impl Session for Quiet {
+        fn native_id(&self) -> &str {
+            "c1"
+        }
+
+        async fn send(&self, _: Vec<ContentBlock>) -> Result<()> {
+            Ok(())
+        }
+
+        async fn interrupt(&self) -> Result<()> {
+            Ok(())
+        }
+
+        async fn set_option(&self, _: &str, _: &str) -> Result<Vec<ConfigOption>> {
+            unreachable!()
+        }
+
+        async fn respond(&self, _: &str, _: RequestResolution) -> Result<()> {
+            Ok(())
+        }
+
+        async fn detach(&self) {
+            if self.stuck {
+                std::future::pending::<()>().await;
+            }
+        }
+
+        fn wire_log(&self) -> Arc<verre_agent_api::WireLog> {
+            Arc::new(verre_agent_api::WireLog::new(1024))
+        }
+    }
+
+    fn test_core() -> (tempfile::TempDir, Arc<Core>) {
+        let root = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        (root, Core::new(home, crate::registry::Registry::default()))
+    }
+
+    /// A thread with a session attached, and the generation its events carry.
+    fn attached(core: &Arc<Core>) -> (Arc<Thread>, u64) {
+        attached_to(core, Quiet { stuck: false })
+    }
+
+    fn attached_to(core: &Arc<Core>, session: Quiet) -> (Arc<Thread>, u64) {
+        let mut state = Timeline::new(new_summary("antigravity", "c1", "c1".into(), None));
+        state.session = Some(Arc::new(session));
+        state.summary.live = true;
+        let generation = state.generation;
+        (Arc::new(Thread::new(core, state)), generation)
+    }
+
+    fn options(ids: &[&str], model: &str) -> Vec<ConfigOption> {
+        ids.iter()
+            .map(|id| {
+                let (category, value) = if *id == "model" {
+                    ("model", model)
+                } else {
+                    ("other", "default")
+                };
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "name": id, "category": category, "currentValue": value,
+                    "choices": [
+                        {"name": "Pro", "value": "pro"},
+                        {"name": "Flash", "value": "flash"},
+                        {"name": "Default", "value": "default"}
+                    ]
+                }))
+                .unwrap()
+            })
+            .collect()
+    }
+
+    fn remembered(core: &Core) -> Vec<String> {
+        let options = core.store.thread_options("antigravity:c1").unwrap();
+        options
+            .unwrap_or_default()
+            .into_iter()
+            .map(|option| option.id)
+            .collect()
+    }
+
+    fn confirm(thread: &Thread, generation: u64, turn: &str, stop_reason: StopReason) {
+        let end = ItemDraft::turn_end(turn, stop_reason, None, None, None);
+        let end_item_id = end.id.clone();
+        thread.handle(generation, SessionEvent::Item(end));
+        thread.handle(generation, SessionEvent::TurnConfirmed { end_item_id });
+    }
+
+    #[tokio::test]
+    async fn listing_decides_resumability_only_while_no_session_is_attached() {
+        let (_root, core) = test_core();
+        let mut listed = new_summary("antigravity", "c1", "c1".into(), None);
+        listed.resumable = false;
+        let thread = Thread::new(&core, Timeline::new(listed.clone()));
+        listed.resumable = true;
+        thread.apply_listing(&listed);
+        assert!(thread.state.lock().unwrap().summary.resumable);
+        listed.resumable = false;
+        thread.apply_listing(&listed);
+        assert!(!thread.state.lock().unwrap().summary.resumable);
+
+        let (live, _) = attached(&core);
+        live.apply_listing(&listed);
+        assert!(live.state.lock().unwrap().summary.resumable);
+    }
+
+    #[tokio::test]
+    async fn fewer_options_are_remembered_only_after_a_confirmed_turn() {
+        let (_root, core) = test_core();
+        let all = ["model", "thought_level", "mode"];
+        let full = options(&all, "pro");
+        core.store
+            .set_thread_options("antigravity:c1", &full)
+            .unwrap();
+
+        // The same options with other values are remembered at once.
+        let (thread, generation) = attached(&core);
+        let switched = options(&all, "flash");
+        thread.handle(generation, SessionEvent::Options(switched.clone()));
+        assert_eq!(
+            core.store.thread_options("antigravity:c1").unwrap(),
+            Some(switched.clone())
+        );
+
+        // Fewer options are shown but not remembered. Neither a turn end the agent did not confirm
+        // (an ACP load can produce one) nor a failed turn it confirms counts. Later reports are
+        // compared with what the thread showed before the first partial list, even if the cache
+        // changed in the meantime. When the session ends the thread shows and remembers that again.
+        let partial = options(&["mode"], "");
+        thread.handle(generation, SessionEvent::Options(partial.clone()));
+        assert_eq!(thread.state.lock().unwrap().options, partial);
+        thread.handle(
+            generation,
+            SessionEvent::Item(ItemDraft::turn_end(
+                "t1",
+                StopReason::EndTurn,
+                None,
+                None,
+                None,
+            )),
+        );
+        confirm(&thread, generation, "t0", StopReason::Error);
+        confirm(&thread, generation, "t0b", StopReason::Cancelled);
+        assert_eq!(remembered(&core), all);
+        core.store
+            .set_thread_options("antigravity:c1", &partial)
+            .unwrap();
+        thread.handle(
+            generation,
+            SessionEvent::Options(options(&["thought_level", "mode"], "")),
+        );
+        assert_eq!(remembered(&core), ["mode"]);
+        thread.handle(generation, SessionEvent::Closed { error: None });
+        {
+            let state = thread.state.lock().unwrap();
+            assert_eq!(state.options, switched);
+            assert!(!state.options_dirty && state.options_before.is_none());
+        }
+        assert!(thread.options_reported());
+        assert_eq!(remembered(&core), all);
+
+        // A turn the agent confirms after them makes them the thread's options.
+        let (thread, generation) = attached(&core);
+        thread.handle(generation, SessionEvent::Options(partial.clone()));
+        assert_eq!(remembered(&core), all);
+        confirm(&thread, generation, "t2", StopReason::EndTurn);
+        assert_eq!(remembered(&core), ["mode"]);
+
+        // A confirmation covers only the options it was shown with.
+        thread.handle(generation, SessionEvent::Options(full.clone()));
+        assert_eq!(remembered(&core), all);
+        thread.handle(
+            generation,
+            SessionEvent::Options(options(&["model", "mode"], "pro")),
+        );
+        assert_eq!(remembered(&core), all);
+    }
+
+    #[tokio::test]
+    async fn vouched_options_may_offer_fewer() {
+        let (_root, core) = test_core();
+        core.store
+            .set_thread_options(
+                "antigravity:c1",
+                &options(&["model", "thought_level", "mode"], "pro"),
+            )
+            .unwrap();
+        let (thread, generation) = attached(&core);
+        let switched = options(&["model", "mode"], "flash");
+        thread.state.lock().unwrap().vouched_options = Some((generation, switched.clone()));
+        thread.handle(generation, SessionEvent::Options(options(&["mode"], "")));
+        assert_eq!(remembered(&core), ["model", "thought_level", "mode"]);
+        thread.handle(generation, SessionEvent::Options(switched));
+        assert_eq!(remembered(&core), ["model", "mode"]);
+    }
+
+    #[tokio::test]
+    async fn a_vouch_still_counts_when_the_session_ends_before_it_is_written() {
+        let (_root, core) = test_core();
+        core.store
+            .set_thread_options("antigravity:c1", &options(&["model", "mode"], "pro"))
+            .unwrap();
+        let (thread, generation) = attached(&core);
+        let partial = options(&["mode"], "");
+        thread.handle(generation, SessionEvent::Options(partial.clone()));
+        thread.state.lock().unwrap().vouch_confirmed(generation);
+        thread.handle(generation, SessionEvent::Closed { error: None });
+        assert_eq!(thread.state.lock().unwrap().options, partial);
+        assert_eq!(remembered(&core), ["mode"]);
+    }
+
+    #[tokio::test]
+    async fn releasing_shows_earlier_options_before_the_agent_detaches() {
+        let (_root, core) = test_core();
+        let full = options(&["model", "mode"], "pro");
+        core.store
+            .set_thread_options("antigravity:c1", &full)
+            .unwrap();
+        let (thread, generation) = attached_to(&core, Quiet { stuck: true });
+        thread.handle(generation, SessionEvent::Options(options(&["mode"], "")));
+        let release = thread.release(false, None);
+        assert!(tokio::time::timeout(Duration::from_millis(50), release)
+            .await
+            .is_err());
+        assert_eq!(thread.state.lock().unwrap().options, full);
+        assert_eq!(remembered(&core), ["model", "mode"]);
+    }
+
+    #[tokio::test]
+    async fn starting_options_are_cached_unless_the_session_offered_more_since() {
+        let (_root, core) = test_core();
+        let cached = |key: &str| {
+            core.home
+                .read_state(|state| state.options.get(key).map(|cached| cached.options.len()))
+        };
+        let started = |ids: &[&str]| AgentOptionsResult {
+            options: options(ids, "pro"),
+            commands: Vec::new(),
+            needs_session: false,
+        };
+
+        let (thread, generation) = attached(&core);
+        thread.state.lock().unwrap().initial_options = Some(("a".into(), started(&["mode"])));
+        thread.handle(
+            generation,
+            SessionEvent::Options(options(&["model", "mode"], "pro")),
+        );
+        confirm(&thread, generation, "t1", StopReason::EndTurn);
+        assert_eq!(cached("a"), None);
+
+        let (thread, generation) = attached(&core);
+        thread.state.lock().unwrap().initial_options = Some(("b".into(), started(&["mode"])));
+        thread.handle(generation, SessionEvent::Options(options(&["mode"], "")));
+        confirm(&thread, generation, "t1", StopReason::EndTurn);
+        assert_eq!(cached("b"), Some(1));
+    }
+
+    #[tokio::test]
+    async fn saved_choices_are_forgotten_only_when_a_confirmed_session_lacks_them() {
+        let (_root, core) = test_core();
+        let saved = |id: &str| {
+            core.home.read_state(|state| {
+                state
+                    .threads
+                    .get("antigravity:c1")
+                    .and_then(|overlay| overlay.options.get(id).cloned())
+            })
+        };
+        for (id, value) in [
+            ("model", "pro"),
+            ("thought_level", "high"),
+            ("effort", "max"),
+        ] {
+            Thread::save_option(&core, "antigravity:c1", id, value).unwrap();
+        }
+        let (thread, generation) = attached(&core);
+        thread.handle(
+            generation,
+            SessionEvent::Options(options(&["model", "mode"], "flash")),
+        );
+        thread.state.lock().unwrap().unapplied_choices = vec![
+            ("model".into(), "pro".into()),
+            ("thought_level".into(), "low".into()),
+            ("effort".into(), "max".into()),
+        ];
+        thread.remember_options(&core);
+        assert_eq!(saved("effort").as_deref(), Some("max"));
+
+        confirm(&thread, generation, "t1", StopReason::EndTurn);
+        assert_eq!(saved("model").as_deref(), Some("pro"));
+        assert_eq!(saved("thought_level").as_deref(), Some("high"));
+        assert_eq!(saved("effort"), None);
+    }
+
+    #[tokio::test]
+    async fn a_choice_saved_again_before_a_confirmation_is_written_stays() {
+        let (_root, core) = test_core();
+        Thread::save_option(&core, "antigravity:c1", "model", "pro").unwrap();
+        let (thread, generation) = attached(&core);
+        thread.handle(generation, SessionEvent::Options(options(&["mode"], "")));
+        let initial = {
+            let mut state = thread.state.lock().unwrap();
+            state.unapplied_choices = vec![("model".into(), "pro".into())];
+            state.vouch_confirmed(generation)
+        };
+        {
+            let _write = thread.options_write.lock().unwrap();
+            Thread::save_option(&core, "antigravity:c1", "model", "pro").unwrap();
+            thread
+                .state
+                .lock()
+                .unwrap()
+                .unapplied_choices
+                .retain(|(id, _)| id != "model");
+        }
+        thread.turn_confirmed(&core, generation, initial);
+        let saved = core.home.read_state(|state| {
+            state
+                .threads
+                .get("antigravity:c1")
+                .and_then(|overlay| overlay.options.get("model").cloned())
+        });
+        assert_eq!(saved.as_deref(), Some("pro"));
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_list_is_what_later_reports_are_compared_with() {
+        let (_root, core) = test_core();
+        let all = ["model", "thought_level", "mode"];
+        core.store
+            .set_thread_options("antigravity:c1", &options(&all, "pro"))
+            .unwrap();
+        let (thread, generation) = attached(&core);
+        let two = options(&["model", "mode"], "pro");
+        thread.handle(generation, SessionEvent::Options(two.clone()));
+        assert_eq!(remembered(&core), all);
+        let _ = thread.state.lock().unwrap().vouch_confirmed(generation);
+        let mut changed = two;
+        changed[1].current_value = "flash".into();
+        thread.handle(generation, SessionEvent::Options(changed.clone()));
+        assert_eq!(
+            core.store.thread_options("antigravity:c1").unwrap(),
+            Some(changed)
+        );
+    }
+
+    #[tokio::test]
+    async fn earlier_options_shown_again_keep_what_the_session_showed() {
+        let (_root, core) = test_core();
+        let full = options(&["model", "thought_level", "mode"], "pro");
+        core.store
+            .set_thread_options("antigravity:c1", &full)
+            .unwrap();
+        let shown = |thread: &Thread| thread.state.lock().unwrap().options.clone();
+
+        // The pickers the session showed stay as it reported them; the others come back.
+        let (thread, generation) = attached(&core);
+        let mut partial = options(&["mode"], "");
+        partial[0].current_value = "flash".into();
+        partial[0].choices.retain(|choice| choice.value != "pro");
+        Thread::save_option(&core, "antigravity:c1", "mode", "flash").unwrap();
+        thread.handle(generation, SessionEvent::Options(partial.clone()));
+        thread.handle(generation, SessionEvent::Closed { error: None });
+        let mut expected = full;
+        expected[2] = partial[0].clone();
+        assert_eq!(shown(&thread), expected);
+        assert_eq!(
+            core.store.thread_options("antigravity:c1").unwrap(),
+            Some(expected.clone())
+        );
+
+        // A saved choice the session refused is not shown as if it applied.
+        let (thread, generation) = attached(&core);
+        let mut refused = options(&["mode"], "");
+        refused[0]
+            .choices
+            .retain(|choice| choice.value == "default");
+        thread.handle(generation, SessionEvent::Options(refused.clone()));
+        thread.handle(generation, SessionEvent::Closed { error: None });
+        expected[2] = refused[0].clone();
+        assert_eq!(shown(&thread), expected);
+    }
+
+    #[tokio::test]
+    async fn a_changed_catalog_is_remembered_as_reported() {
+        let (_root, core) = test_core();
+        core.store
+            .set_thread_options("antigravity:c1", &options(&["model", "sandbox"], "pro"))
+            .unwrap();
+        let (thread, generation) = attached(&core);
+        thread.handle(
+            generation,
+            SessionEvent::Options(options(&["model", "permissions"], "pro")),
+        );
+        assert_eq!(remembered(&core), ["model", "permissions"]);
     }
 }

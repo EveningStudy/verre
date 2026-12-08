@@ -892,30 +892,13 @@ impl Core {
         // another directory so switching projects does not require clicking "Load options" again.
         if params.prepare != Some(true) {
             let fallback = self.home.read_state(|state| {
-                state
-                    .options
-                    .iter()
-                    .filter_map(|(stored_key, value)| {
-                        let (stored_agent, stored_version, _stored_cwd, stored_selected): (
-                            String,
-                            Option<String>,
-                            Option<String>,
-                            BTreeMap<String, String>,
-                        ) = serde_json::from_str(stored_key).ok()?;
-                        if stored_agent != agent.id()
-                            || stored_version != version
-                            || stored_selected != selected
-                            || value.options.is_empty()
-                        {
-                            return None;
-                        }
-                        Some(AgentOptionsResult {
-                            options: value.options.clone(),
-                            commands: Vec::new(),
-                            needs_session: false,
-                        })
-                    })
-                    .next()
+                cached_elsewhere(state, agent.id(), version.as_deref(), &selected).map(|value| {
+                    AgentOptionsResult {
+                        options: value.options.clone(),
+                        commands: Vec::new(),
+                        needs_session: false,
+                    }
+                })
             });
             if let Some(mut cached) = fallback {
                 merge_independent(&mut cached);
@@ -1048,12 +1031,17 @@ impl Core {
         })
     }
 
+    /// Caches the options a new session started with for its agent. Options that offer fewer
+    /// than the cache shows for this directory, or for another one when this has none yet, are
+    /// returned instead with the cached list they fall short of, for the thread to cache once the
+    /// agent confirms a turn and to compare its options with until then: an agent without its
+    /// backend can start with a partial list.
     pub(crate) async fn remember_initial_options(
         &self,
         agent_id: &str,
         cwd: &Path,
         mut options: verre_agent_api::AgentOptions,
-    ) -> Result<()> {
+    ) -> Result<Option<(String, AgentOptionsResult, Vec<verre_proto::ConfigOption>)>> {
         let version = options_version(self.agent_info(agent_id).await?.version.as_deref());
         let cache_cwd = self.option_cache_cwd(Some(cwd));
         let key = option_key(
@@ -1063,17 +1051,25 @@ impl Core {
             &BTreeMap::new(),
         )?;
         normalize_agent_options(agent_id, &mut options.options);
+        let result = AgentOptionsResult {
+            options: options.options,
+            commands: options.commands,
+            needs_session: false,
+        };
+        let unselected = BTreeMap::new();
         self.home.change_state(|state| {
-            state.options.insert(
-                key,
-                AgentOptionsResult {
-                    options: options.options,
-                    commands: options.commands,
-                    needs_session: false,
-                },
-            )
-        })?;
-        Ok(())
+            let fuller = state
+                .options
+                .get(&key)
+                .or_else(|| cached_elsewhere(state, agent_id, version.as_deref(), &unselected))
+                .filter(|cached| crate::sessions::offers_fewer(&result.options, &cached.options))
+                .map(|cached| cached.options.clone());
+            if let Some(fuller) = fuller {
+                return Some((key, result, fuller));
+            }
+            state.options.insert(key, result);
+            None
+        })
     }
 
     pub(crate) async fn update_settings(&self, params: SettingsUpdateParams) -> Result<Settings> {
@@ -1684,6 +1680,28 @@ impl Core {
 /// different options after Verre updates.
 fn options_version(agent: Option<&str>) -> Option<String> {
     agent.map(|agent| format!("{agent} verre/{}", env!("CARGO_PKG_VERSION")))
+}
+
+/// Options cached for this agent version and selection in some other directory.
+fn cached_elsewhere<'a>(
+    state: &'a crate::home::State,
+    agent: &str,
+    version: Option<&str>,
+    selected: &BTreeMap<String, String>,
+) -> Option<&'a AgentOptionsResult> {
+    state.options.iter().find_map(|(key, value)| {
+        let (stored_agent, stored_version, _, stored_selected): (
+            String,
+            Option<String>,
+            Option<String>,
+            BTreeMap<String, String>,
+        ) = serde_json::from_str(key).ok()?;
+        (stored_agent == agent
+            && stored_version.as_deref() == version
+            && &stored_selected == selected
+            && !value.options.is_empty())
+        .then_some(value)
+    })
 }
 
 fn option_key(

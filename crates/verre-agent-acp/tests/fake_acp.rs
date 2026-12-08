@@ -1467,7 +1467,9 @@ async fn suites() {
     devin.shutdown().await;
 
     let agent = Arc::new(agent("auth"));
+    assert_eq!(agent.can_resume(), None);
     let info = agent.info().await;
+    assert_eq!(agent.can_resume(), Some(true));
     assert_eq!(info.version.as_deref(), Some("fake-acp 1.0"));
     assert_eq!(info.auth.state, AuthState::Ok);
     assert_eq!(info.auth.methods[0].id, "test");
@@ -1646,6 +1648,7 @@ async fn suites() {
     agent.authenticate("test").await.unwrap();
     agent.prepare_options(None, &BTreeMap::new()).await.unwrap();
     agent.shutdown().await;
+    assert_eq!(agent.can_resume(), Some(true));
 
     let mut spec = SpawnSpec::new(env::current_exe().unwrap());
     spec.args = vec!["--agent".into(), "env".into()];
