@@ -8,13 +8,26 @@ before the core URL is known or when the core fails to start.
 
 ## Data folder
 
-Verre keeps everything it writes in one folder: `~/.verre` by default
-(`%USERPROFILE%\.verre` on Windows), or the folder named by the `VERRE_HOME`
-environment variable. **Settings → About → Data directory** shows the folder in
-use. The agents keep their own sessions in their own folders (`~/.claude`,
+Verre keeps what it writes in `~/.verre` (`%USERPROFILE%\.verre` on Windows).
+The agents keep their own sessions in their own folders (`~/.claude`,
 `~/.codex`, ...), which Verre never moves.
 
-### Keep it on another drive (Windows)
+**Settings → Storage** lists the folders Verre uses and the space each takes.
+Most of it usually goes to two of them, and both can be moved there:
+
+- **Quick chats**: new quick chats are created in the folder you choose. Quick
+  chats started earlier stay in their folder and can still be continued,
+  because each agent continues a session in the folder it started in. Their
+  folder is listed as **Earlier quick chats**.
+- **Voice models**: the installed models move to the folder you choose.
+
+Choose an empty or new folder. The reset button next to **Change…** returns to
+the default folder inside `~/.verre`.
+
+### Move the whole data folder (Windows)
+
+The rest of the folder holds settings, the search index and logs. To move it
+too, point the `VERRE_HOME` environment variable at another folder:
 
 1. Quit Verre from its tray icon. Closing the window can leave it running in the tray.
 2. Move the `.verre` folder from your user folder to a folder that only Verre
@@ -25,15 +38,14 @@ use. The agents keep their own sessions in their own folders (`~/.claude`,
 3. Set the user environment variable `VERRE_HOME` to the full path of that
    folder: run `setx VERRE_HOME "D:\VerreData"`, or use **Edit environment
    variables for your account** in Windows search (type the path without quotes).
-4. Start Verre and check **Settings → About → Data directory**.
+4. Start Verre and check **Verre data** in **Settings → Storage**.
 
 The installed app keeps updating itself, showing notifications and starting at
 sign-in, and `verre serve` uses the same folder.
 
-Quick chats run in subfolders of `scratch` in the data folder. After a move,
-quick chats started before it keep their history, but they can only be
-continued from their original folder. To keep continuing them, leave a link
-at the old place instead of setting `VERRE_HOME` in step 3:
+Quick chats kept in the data folder can only be continued from their original
+folder after such a move. To keep continuing them, leave a link at the old
+place instead of setting `VERRE_HOME` in step 3:
 
 ```bat
 mklink /J "%USERPROFILE%\.verre" "D:\VerreData"
@@ -56,8 +68,9 @@ removes the data folder: the `VERRE_HOME` folder and `%USERPROFILE%\.verre`. A
 folder is removed only when everything in it is something Verre creates;
 otherwise the uninstaller leaves it and names it in a message. Links inside it,
 such as junctions an agent created in a quick chat, are removed without
-touching what they point to. Updates never remove data. On macOS and Linux,
-delete the folder yourself after removing the app.
+touching what they point to. Updates never remove data. Folders chosen in
+**Settings → Storage** are left in place; delete them yourself. On macOS and
+Linux, delete the data folder yourself after removing the app.
 
 ## Run in development
 

@@ -5,7 +5,7 @@
 Verre is a local process. It starts the coding-agent CLIs installed on your
 machine (Claude Code, Codex, Kiro, Antigravity, Devin, and custom ACP agents) as
 child processes with your own permissions, and it serves the UI on `127.0.0.1`.
-Everything Verre stores goes under `~/.verre` (`VERRE_HOME` overrides it);
+Everything Verre stores goes under `~/.verre` (`VERRE_HOME` overrides it), except quick chats and voice models when the user picks another folder for them in Settings → Storage;
 the agents' own session stores are opened read-only. Verre never silently writes
 hidden config into project workspaces — only explicit, user-triggered actions
 touch a workspace.

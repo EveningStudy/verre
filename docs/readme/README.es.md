@@ -36,7 +36,7 @@
 
 - **Transparente como el vidrio.** Lo que escribes llega intacto al binario oficial: sin prompts del sistema añadidos, sin envoltorios ni servidores MCP extra. Tu `CLAUDE.md`, `config.toml`, hooks, skills, pasarelas y límites de uso funcionan igual que en la terminal, con registro sin procesar visible en cada hilo.
 - **Ligero de verdad.** Un solo núcleo en Rust (~14 MB) y la WebView del sistema (~40 MB de RAM en reposo, sin Electron ni Node), con diffs Git de solo lectura, 10 temas integrados y personalizados, voz sin conexión opcional e interfaz en 8 idiomas.
-- **Cero rastro, salida limpia.** Solo escribe en `~/.verre` (`VERRE_HOME` lo cambia), abre las bases de otros agentes en modo solo lectura, deja tus proyectos intactos y detiene todos sus subprocesos al cerrar. Para desinstalarlo, borra la app y `~/.verre`; si activaste **Iniciar al iniciar sesión**, desactívalo antes.
+- **Cero rastro, salida limpia.** Solo escribe en `~/.verre` (`VERRE_HOME` lo cambia) y en las carpetas que elijas en **Ajustes → Almacenamiento**, abre las bases de otros agentes en modo solo lectura, deja tus proyectos intactos y detiene todos sus subprocesos al cerrar. Para desinstalarlo, borra la app y esas carpetas; si activaste **Iniciar al iniciar sesión**, desactívalo antes.
 - **Una barra lateral para todo.** Explora sesiones locales de Verre, apps oficiales y CLIs, busca en inglés y CJK, y salta directo a sesiones secundarias lanzadas por otro agente (como Claude Code ejecutando `codex exec`).
 - **Acceso remoto privado.** Empareja un teléfono o navegador mediante Tailscale Serve, tu propio proxy inverso HTTPS o la red local, aprueba permisos desde cualquier lugar e interviene en turnos activos.
 
@@ -88,7 +88,7 @@ Descarga los instaladores de escritorio o el binario `verre` CLI desde [Releases
 - **macOS:** `.dmg` / `.app` para Apple Silicon e Intel, más CLI `verre`.
 - **Linux:** `.deb` y `.AppImage` (x86_64), más una CLI `verre` estática para x86_64 y ARM64 que también funciona en Alpine y otros sistemas musl.
 
-Verre guarda sus datos en `~/.verre`. Para tenerlos en otra unidad o borrarlos al desinstalar en Windows, consulta [Carpeta de datos](../desktop.md#data-folder).
+Verre guarda sus datos en `~/.verre`. Los chats rápidos y los modelos de voz se pueden llevar a otra unidad en **Ajustes → Almacenamiento**. Para mover el resto o borrarlo al desinstalar en Windows, consulta [Carpeta de datos](../desktop.md#data-folder).
 
 Las compilaciones incluyen firma para el actualizador interno de Verre, pero aún no tienen certificados comerciales de firma de sistema operativo:
 

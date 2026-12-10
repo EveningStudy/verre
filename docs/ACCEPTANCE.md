@@ -93,6 +93,7 @@ The touch composer build passed the Edge production browser smoke and HTTPS prox
 - Windows secondary-display tray menu and physical drag from Explorer.
 - iPhone Safari with the system keyboard open and its screen after revocation.
 - First sign-in with vendor accounts.
+- Settings → Storage in the installed desktop app: the system folder dialog for **Change…**, a real Codex or Claude quick chat started in a chosen folder and one continued in an earlier folder, and real voice models moved to another drive and used afterwards.
 - GitHub's three-platform CI for this source revision, distribution signing, and notarization.
 
 On the Mac used in check 31, macOS omitted the status item where the menu bar met the display notch. The Dock and AppKit application menu provided the tested window and quit controls.
