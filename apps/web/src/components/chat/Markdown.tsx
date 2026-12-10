@@ -69,6 +69,13 @@ function hasExtension(name: string) {
   return !!ext && /[A-Za-z]/.test(ext[1]!);
 }
 
+/** Files that are conventionally named without an extension. */
+const PLAIN_FILE = /^(?:makefile|gnumakefile|dockerfile|containerfile|justfile|rakefile|gemfile|procfile|vagrantfile|brewfile|license|licence|readme|changelog|authors|copying|notice)$/i;
+
+function looksLikeFile(name: string) {
+  return hasExtension(name) || PLAIN_FILE.test(name);
+}
+
 function isAbsolutePath(path: string) {
   return WINDOWS_ABSOLUTE.test(path) || UNC_PATH.test(path) || HOME_PATH.test(path) || path.startsWith("/");
 }
@@ -86,7 +93,7 @@ function isRelativeFile(path: string) {
   if (!/[\\/]/.test(path) || /^[@\-~]/.test(path)) return false;
   const segments = path.replace(/^\.{1,2}[\\/]/, "").split(/[\\/]/);
   if (segments.some((segment) => !RELATIVE_SEGMENT.test(segment))) return false;
-  return hasExtension(segments.at(-1)!) && !DOMAIN_LIKE.test(segments[0]!);
+  return looksLikeFile(segments.at(-1)!) && !DOMAIN_LIKE.test(segments[0]!);
 }
 
 /** An inline code span that names a local file or folder, with an optional `:line[:col]`. */
@@ -101,9 +108,9 @@ function codePath(text: string, hasCwd: boolean): FileTarget | null {
   if (path.startsWith("/")) {
     const segments = path.split("/").filter(Boolean);
     if (segments.length < 2) return null;
-    return hasExtension(segments.at(-1)!) || UNIX_ROOTS.has(segments[0]!) ? target : null;
+    return looksLikeFile(segments.at(-1)!) || UNIX_ROOTS.has(segments[0]!) ? target : null;
   }
-  return hasCwd && isRelativeFile(path) ? target : null;
+  return hasCwd && (isRelativeFile(path) || PLAIN_FILE.test(path)) ? target : null;
 }
 
 /** A Markdown link target that points at a local file: `file://` URLs or scheme-less paths. */
@@ -139,7 +146,7 @@ function linkPath(href: string, hasCwd: boolean): FileTarget | null {
   if (!hasCwd) return null;
   const segments = target.path.replace(/^\.{1,2}[\\/]/, "").split(/[\\/]/);
   const last = segments.at(-1) ?? "";
-  return hasExtension(last) || (segments.length > 1 && segments.slice(0, last ? undefined : -1).every((s) => RELATIVE_SEGMENT.test(s)))
+  return looksLikeFile(last) || (segments.length > 1 && segments.slice(0, last ? undefined : -1).every((s) => RELATIVE_SEGMENT.test(s)))
     ? target
     : null;
 }
@@ -189,14 +196,13 @@ function ActiveFileRef({ target, variant, children }: { target: FileTarget; vari
   const directory = /[\\/]$/.test(target.path);
   /** A network path is only touched from the menu, where its full address is shown. */
   const network = /^[\\/]{2}/.test(path);
-  const name = target.path.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) ?? "";
   const preview = () => actions.openPreviewDrawer(openCwd, path, target.line);
   const reveal = () => void actions.openExternal(openCwd, "folder", path);
   const edit = () => void actions.openExternal(openCwd, "editor", path, target.line);
   const open = (event: MouseEvent) => {
     if (network) copy();
     else if (previewable && (event.ctrlKey || event.metaKey)) edit();
-    else if (previewable && !directory && hasExtension(name)) preview();
+    else if (previewable && !directory) preview();
     else reveal();
   };
   return (

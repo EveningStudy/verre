@@ -464,7 +464,9 @@ export class MockTransport implements Transport {
       this.emit({ event: "voice.progress", data: { stage: "moving", downloadedBytes: 0, totalBytes: 0, done: true, error: null } });
       this.storage.voice = path;
     }
-    return this.storageStatus();
+    const status = this.storageStatus();
+    this.emit({ event: "storage.updated", data: { status } });
+    return status;
   }
 
   private desktopOnly() {

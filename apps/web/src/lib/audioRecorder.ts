@@ -12,8 +12,17 @@ export interface AudioSegment {
   durationMs: number;
 }
 
+export interface Recording extends AudioSegment {
+  /** Audio the microphone delivered, speech or not. */
+  capturedMs: number;
+  /** Whether any of it was loud enough to count as speech. */
+  heardSpeech: boolean;
+  /** Whether it ran to the moment recording stopped; false when its last moments may be missing. */
+  complete: boolean;
+}
+
 export interface RecordingSession {
-  stop: () => Promise<AudioSegment>;
+  stop: () => Promise<Recording>;
   cancel: () => void;
 }
 
@@ -50,7 +59,8 @@ export async function startRecording(
   try {
     if (signal.aborted) throw new DOMException("Recording cancelled", "AbortError");
     ctx = new AudioCtx();
-    return connectRecorder(stream, ctx, onLevel, onSegment);
+    if (ctx.state === "suspended") await ctx.resume();
+    return await connectRecorder(stream, ctx, onLevel, onSegment);
   } catch (error) {
     for (const track of stream.getTracks()) track.stop();
     void ctx?.close().catch(() => undefined);
@@ -58,39 +68,98 @@ export async function startRecording(
   }
 }
 
-function connectRecorder(
+interface Tap {
+  node: AudioNode;
+  /** Resolves true once every captured sample has been delivered, or false when the audio thread
+   * did not hand over the last of them in time. */
+  flush: () => Promise<boolean>;
+  close: () => void;
+}
+
+const FLUSH_TIMEOUT_MS = 3000;
+
+/** Delivers the microphone's samples. An AudioWorklet reads them on the audio thread; the page's own
+ * thread is busy while an agent streams its reply, and ScriptProcessorNode, which runs there,
+ * then repeats some blocks and drops others. Pages that cannot load the worklet fall back to it. */
+async function audioTap(ctx: AudioContext, receive: (samples: Float32Array) => void): Promise<Tap> {
+  const worklet = await workletNode(ctx);
+  if (worklet) {
+    let flushed = () => undefined as void;
+    worklet.port.onmessage = (event: MessageEvent<Float32Array | "flushed">) => {
+      if (event.data === "flushed") flushed();
+      else receive(event.data);
+    };
+    return {
+      node: worklet,
+      flush: () =>
+        new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => resolve(false), FLUSH_TIMEOUT_MS);
+          flushed = () => {
+            clearTimeout(timer);
+            resolve(true);
+          };
+          worklet.port.postMessage("flush");
+        }),
+      close: () => {
+        worklet.port.onmessage = null;
+        worklet.port.close();
+      },
+    };
+  }
+  const processor = ctx.createScriptProcessor(4096, 1, 1);
+  processor.onaudioprocess = (event) => receive(new Float32Array(event.inputBuffer.getChannelData(0)));
+  return {
+    node: processor,
+    flush: async () => true,
+    close: () => {
+      processor.onaudioprocess = null;
+    },
+  };
+}
+
+async function workletNode(ctx: AudioContext): Promise<AudioWorkletNode | null> {
+  if (!ctx.audioWorklet) return null;
+  try {
+    await ctx.audioWorklet.addModule("/recorder-worklet.js");
+    return new AudioWorkletNode(ctx, "verre-recorder", { channelCount: 1, channelCountMode: "explicit" });
+  } catch {
+    return null;
+  }
+}
+
+async function connectRecorder(
   stream: MediaStream,
   ctx: AudioContext,
   onLevel: (level: number) => void,
   onSegment: (segment: AudioSegment) => void,
-): RecordingSession {
+): Promise<RecordingSession> {
   const source = ctx.createMediaStreamSource(stream);
-  const processor = ctx.createScriptProcessor(4096, 1, 1);
   const silentGain = ctx.createGain();
   silentGain.gain.value = 0;
   const sampleRate = ctx.sampleRate || 48_000;
   const segmenter = new Segmenter(sampleRate);
   let closed = false;
+  let captured = 0;
 
-  processor.onaudioprocess = (event) => {
+  const tap = await audioTap(ctx, (samples) => {
     if (closed) return;
-    const samples = new Float32Array(event.inputBuffer.getChannelData(0));
+    captured += samples.length;
     const segment = segmenter.push(samples);
     onLevel(Math.min(1, segmenter.lastRms * 4.5));
     if (segment) onSegment(encodeChunks(segment, sampleRate));
-  };
+  });
 
-  source.connect(processor);
-  processor.connect(silentGain);
+  source.connect(tap.node);
+  tap.node.connect(silentGain);
   silentGain.connect(ctx.destination);
 
   const cleanup = () => {
     if (closed) return;
     closed = true;
-    processor.onaudioprocess = null;
+    tap.close();
     try {
       source.disconnect();
-      processor.disconnect();
+      tap.node.disconnect();
       silentGain.disconnect();
     } catch {
       // Ignore already disconnected nodes.
@@ -102,13 +171,18 @@ function connectRecorder(
   return {
     cancel: cleanup,
     stop: async () => {
+      const complete = closed || (await tap.flush());
       cleanup();
       const rest = segmenter.finish();
-      return rest ? encodeChunks(rest, sampleRate) : { base64: "", durationMs: 0 };
+      return {
+        ...(rest ? encodeChunks(rest, sampleRate) : { base64: "", durationMs: 0 }),
+        capturedMs: Math.round((captured / sampleRate) * 1000),
+        heardSpeech: segmenter.heardAnySpeech,
+        complete,
+      };
     },
   };
 }
-
 /** Splits a microphone stream into utterances. Leading silence and long pauses are shortened so they
  * do not use up the length limit; the rest of the audio is kept unchanged. */
 export class Segmenter {
@@ -128,6 +202,10 @@ export class Segmenter {
 
   constructor(sampleRate: number) {
     this.sampleRate = sampleRate;
+  }
+
+  get heardAnySpeech() {
+    return this.everHeardSpeech;
   }
 
   push(samples: Float32Array): Float32Array[] | undefined {

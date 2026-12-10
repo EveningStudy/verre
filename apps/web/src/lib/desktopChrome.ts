@@ -12,6 +12,8 @@ export interface DesktopChromeState {
   /** macOS full screen, where the traffic lights leave the title strip. */
   fullscreen: boolean;
   embeddedCore: boolean;
+  /** The desktop window is hidden in the tray, which the WebView may not report as hidden. */
+  hidden: boolean;
 }
 
 declare global {
@@ -24,7 +26,7 @@ declare global {
   }
 }
 
-const WEB: DesktopChromeState = { platform: "web", chrome: "web", maximized: false, fullscreen: false, embeddedCore: false };
+const WEB: DesktopChromeState = { platform: "web", chrome: "web", maximized: false, fullscreen: false, embeddedCore: false, hidden: false };
 
 function detect(): DesktopChromeState {
   const injected = window.__VERRE_DESKTOP__;
@@ -37,6 +39,7 @@ function detect(): DesktopChromeState {
       maximized: injected.maximized === true,
       fullscreen: injected.fullscreen === true,
       embeddedCore: injected.embeddedCore === true,
+      hidden: false,
     };
   }
   const params = new URLSearchParams(location.search);
@@ -52,20 +55,21 @@ let state = detect();
 const listeners = new Set<() => void>();
 document.documentElement.dataset.chrome = state.chrome;
 
-function setWindowState(patch: Partial<Pick<DesktopChromeState, "maximized" | "fullscreen">>) {
+function setWindowState(patch: Partial<Pick<DesktopChromeState, "maximized" | "fullscreen" | "hidden">>) {
   const next = { ...state, ...patch };
-  if (next.maximized === state.maximized && next.fullscreen === state.fullscreen) return;
+  if (next.maximized === state.maximized && next.fullscreen === state.fullscreen && next.hidden === state.hidden) return;
   state = next;
   for (const listener of listeners) listener();
 }
 
 window.addEventListener("verre:window-state", (event) => {
-  const detail = (event as CustomEvent<{ maximized?: unknown; fullscreen?: unknown }>).detail;
+  const detail = (event as CustomEvent<{ maximized?: unknown; fullscreen?: unknown; hidden?: unknown }>).detail;
   if (typeof detail?.maximized === "boolean") setWindowState({ maximized: detail.maximized });
   if (typeof detail?.fullscreen === "boolean") setWindowState({ fullscreen: detail.fullscreen });
+  if (typeof detail?.hidden === "boolean") setWindowState({ hidden: detail.hidden });
 });
 
-function subscribe(listener: () => void) {
+export function subscribeDesktopChrome(listener: () => void) {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
@@ -227,7 +231,7 @@ async function queryWindowFlag(command: "is_maximized" | "is_fullscreen"): Promi
 }
 
 export function useDesktopChrome(): DesktopChromeState {
-  const current = useSyncExternalStore(subscribe, getDesktopChrome);
+  const current = useSyncExternalStore(subscribeDesktopChrome, getDesktopChrome);
   const chrome = current.chrome;
   useEffect(() => {
     if (chrome === "custom") {

@@ -13,6 +13,7 @@ import type {
   Project,
   QueuedMessage,
   RemoteStatus,
+  StorageStatus,
   RequestResolution,
   RewindFilesResult,
   ServerEvent,
@@ -28,6 +29,7 @@ import type {
   WorktreesResult,
 } from "~/api/types";
 import { translate } from "~/i18n";
+import { getDesktopChrome, subscribeDesktopChrome } from "~/lib/desktopChrome";
 import { normalizePathKey } from "~/lib/format";
 import { syncPush } from "~/lib/push";
 import { insertBlock } from "~/lib/quote";
@@ -137,6 +139,7 @@ interface State {
   threadsLoaded: boolean;
   open: Record<string, OpenThread>;
   remote: RemoteStatus | null;
+  storage: StorageStatus | null;
   route: Route;
   filters: Filters;
   projectExpanded: Record<string, boolean>;
@@ -283,6 +286,7 @@ export const useStore = create<State>(() => ({
   threadsLoaded: false,
   open: {},
   remote: null,
+  storage: null,
   route: launchRoute(),
   filters: sanitizeFilters(getPrefs().filters),
   projectExpanded: getPrefs().projectExpanded ?? {},
@@ -514,6 +518,9 @@ function handleEvent(event: ServerEvent) {
     case "remote.updated":
       set({ remote: event.data.status });
       break;
+    case "storage.updated":
+      actions.setStorage(event.data.status);
+      break;
     case "app.navigate":
       actions.navigate({ view: "thread", threadId: event.data.threadId });
       break;
@@ -536,6 +543,10 @@ function handleEvent(event: ServerEvent) {
       break;
   }
 }
+
+let storageWrites = 0;
+let storageRead: Promise<void> | null = null;
+let storageReadAgain = false;
 
 const FIRST_PAGE = 500;
 const PROJECT_PAGE = 200;
@@ -824,7 +835,9 @@ export function startSync() {
         });
       }, 4500);
     }
-    if (reconnected) for (const id of Object.keys(get().open)) void actions.openThread(id, true).catch(() => undefined);
+    if (!reconnected) return;
+    void actions.refreshStorage().catch(() => undefined);
+    for (const id of Object.keys(get().open)) void actions.openThread(id, true).catch(() => undefined);
   });
   api.start();
   window.addEventListener("popstate", () => {
@@ -846,6 +859,12 @@ export function startSync() {
   };
   document.addEventListener("visibilitychange", seen);
   document.addEventListener("visibilitychange", reportPresence);
+  let hidden = getDesktopChrome().hidden;
+  subscribeDesktopChrome(() => {
+    if (getDesktopChrome().hidden === hidden) return;
+    hidden = getDesktopChrome().hidden;
+    reportPresence();
+  });
   window.addEventListener("focus", seen);
   navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
     const data = event.data as { type?: unknown; threadId?: unknown } | null;
@@ -867,7 +886,7 @@ export function startSync() {
 function reportPresence() {
   if (get().connection !== "open") return;
   void client()
-    .request("app.presence", { visible: document.visibilityState === "visible" })
+    .request("app.presence", { visible: document.visibilityState === "visible" && !getDesktopChrome().hidden })
     .catch(() => undefined);
 }
 
@@ -1560,6 +1579,36 @@ export const actions = {
 
   setSettings(settings: Settings) {
     set({ settings });
+  },
+
+  /** Where quick chats live decides which threads the sidebar lists as quick chats. */
+  setStorage(storage: StorageStatus) {
+    storageWrites += 1;
+    const quickChatDirs = [storage.quickChats.path, ...storage.earlierQuickChats.map((folder) => folder.path)];
+    set((state) => ({ storage, ...(state.app ? { app: { ...state.app, quickChatDirs } } : {}) }));
+  },
+
+  /** A status read that a change overtook is dropped, so the page never steps back. A refresh
+   * asked for while one is under way reads once more after it. */
+  refreshStorage(): Promise<void> {
+    if (storageRead) {
+      storageReadAgain = true;
+      return storageRead;
+    }
+    const writes = storageWrites;
+    storageRead = client()
+      .request("storage.status", {})
+      .then((storage) => {
+        if (storageWrites === writes) actions.setStorage(storage);
+      })
+      .finally(() => {
+        storageRead = null;
+        if (storageReadAgain) {
+          storageReadAgain = false;
+          void actions.refreshStorage().catch(() => undefined);
+        }
+      });
+    return storageRead;
   },
 
   setFilters(patch: Partial<Filters>) {

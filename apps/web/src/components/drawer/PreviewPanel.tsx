@@ -118,6 +118,13 @@ export function PreviewPanel({ cwd, path, line }: { cwd: string; path: string; l
 
   const result = state.loading ? null : state.result;
   const content = result?.content;
+  const folder = content?.kind === "directory";
+
+  useEffect(() => {
+    if (!folder || !local) return;
+    void actions.openExternal(cwd, "folder", path);
+    actions.closeDrawer();
+  }, [folder, local, cwd, path]);
   const isMarkdown = content?.kind === "text" && content.language === "markdown";
   const name = basename(path) || path;
   const copyPath = () => void copyText(result?.resolvedPath ?? path).then((ok) => ok && toast.success(t("common.copied")));
@@ -229,6 +236,10 @@ export function PreviewPanel({ cwd, path, line }: { cwd: string; path: string; l
               alt={path}
               className="max-h-[75vh] max-w-full rounded-lg border object-contain"
             />
+          </div>
+        ) : folder ? (
+          <div className="flex min-h-full items-center justify-center p-6">
+            <div className="max-w-sm rounded-xl border bg-muted/40 px-4 py-6 text-center text-sm text-muted-foreground">{t("preview.folder")}</div>
           </div>
         ) : content?.kind === "unsupported" ? (
           <div className="flex min-h-full items-center justify-center p-6">

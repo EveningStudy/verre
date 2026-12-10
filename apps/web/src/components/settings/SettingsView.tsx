@@ -1909,27 +1909,24 @@ function StorageSection() {
   const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
   const local = useIsLocalDesktop();
   const progress = useStore((s) => s.voiceProgress);
-  const [status, setStatus] = useState<StorageStatus | null>(null);
+  const status = useStore((s) => s.storage);
   const [error, setError] = useState<string | null>(null);
   const [changing, setChanging] = useState<StorageKind | null>(null);
   const [browsing, setBrowsing] = useState<StorageKind | null>(null);
 
   const refresh = () => {
     setError(null);
-    client()
-      .request("storage.status", {})
-      .then(setStatus)
-      .catch((failure) => setError(errorMessage(failure)));
+    actions.refreshStorage().catch((failure) => setError(errorMessage(failure)));
   };
-  useEffect(refresh, []);
+  const connection = useStore((s) => s.connection);
+  useEffect(() => {
+    if (connection === "open") refresh();
+  }, [connection]);
 
   const apply = async (kind: StorageKind, path: string | null) => {
     setChanging(kind);
     try {
-      const next = await client().request("storage.set", path ? { kind, path } : { kind });
-      setStatus(next);
-      const quickChatDirs = [next.quickChats.path, ...next.earlierQuickChats.map((folder) => folder.path)];
-      useStore.setState((state) => (state.app ? { app: { ...state.app, quickChatDirs } } : {}));
+      actions.setStorage(await client().request("storage.set", path ? { kind, path } : { kind }));
       if (kind === "voice") void actions.refreshVoice();
     } catch (failure) {
       toast.error(failure instanceof RpcFailure && failure.code === "bad_request" ? t("storage.unusable") : errorMessage(failure));

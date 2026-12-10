@@ -157,13 +157,14 @@ export function VoiceButton({
     setPhase("transcribing");
     setLevel(0);
     try {
-      const { base64, durationMs } = await active.stop();
-      if (durationMs >= 250 && base64) {
-        enqueueSegment(sessionId, base64);
+      const recording = await active.stop();
+      if (!recording.complete) toast.info(t("voice.cutShort"));
+      if (recording.durationMs >= 250 && recording.base64) {
+        enqueueSegment(sessionId, recording.base64);
       }
       await queueRef.current;
       if (sessionIdRef.current === sessionId && !insertedAnyRef.current && !hadErrorRef.current) {
-        toast.info(t("voice.empty"));
+        toast.info(t(recording.capturedMs === 0 ? "voice.noAudio" : recording.heardSpeech ? "voice.empty" : "voice.silent"));
       }
     } catch (error) {
       if (sessionIdRef.current === sessionId) {

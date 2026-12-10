@@ -65,6 +65,12 @@ export function ThreadView({ threadId }: { threadId: string }) {
     return () => actions.release(threadId);
   }, [threadId, attempt]);
 
+  const disconnected = failure instanceof RpcFailure && failure.code === "disconnected";
+  const connection = useStore((s) => s.connection);
+  useEffect(() => {
+    if (disconnected && connection === "open") setAttempt((n) => n + 1);
+  }, [disconnected, connection]);
+
   const firstChild = useStore((s) => {
     if (!expandChildrenOnLoad) return undefined;
     for (const item of s.open[threadId]?.items ?? []) if (item.type === "tool_call" && item.childThreadIds[0]) return item.childThreadIds[0];
@@ -84,6 +90,11 @@ export function ThreadView({ threadId }: { threadId: string }) {
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-(--workspace-gutter) text-sm text-muted-foreground">
             {needsAuth(failure) && agent ? (
               <SignInCard agent={agent} onDone={() => setAttempt((n) => n + 1)} />
+            ) : disconnected ? (
+              <span className="flex items-center gap-2">
+                <Spinner className="size-3.5" />
+                {t("thread.reconnecting")}
+              </span>
             ) : (
               <>
                 <span>{t("thread.notFound")}</span>
