@@ -1,6 +1,7 @@
 mod autostart;
 mod core;
 mod fonts;
+mod portable;
 mod updater;
 
 use std::error::Error;
@@ -82,8 +83,13 @@ async fn set_launch_at_login(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() -> Result<()> {
+    // Before anything resolves a path: a copy unpacked next to its own `data` folder
+    // keeps the core lock, settings, index, wire logs and WebView profile there.
+    portable::init();
     let tag = side_by_side_tag();
     let mut builder = tauri::Builder::default();
+    // One installed window per machine. A tagged window (another build, or a portable copy)
+    // owns its own data directory instead, which the core lock already keeps single-owner.
     if tag.is_none() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if !args.iter().any(|arg| arg == autostart::LOGIN_ARG) {
@@ -181,6 +187,9 @@ pub fn run() -> Result<()> {
 }
 
 fn side_by_side_tag() -> Option<String> {
+    if portable::enabled() {
+        return Some(portable::TAG.to_owned());
+    }
     let requested = std::env::args_os()
         .skip(1)
         .any(|arg| arg == "--new-instance");

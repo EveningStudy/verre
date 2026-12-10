@@ -11,10 +11,21 @@ pub(crate) fn launched_at_login() -> bool {
 }
 
 pub(crate) fn is_enabled() -> Result<bool, String> {
+    if crate::portable::enabled() {
+        return Ok(false);
+    }
     launcher()?.is_enabled().map_err(|error| error.to_string())
 }
 
 pub(crate) fn set_enabled(enabled: bool) -> Result<bool, String> {
+    // A portable copy moves with its folder, so a login entry recorded now would point at a
+    // path that may be gone by the next sign-in. The switch stays off and says why.
+    if crate::portable::enabled() {
+        if enabled {
+            return Err("Start at sign-in is not available in a portable copy".into());
+        }
+        return Ok(false);
+    }
     let launcher = launcher()?;
     let result = if enabled {
         launcher.enable()

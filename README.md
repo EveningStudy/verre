@@ -84,7 +84,7 @@ Verre launches each agent's official CLI interface directly with your existing c
 
 Download desktop installers or the headless `verre` CLI from [Releases](https://github.com/EveningStudy/verre/releases):
 
-- **Windows:** NSIS installer (`*-setup.exe`) and portable `verre` CLI.
+- **Windows:** NSIS installer (`*-setup.exe`), a portable `*-portable.zip` that keeps its data beside the executable ([docs/portable.md](docs/portable.md)), and the portable `verre` CLI.
 - **macOS:** Apple Silicon & Intel `.dmg` / `.app`, plus `verre` CLI.
 - **Linux:** `.deb` and `.AppImage` (x86_64), plus a static `verre` CLI for x86_64 and ARM64 that also runs on Alpine and other musl systems.
 

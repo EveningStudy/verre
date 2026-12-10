@@ -59,6 +59,12 @@ impl UpdateDriver for DesktopUpdater {
     fn check(&self) -> UpdateFuture<'_, UpdateCheckResult> {
         Box::pin(async move {
             let current = env!("CARGO_PKG_VERSION").to_owned();
+            // A portable copy is updated by replacing its folder, so it never offers the
+            // installer: `canAutoInstall` stays false and the button opens the release page.
+            if crate::portable::enabled() {
+                *self.pending.lock().await = None;
+                return self.fallback.check().await;
+            }
             if let Some(pubkey) = Self::configured_pubkey() {
                 let endpoint = Url::parse(UPDATER_ENDPOINT)
                     .map_err(|error| AgentError::new(ErrorCode::Internal, error.to_string()))?;
@@ -126,6 +132,11 @@ impl UpdateDriver for DesktopUpdater {
         publish: Arc<dyn Fn(ServerEvent) + Send + Sync>,
     ) -> UpdateFuture<'_, UpdateInstallResult> {
         Box::pin(async move {
+            // Running the NSIS installer would put a portable copy back into the install
+            // directory, so a portable copy only points at the release page.
+            if crate::portable::enabled() {
+                return self.fallback.install(publish).await;
+            }
             if self
                 .installing
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)

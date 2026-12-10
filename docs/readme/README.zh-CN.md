@@ -84,7 +84,7 @@ Verre 直接按各家官方协议拉起代理，并完整保留你本机的配�
 
 前往 [Releases](https://github.com/EveningStudy/verre/releases) 下载对应平台的桌面安装包或无窗口版 `verre` CLI：
 
-- **Windows：** NSIS 安装包（`*-setup.exe`）与独立 `verre` CLI。
+- **Windows：** NSIS 安装包（`*-setup.exe`）、把数据放在程序同级的便携包（`*-portable.zip`，见 [docs/portable.md](../portable.md)）与独立 `verre` CLI。
 - **macOS：** Apple Silicon 与 Intel 版本的 `.dmg` / `.app` 与 `verre` CLI。
 - **Linux：** `.deb` 与 `.AppImage`（x86_64），以及静态链接的 `verre` CLI（x86_64 和 ARM64，Alpine 等 musl 系统也能直接运行）。
 

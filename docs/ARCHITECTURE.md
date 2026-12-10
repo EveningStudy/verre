@@ -22,7 +22,7 @@ The desktop app and `verre serve` are the same core. The Tauri shell only create
 
 ## Data directory
 
-Everything Verre writes is under `~/.verre` (`VERRE_HOME` overrides):
+Everything Verre writes is under `~/.verre` (`VERRE_HOME` overrides; a copy with a `data` folder beside the executable sets it to that folder, see [portable.md](portable.md)):
 
 - `core.lock`: an operating system lock held for the lifetime of the core. Each data directory has one owner. To run a desktop or CLI build alongside another core, give each a different `VERRE_HOME`.
 - `config.json`: `Settings` from `verre-proto`.
