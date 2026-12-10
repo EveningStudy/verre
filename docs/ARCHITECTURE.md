@@ -30,6 +30,11 @@ Everything Verre writes is under `~/.verre` (`VERRE_HOME` overrides):
 - `index.db`: thread index and full-text search. Disposable; rebuilt from the agents' stores.
 - `raw/<sha256(thread-id)>.jsonl`: wire log of each session attached in Verre (4 MiB per-session ring cap preserving the launch/handshake prefix; `spawn` env values and Codex `config/read` replies redacted).
 - `logs/core.log`: Verre's own diagnostic log. Lines are appended; at 256 KiB the file becomes `core.log.1`, replacing the previous one.
+- `scratch/<date>-<title>-<id>/`: the working folder of each quick chat started without a project.
+- `voice/`: offline voice runtime and models, installed only on request.
+- `webview/` and `webview-instances/<tag>/`: the desktop window's WebView profile on Windows and Linux.
+
+The Windows uninstaller's **Delete the application data** option removes this folder only when every entry in it is one of the above, `rate-limits.json` or a `.tmp??????` file from an interrupted write (`apps/desktop/src-tauri/windows/hooks.nsh`; a `verre-core` test fails when the core creates an entry the list lacks). See [desktop.md](desktop.md#data-folder) for moving the folder.
 
 Verre also reads one optional file it never writes: `rate-limits.json`, a rate-limit feed that a separate local tool may keep up to date. Verre watches it and parses at most 512 KiB of it. Missing or malformed files are ignored, and entries for unknown agents are dropped.
 

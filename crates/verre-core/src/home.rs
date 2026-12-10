@@ -714,3 +714,42 @@ fn log_appends_and_keeps_two_windows() {
         .lines()
         .all(|line| line.ends_with('x') || line.ends_with("last line")));
 }
+
+#[test]
+fn windows_uninstaller_recognises_everything_in_the_data_directory() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join(".verre");
+    let home = Home::open(root.clone(), parent.path().into()).unwrap();
+    home.change_state(|_| ()).unwrap();
+    home.update_settings(serde_json::json!({}), |_, _| Ok(()))
+        .unwrap();
+    home.log("line");
+    home.create_scratch_dir("Quick question").unwrap();
+    fs::create_dir_all(home.voice_root().unwrap()).unwrap();
+    let _index = crate::storage::Index::open(&root).unwrap();
+    let hooks = include_str!("../../../apps/desktop/src-tauri/windows/hooks.nsh");
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&root).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(
+            hooks.contains(&format!("$0 == \"{name}\"")),
+            "{name} is missing from the uninstaller's list in hooks.nsh"
+        );
+        names.push(name);
+    }
+    for expected in [
+        "core.lock",
+        "config.json",
+        "state.json",
+        "index.db",
+        "logs",
+        "raw",
+        "scratch",
+        "voice",
+    ] {
+        assert!(
+            names.iter().any(|name| name == expected),
+            "{expected} was not created"
+        );
+    }
+}
