@@ -64,6 +64,9 @@ pub(crate) struct Locations {
     /// Chosen quick chat folders that held chats when the location changed again.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub earlier_quick_chats: Vec<PathBuf>,
+    /// A voice folder move that has not finished, so the next start can settle it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_moving: Option<crate::locations::FolderMove>,
 }
 
 impl Locations {
@@ -324,7 +327,29 @@ impl Home {
     }
 
     pub(crate) fn set_voice_dir(&self, dir: Option<PathBuf>) -> Result<()> {
-        self.change_state(|state| state.locations.voice = dir)
+        self.change_state(|state| {
+            state.locations.voice = dir;
+            state.locations.voice_moving = None;
+        })
+    }
+
+    /// Records the voice folder a move put the files in, together with what is left to do.
+    pub(crate) fn commit_voice_move(
+        &self,
+        dir: Option<PathBuf>,
+        left: crate::locations::FolderMove,
+    ) -> Result<()> {
+        self.change_state(|state| {
+            state.locations.voice = dir;
+            state.locations.voice_moving = Some(left);
+        })
+    }
+
+    pub(crate) fn set_voice_moving(
+        &self,
+        moving: Option<crate::locations::FolderMove>,
+    ) -> Result<()> {
+        self.change_state(|state| state.locations.voice_moving = moving)
     }
 
     pub fn create_scratch_dir(&self, title: &str) -> Result<PathBuf> {

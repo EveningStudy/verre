@@ -7,10 +7,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde::{Deserialize, Serialize};
 use verre_agent_api::Result;
 use verre_proto::rpc::{StorageFolder, StorageKind, StorageStatus};
 
-use crate::{bad_request, files, home::Home, internal};
+use crate::{
+    bad_request, files,
+    home::{secret, Home},
+    internal,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Moved {
@@ -26,71 +31,96 @@ fn default_name(kind: StorageKind) -> &'static str {
 }
 
 /// Checks `path` as the new folder for `kind`. `None` means the default inside the data folder.
-/// A chosen folder must be empty or missing and must not sit inside a folder Verre already uses,
-/// so Verre never mixes its files with others. Quick chats may also go back to an earlier folder.
+/// A new folder, the default included, must be empty or missing and must not sit inside a
+/// folder Verre already uses, so Verre never mixes its files with others. Quick chats are never
+/// moved, so they may also go back to the default or an earlier folder.
 pub(crate) fn chosen(
     home: &Home,
     kind: StorageKind,
     path: Option<&str>,
 ) -> Result<Option<PathBuf>> {
-    let Some(path) = path.map(str::trim).filter(|path| !path.is_empty()) else {
-        return Ok(None);
+    let default = home.default_dir(default_name(kind));
+    let path = match path.map(str::trim).filter(|path| !path.is_empty()) {
+        None => default.clone(),
+        Some(path) => {
+            let path = Path::new(path);
+            if !path.is_absolute() {
+                return Err(bad_request(format!(
+                    "Choose a folder by its full path, not {}",
+                    path.display()
+                )));
+            }
+            resolve(path)
+        }
     };
-    let path = Path::new(path);
-    if !path.is_absolute() {
+    if path.parent().is_none() {
         return Err(bad_request(format!(
-            "Choose a folder by its full path, not {}",
+            "Choose a folder inside {}, not the whole drive",
             path.display()
         )));
     }
-    let path = resolve(path);
-    if path == home.default_dir(default_name(kind)) {
-        return Ok(None);
-    }
+    let dir = (path != default).then(|| path.clone());
     let locations = home.locations();
     let current = match kind {
         StorageKind::QuickChats => &locations.quick_chats,
         StorageKind::Voice => &locations.voice,
     };
     let known = |dir: &PathBuf| files::normalize(dir) == path;
-    if current.as_ref().is_some_and(known)
-        || (kind == StorageKind::QuickChats && locations.earlier_quick_chats.iter().any(known))
+    let in_use = current.as_ref().map_or(dir.is_none(), known);
+    if in_use
+        || (kind == StorageKind::QuickChats
+            && (dir.is_none() || locations.earlier_quick_chats.iter().any(known)))
     {
-        return Ok(Some(path));
+        return Ok(dir);
     }
-    let used = [files::normalize(home.root())].into_iter().chain(
-        locations
-            .quick_chats
-            .iter()
-            .chain(&locations.voice)
-            .chain(&locations.earlier_quick_chats)
-            .map(|dir| files::normalize(dir)),
-    );
-    for dir in used {
-        if path == dir {
-            return Err(bad_request(format!(
-                "Verre already uses {}",
-                path.display()
-            )));
-        }
-        if path.starts_with(&dir) {
-            return Err(bad_request(format!(
-                "{} is inside {}, which Verre already uses",
-                path.display(),
-                dir.display()
-            )));
+    if dir.is_some() {
+        let used = [files::normalize(home.root())].into_iter().chain(
+            locations
+                .quick_chats
+                .iter()
+                .chain(&locations.voice)
+                .chain(&locations.earlier_quick_chats)
+                .map(|dir| files::normalize(dir)),
+        );
+        for dir in used {
+            if path == dir {
+                return Err(bad_request(format!(
+                    "Verre already uses {}",
+                    path.display()
+                )));
+            }
+            if path.starts_with(&dir) {
+                return Err(bad_request(format!(
+                    "{} is inside {}, which Verre already uses",
+                    path.display(),
+                    dir.display()
+                )));
+            }
         }
     }
-    if path.exists() && !path.is_dir() {
+    unused(&path)?;
+    Ok(dir)
+}
+
+/// Accepts a folder only while it is missing or empty. A link is refused, as files written
+/// through it would land somewhere else.
+fn unused(path: &Path) -> Result<()> {
+    let cannot = |error: io::Error| bad_request(format!("Cannot use {}: {error}", path.display()));
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(cannot(error)),
+    };
+    if !metadata.is_dir() {
         return Err(bad_request(format!("{} is not a folder", path.display())));
     }
-    if fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_some()) {
+    if entries(path).map_err(cannot)? == Some(true) {
         return Err(bad_request(format!(
             "{} is not empty. Choose an empty or new folder.",
             path.display()
         )));
     }
-    Ok(Some(path))
+    Ok(())
 }
 
 /// The resolved form of `path`, which may not exist yet: links in the part that exists are
@@ -169,35 +199,210 @@ fn size(dir: &Path, skip: &[PathBuf]) -> u64 {
     total
 }
 
-/// Moves the folder `from` to `to`, which is empty or missing. On one drive this is a rename.
-/// Across drives the files are copied with `progress(copied, total)`, and `from` stays for the
-/// caller to remove once the new folder is in use. A failed copy removes what it wrote.
-pub(crate) fn move_dir(
+/// A voice folder move that has not finished, kept in the state file so the next start can
+/// settle a move Verre stopped in the middle. Folders are told apart by when they were created,
+/// so a folder put at one of these paths later is never taken for the move's own.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FolderMove {
+    pub from: PathBuf,
+    pub to: PathBuf,
+    /// Where a copy across drives is put together before it becomes `to`.
+    pub staging: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_born: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staging_born: Option<u64>,
+    /// `to` is in use and `from` only waits to be removed.
+    #[serde(default)]
+    pub committed: bool,
+}
+
+/// Moves the voice files from `from` to `to`, which must be missing or empty. On one drive the
+/// folder is renamed. Across drives the files are copied, with `progress(copied, total)`, into a
+/// new folder beside `to` that takes its place once complete, and `from` is removed after the
+/// new place is recorded. The move is recorded before it starts, so `settle_voice_move` can
+/// finish or undo it.
+pub(crate) fn move_voice(
+    home: &Home,
     from: &Path,
     to: &Path,
     mut progress: impl FnMut(u64, u64),
-) -> io::Result<Moved> {
-    if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent)?;
+) -> Result<Option<Moved>> {
+    unused(to)?;
+    let dir = (to != home.default_dir("voice")).then(|| to.to_path_buf());
+    if entries(from).map_err(internal)? != Some(true) {
+        home.set_voice_dir(dir)?;
+        let _ = fs::remove_dir(from);
+        return Ok(None);
     }
-    let existed = to.exists();
-    if (!existed || fs::remove_dir(to).is_ok()) && fs::rename(from, to).is_ok() {
-        return Ok(Moved::Renamed);
-    }
-    let total = dir_size(from);
-    let mut copied = 0;
-    let result = copy_dir(from, to, &mut |bytes| {
-        copied += bytes;
-        progress(copied, total);
-    });
-    if let Err(error) = result {
-        let _ = fs::remove_dir_all(to);
-        if existed {
-            let _ = fs::create_dir(to);
+    let (Some(parent), Some(name)) = (to.parent(), to.file_name()) else {
+        return Err(bad_request(format!("{} is not a folder", to.display())));
+    };
+    fs::create_dir_all(parent).map_err(internal)?;
+    let mut record = FolderMove {
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
+        staging: parent.join(format!("{}.partial-{}", name.to_string_lossy(), secret(4)?)),
+        from_born: born(from).map_err(internal)?,
+        staging_born: None,
+        committed: false,
+    };
+    home.set_voice_moving(Some(record.clone()))?;
+    let moved = match place(home, &mut record, &mut progress) {
+        Ok(moved) => moved,
+        Err(error) => {
+            if record.staging_born.is_none() || !record.staging.exists() {
+                let _ = home.set_voice_moving(None);
+            }
+            return Err(internal(format!(
+                "Could not move the voice models to {}: {}",
+                to.display(),
+                error.message
+            )));
+        }
+    };
+    let committed = match moved {
+        Moved::Renamed => home.set_voice_dir(dir),
+        Moved::Copied => {
+            record.committed = true;
+            home.commit_voice_move(dir, record)
+        }
+    };
+    if let Err(error) = committed {
+        let undone = match moved {
+            Moved::Renamed => fs::rename(to, from),
+            Moved::Copied => fs::remove_dir_all(to),
+        };
+        if undone.is_ok() {
+            let _ = home.set_voice_moving(None);
         }
         return Err(error);
     }
+    if moved == Moved::Copied {
+        match remove_all(from) {
+            Ok(()) => {
+                let _ = home.set_voice_moving(None);
+            }
+            Err(error) => home.log(&format!(
+                "Could not remove the old voice folder {}: {error}",
+                from.display()
+            )),
+        }
+    }
+    Ok(Some(moved))
+}
+
+/// Renames `from` to `to`, or copies it into a staging folder created for this move alone and
+/// recorded before anything is copied. A failed copy removes the staging folder.
+fn place(
+    home: &Home,
+    record: &mut FolderMove,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<Moved> {
+    let (from, to) = (&record.from, &record.to);
+    if (fs::remove_dir(to).is_ok() || !to.exists()) && fs::rename(from, to).is_ok() {
+        return Ok(Moved::Renamed);
+    }
+    fs::create_dir(&record.staging).map_err(internal)?;
+    let copied = born(&record.staging)
+        .map_err(internal)
+        .and_then(|staging_born| {
+            record.staging_born = staging_born;
+            home.set_voice_moving(Some(record.clone()))
+        })
+        .and_then(|()| copy_in(record, progress).map_err(internal));
+    if let Err(error) = copied {
+        let _ = fs::remove_dir_all(&record.staging);
+        return Err(error);
+    }
     Ok(Moved::Copied)
+}
+
+/// Copies `from` into the staging folder, which then becomes `to` if `to` is still missing or
+/// empty.
+fn copy_in(record: &FolderMove, progress: &mut dyn FnMut(u64, u64)) -> io::Result<()> {
+    let total = dir_size(&record.from);
+    let mut copied = 0;
+    copy_dir(&record.from, &record.staging, &mut |bytes| {
+        copied += bytes;
+        progress(copied, total);
+    })?;
+    match fs::remove_dir(&record.to) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    fs::rename(&record.staging, &record.to)
+}
+
+/// Settles a voice folder move that Verre stopped in the middle: a complete copy already in
+/// place is used, as is the folder renamed whole; otherwise the move is undone. Only folders
+/// whose creation time shows they are the move's own are removed, and a folder that cannot be
+/// read leaves the record for the next start.
+pub(crate) fn settle_voice_move(home: &Home) -> Result<()> {
+    let Some(mut record) = home.locations().voice_moving else {
+        return Ok(());
+    };
+    let dir = (record.to != home.default_dir("voice")).then(|| record.to.clone());
+    if !record.committed {
+        if same(&record.to, record.staging_born).map_err(internal)? {
+            record.committed = true;
+            home.commit_voice_move(dir, record.clone())?;
+        } else if same(&record.to, record.from_born).map_err(internal)?
+            || (record.from_born.is_none()
+                && entries(&record.from).map_err(internal)?.is_none()
+                && entries(&record.to).map_err(internal)? == Some(true))
+        {
+            return home.set_voice_dir(dir);
+        } else {
+            if same(&record.staging, record.staging_born).map_err(internal)? {
+                remove_all(&record.staging).map_err(internal)?;
+            }
+            return home.set_voice_moving(None);
+        }
+    }
+    if same(&record.from, record.from_born).map_err(internal)? {
+        remove_all(&record.from).map_err(internal)?;
+    }
+    home.set_voice_moving(None)
+}
+
+/// When the folder at `path` was created, in nanoseconds since 1970, where the file system
+/// keeps it. A rename keeps it.
+fn born(path: &Path) -> io::Result<Option<u64>> {
+    let created = fs::symlink_metadata(path)?.created();
+    Ok(created
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|since| u64::try_from(since.as_nanos()).ok()))
+}
+
+/// Whether the folder at `path` is the one created at `expected`; an unknown time proves nothing.
+fn same(path: &Path, expected: Option<u64>) -> io::Result<bool> {
+    let Some(expected) = expected else {
+        return Ok(false);
+    };
+    match born(path) {
+        Ok(found) => Ok(found == Some(expected)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether the folder holds anything; `None` when it does not exist.
+fn entries(dir: &Path) -> io::Result<Option<bool>> {
+    match fs::read_dir(dir) {
+        Ok(mut entries) => Ok(Some(entries.next().is_some())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn remove_all(dir: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(dir) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 fn copy_dir(from: &Path, to: &Path, copied: &mut dyn FnMut(u64)) -> io::Result<()> {
@@ -281,6 +486,19 @@ mod tests {
         assert!(pick(QuickChats, &empty.join("chats")).is_err());
         assert!(pick(Voice, &empty.join("inner")).is_err());
         assert_eq!(pick(Voice, &empty).unwrap(), Some(files::normalize(&empty)));
+
+        assert_eq!(chosen(&home, Voice, None).unwrap(), None);
+        fs::create_dir_all(data.join("voice")).unwrap();
+        fs::write(data.join("voice").join("left.bin"), "old").unwrap();
+        assert!(
+            chosen(&home, Voice, None).is_err(),
+            "files left in the default folder are not mixed with moved ones"
+        );
+        assert!(pick(Voice, &data.join("voice")).is_err());
+        assert_eq!(chosen(&home, QuickChats, None).unwrap(), None);
+
+        let drive = parent.path().ancestors().last().unwrap();
+        assert!(pick(QuickChats, drive).is_err());
     }
 
     #[test]
@@ -384,30 +602,186 @@ mod tests {
         );
     }
 
+    fn fill(dir: &Path, bytes: &[u8]) {
+        fs::create_dir_all(dir.join("models")).unwrap();
+        fs::write(dir.join("models").join("model.onnx"), bytes).unwrap();
+    }
+
+    fn record(home: &Home, from: &Path, to: &Path) -> FolderMove {
+        let record = FolderMove {
+            from: from.into(),
+            to: to.into(),
+            staging: to.with_file_name("voice.partial-test"),
+            from_born: born(from).ok().flatten(),
+            staging_born: None,
+            committed: false,
+        };
+        home.set_voice_moving(Some(record.clone())).unwrap();
+        record
+    }
+
     #[test]
-    fn moving_renames_on_one_drive_and_copies_otherwise() {
+    fn voice_models_move_to_an_empty_folder_and_back() {
+        let parent = tempfile::tempdir().unwrap();
+        let home = open_home(parent.path());
+        let default = home.voice_root().unwrap();
+        fill(&default, b"model");
+        let to = files::normalize(parent.path()).join("voice elsewhere");
+        fs::create_dir(&to).unwrap();
+
+        let moved = move_voice(&home, &default, &to, |_, _| ()).unwrap();
+        assert_eq!(moved, Some(Moved::Renamed));
+        assert_eq!(home.voice_root().unwrap(), to);
+        assert!(!default.exists());
+        assert!(home.locations().voice_moving.is_none());
+
+        let back = move_voice(&home, &to, &default, |_, _| ()).unwrap();
+        assert_eq!(back, Some(Moved::Renamed));
+        assert_eq!(home.locations().voice, None);
+        assert_eq!(
+            fs::read(default.join("models").join("model.onnx")).unwrap(),
+            b"model"
+        );
+
+        let empty = files::normalize(parent.path()).join("nothing yet");
+        fs::remove_dir_all(&default).unwrap();
+        assert_eq!(
+            move_voice(&home, &default, &empty, |_, _| ()).unwrap(),
+            None
+        );
+        assert_eq!(home.voice_root().unwrap(), empty);
+    }
+
+    #[test]
+    fn a_voice_move_never_writes_into_a_folder_with_files() {
+        let parent = tempfile::tempdir().unwrap();
+        let home = open_home(parent.path());
+        let from = home.voice_root().unwrap();
+        fill(&from, b"model");
+        let to = files::normalize(parent.path()).join("taken");
+        fs::create_dir(&to).unwrap();
+        fs::write(to.join("mine.txt"), b"mine").unwrap();
+
+        assert!(move_voice(&home, &from, &to, |_, _| ()).is_err());
+        assert_eq!(fs::read(to.join("mine.txt")).unwrap(), b"mine");
+        assert_eq!(dir_size(&to), 4);
+        assert_eq!(home.voice_root().unwrap(), from);
+        assert!(home.locations().voice_moving.is_none());
+
+        let copy = record(&home, &from, &to);
+        fs::create_dir(&copy.staging).unwrap();
+        assert!(copy_in(&copy, &mut |_, _| ()).is_err());
+        assert_eq!(fs::read(to.join("mine.txt")).unwrap(), b"mine");
+        assert!(fill_of(&from));
+    }
+
+    fn fill_of(dir: &Path) -> bool {
+        fs::read(dir.join("models").join("model.onnx")).is_ok_and(|bytes| bytes == b"model")
+    }
+
+    #[test]
+    fn a_copy_is_put_together_beside_the_new_folder() {
         let parent = tempfile::tempdir().unwrap();
         let from = parent.path().join("from");
         fs::create_dir_all(from.join("runtime")).unwrap();
         fs::write(from.join("runtime").join("engine"), vec![1; 2_500_000]).unwrap();
-        fs::write(from.join("model.onnx"), b"model").unwrap();
-
-        let to = parent.path().join("existing");
+        fill(&from, b"model");
+        let to = parent.path().join("to");
         fs::create_dir(&to).unwrap();
-        assert_eq!(move_dir(&from, &to, |_, _| ()).unwrap(), Moved::Renamed);
-        assert!(!from.exists());
-        assert_eq!(fs::read(to.join("model.onnx")).unwrap(), b"model");
-
-        let copy = parent.path().join("copy");
+        let copy = FolderMove {
+            from: from.clone(),
+            to: to.clone(),
+            staging: parent.path().join("to.partial-test"),
+            from_born: None,
+            staging_born: None,
+            committed: false,
+        };
+        fs::create_dir(&copy.staging).unwrap();
         let mut seen = Vec::new();
-        copy_dir(&to, &copy, &mut |bytes| seen.push(bytes)).unwrap();
-        assert_eq!(seen.iter().sum::<u64>(), 2_500_005);
+        copy_in(&copy, &mut |copied, _| seen.push(copied)).unwrap();
+        assert_eq!(seen.last(), Some(&2_500_005));
         assert!(seen.len() >= 3, "large files report progress as they copy");
+        assert!(!copy.staging.exists());
+        assert_eq!(dir_size(&to), dir_size(&from));
+        assert!(fill_of(&to) && fill_of(&from));
+    }
+
+    #[test]
+    fn a_voice_move_stopped_halfway_is_settled_at_the_next_start() {
+        let parent = tempfile::tempdir().unwrap();
+        let home = open_home(parent.path());
+        let from = home.voice_root().unwrap();
+        fill(&from, b"model");
+        let to = files::normalize(parent.path()).join("voice elsewhere");
+        let born_now = |path: &Path| born(path).unwrap();
+        if born_now(&from).is_none() {
+            return;
+        }
+
+        let mut copying = record(&home, &from, &to);
+        fill(&copying.staging, b"mo");
+        copying.staging_born = born_now(&copying.staging);
+        home.set_voice_moving(Some(copying.clone())).unwrap();
+        fs::create_dir(&to).unwrap();
+        fs::write(to.join("dropped in.txt"), b"theirs").unwrap();
+        settle_voice_move(&home).unwrap();
+        assert!(!copying.staging.exists(), "a partial copy is removed");
         assert_eq!(
-            fs::read(copy.join("runtime").join("engine")).unwrap().len(),
-            2_500_000
+            fs::read(to.join("dropped in.txt")).unwrap(),
+            b"theirs",
+            "a folder the move did not create is left alone"
         );
-        assert_eq!(dir_size(&copy), dir_size(&to));
+        assert_eq!(home.voice_root().unwrap(), from);
+        assert!(home.locations().voice_moving.is_none());
+        fs::remove_dir_all(&to).unwrap();
+
+        let mut placed = record(&home, &from, &to);
+        fill(&placed.staging, b"model");
+        placed.staging_born = born_now(&placed.staging);
+        home.set_voice_moving(Some(placed.clone())).unwrap();
+        fs::rename(&placed.staging, &to).unwrap();
+        settle_voice_move(&home).unwrap();
+        assert_eq!(home.voice_root().unwrap(), to, "a complete copy is used");
+        assert!(fill_of(&to) && !from.exists());
+        assert!(home.locations().voice_moving.is_none());
+
+        let elsewhere = files::normalize(parent.path()).join("third");
+        record(&home, &to, &elsewhere);
+        fs::rename(&to, &elsewhere).unwrap();
+        settle_voice_move(&home).unwrap();
+        assert_eq!(
+            home.voice_root().unwrap(),
+            elsewhere,
+            "renamed files are used"
+        );
+        assert!(home.locations().voice_moving.is_none());
+
+        let mut gone = record(&home, &to, &elsewhere);
+        gone.committed = true;
+        gone.from_born = Some(1);
+        fs::create_dir(&to).unwrap();
+        fs::write(to.join("new.txt"), b"later").unwrap();
+        home.commit_voice_move(Some(elsewhere.clone()), gone)
+            .unwrap();
+        settle_voice_move(&home).unwrap();
+        assert_eq!(
+            fs::read(to.join("new.txt")).unwrap(),
+            b"later",
+            "a folder made at the old path later is kept"
+        );
+        assert!(home.locations().voice_moving.is_none());
+
+        let mut committed = record(&home, &to, &elsewhere);
+        committed.committed = true;
+        home.commit_voice_move(Some(elsewhere.clone()), committed)
+            .unwrap();
+        settle_voice_move(&home).unwrap();
+        assert!(
+            !to.exists(),
+            "the old folder goes once the new one is in use"
+        );
+        assert_eq!(home.voice_root().unwrap(), elsewhere);
+        assert!(home.locations().voice_moving.is_none());
     }
 
     #[test]

@@ -103,6 +103,9 @@ pub enum ServerEvent {
     },
     #[serde(rename = "remote.updated")]
     RemoteUpdated { status: RemoteStatus },
+    /// Settings → Storage changed where quick chats or voice models are kept.
+    #[serde(rename = "storage.updated")]
+    StorageUpdated { status: StorageStatus },
     /// Local desktop shell request to focus a specific thread (e.g. notification click). Only
     /// local clients receive it; paired devices stay where they are.
     #[serde(rename = "app.navigate")]
@@ -750,6 +753,8 @@ pub enum FilePreviewContent {
     Unsupported {
         reason: String,
     },
+    /// The path names a folder; clients open it in the file manager instead.
+    Directory {},
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

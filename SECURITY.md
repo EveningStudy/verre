@@ -56,7 +56,7 @@ the subscribing browser (RFC 8291) and signed with a key Verre keeps in
     `<redacted>`; Codex multiplexed `config/read` responses are replaced with
     `{"id": ..., "redacted": true}`. Regular prompts, agent replies, and tool
     payloads are recorded verbatim so you can verify zero injection.
-- **`logs/core.log`**: diagnostic core log. At 256 KiB it is renamed to `core.log.1`, replacing the previous one.
+- **`logs/core.log`**: diagnostic core log. At 256 KiB it is renamed to `core.log.1`, replacing the previous one. Voice transcriptions are logged by length, peak level and character count only; the recognised text is never written.
 - On Unix, `~/.verre` directories use mode `0700` and files use mode `0600`.
 
 ## Paired-device (remote) boundaries

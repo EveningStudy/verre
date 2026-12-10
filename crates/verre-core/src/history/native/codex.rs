@@ -1,4 +1,9 @@
-use std::{collections::HashSet, io::Read};
+use std::{
+    collections::HashSet,
+    hash::{Hash, Hasher},
+    io::Read,
+    sync::Mutex,
+};
 
 use rusqlite::{Connection, OptionalExtension, Row};
 use serde_json::json;
@@ -12,8 +17,19 @@ use verre_store_antigravity::sqlite::open_readonly;
 use super::*;
 use crate::history::record_mark;
 
+/// The last inventory of each Codex home, with a digest of the rollouts and databases it was read
+/// from and the stamps of rollouts the databases named elsewhere. A scan that finds them unchanged
+/// reuses it instead of reading several megabytes of databases again.
+static LAST: Mutex<Option<HashMap<PathBuf, Remembered>>> = Mutex::new(None);
+
+struct Remembered {
+    digest: u64,
+    elsewhere: Vec<(PathBuf, Option<String>)>,
+    inventory: Inventory,
+}
+
 pub(super) fn inventory(root: &Path) -> Result<Inventory> {
-    let mut inventory = Inventory::default();
+    let mut found = Vec::new();
     for (folder, archived) in [("sessions", false), ("archived_sessions", true)] {
         for (id, mut parts) in rollouts(&root.join(folder))? {
             parts.sort_unstable();
@@ -28,34 +44,72 @@ pub(super) fn inventory(root: &Path) -> Result<Inventory> {
             {
                 mark.push_str(":compressed");
             }
-            insert_file(&mut inventory.files, id, parts, mark, archived);
+            found.push((id, parts, mark, archived));
         }
     }
-    let mut web_ids = HashSet::new();
+    found.sort_unstable_by(|left, right| (left.3, &left.0).cmp(&(right.3, &right.0)));
     let state = database(root, "state_");
+    let projection = database(root, "thread_history_");
+    let catalogs: Vec<_> = ["codex.db", "codex-dev.db"]
+        .into_iter()
+        .map(|name| root.join("sqlite").join(name))
+        .filter(|path| path.is_file())
+        .collect();
+    let digest = {
+        let mut hasher = std::hash::DefaultHasher::new();
+        found.hash(&mut hasher);
+        for path in state.iter().chain(&projection).chain(&catalogs) {
+            let mut wal = path.clone().into_os_string();
+            wal.push("-wal");
+            (path, file_mark(path), file_mark(Path::new(&wal))).hash(&mut hasher);
+        }
+        hasher.finish()
+    };
+    if let Some(last) = LAST
+        .lock()
+        .unwrap()
+        .get_or_insert_default()
+        .get(root)
+        .filter(|last| {
+            last.digest == digest
+                && last
+                    .elsewhere
+                    .iter()
+                    .all(|(path, mark)| file_mark(path) == *mark)
+        })
+    {
+        return Ok(last.inventory.clone());
+    }
+    let scanned: HashSet<PathBuf> = found
+        .iter()
+        .flat_map(|(_, parts, _, _)| parts.iter().cloned())
+        .collect();
+    let mut inventory = Inventory::default();
+    for (id, parts, mark, archived) in found {
+        insert_file(&mut inventory.files, id, parts, mark, archived);
+    }
+    let mut web_ids = HashSet::new();
+    let mut stamps = Vec::new();
     if let Some(path) = state {
-        match read_state(&path, &mut inventory.files, &mut web_ids) {
+        match read_state(&path, &mut inventory.files, &mut web_ids, &mut stamps) {
             Ok(()) => inventory.authoritative = true,
             Err(error) => inventory
                 .errors
                 .push(format!("{}: {error}", path.display())),
         }
     }
-    if let Some(path) = database(root, "thread_history_") {
+    if let Some(path) = projection {
         if let Err(error) = read_projection_inventory(&path, &mut inventory.files) {
             inventory
                 .errors
                 .push(format!("{}: {error}", path.display()));
         }
     }
-    for name in ["codex.db", "codex-dev.db"] {
-        let path = root.join("sqlite").join(name);
-        if path.is_file() {
-            if let Err(error) = read_catalog(&path, &mut inventory.files) {
-                inventory
-                    .errors
-                    .push(format!("{}: {error}", path.display()));
-            }
+    for path in catalogs {
+        if let Err(error) = read_catalog(&path, &mut inventory.files) {
+            inventory
+                .errors
+                .push(format!("{}: {error}", path.display()));
         }
     }
     inventory.files.retain(|id, _| !web_ids.contains(id));
@@ -66,13 +120,30 @@ pub(super) fn inventory(root: &Path) -> Result<Inventory> {
             file.mark.push_str(":spawn-activity");
         }
     }
+    if inventory.errors.is_empty() {
+        let elsewhere = stamps
+            .into_iter()
+            .filter(|(path, _)| !scanned.contains(path))
+            .collect();
+        LAST.lock().unwrap().get_or_insert_default().insert(
+            root.to_owned(),
+            Remembered {
+                digest,
+                elsewhere,
+                inventory: inventory.clone(),
+            },
+        );
+    }
     Ok(inventory)
 }
 
+/// Reads the state database into `files`. `stamps` collects the rollout stamps the content marks
+/// were made from, so a remembered inventory depends on exactly what it was read from.
 fn read_state(
     path: &Path,
     files: &mut HashMap<String, NativeFile>,
     web_ids: &mut HashSet<String>,
+    stamps: &mut Vec<(PathBuf, Option<String>)>,
 ) -> Result<()> {
     let conn = open_readonly(path).map_err(internal)?;
     let mut stmt = conn.prepare("SELECT * FROM threads").map_err(internal)?;
@@ -113,14 +184,16 @@ fn read_state(
         if paths.is_empty() {
             paths.extend(rollout);
         }
+        let stamp = paths.first().map(|path| (path.clone(), file_mark(path)));
         let mark = format!(
             "{archived}{}{disk_mark}{}",
             record_mark(&record),
-            paths
-                .first()
-                .and_then(|path| file_mark(path))
+            stamp
+                .as_ref()
+                .and_then(|(_, mark)| mark.as_deref())
                 .unwrap_or_default()
         );
+        stamps.extend(stamp);
         files.insert(
             id,
             NativeFile {

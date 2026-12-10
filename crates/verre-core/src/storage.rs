@@ -338,7 +338,7 @@ impl Index {
         mark: &str,
         title: &str,
     ) -> Result<Changes> {
-        self.change(thread, Some((hint, mark)), None, title)
+        self.change(thread, Some((hint, mark)), None, title, None)
     }
 
     pub fn index(
@@ -348,7 +348,20 @@ impl Index {
         projection: &Projection,
         title: &str,
     ) -> Result<Changes> {
-        self.change(thread, None, Some((mark, projection)), title)
+        self.change(thread, None, Some((mark, projection)), title, None)
+    }
+
+    /// Indexes a projection that covers only part of a live thread, because its agent could not
+    /// replay the earlier messages. Rows indexed before stay; only those written under `part`
+    /// are replaced.
+    pub fn index_part(
+        &self,
+        thread: &ThreadSummary,
+        part: &str,
+        projection: &Projection,
+        title: &str,
+    ) -> Result<Changes> {
+        self.change(thread, None, Some((None, projection)), title, Some(part))
     }
 
     /// Records that already indexed transcripts match these content marks, without re-reading
@@ -380,7 +393,7 @@ impl Index {
     }
 
     pub fn attached(&self, thread: &ThreadSummary, title: &str) -> Result<()> {
-        self.change(thread, None, None, title).map(drop)
+        self.change(thread, None, None, title, None).map(drop)
     }
 
     fn change(
@@ -389,6 +402,7 @@ impl Index {
         native: Option<(Option<&str>, &str)>,
         projection: Option<(Option<&str>, &Projection)>,
         title: &str,
+        part: Option<&str>,
     ) -> Result<Changes> {
         let mut conn = self.0.lock().unwrap();
         let tx = conn
@@ -415,6 +429,10 @@ impl Index {
             .filter(|(mark, _)| mark.is_none() || !chosen.live)
             .map(|(_, projection)| call_rows(&projection.calls))
             .transpose()?;
+        let new_calls = match new_calls {
+            Some(rows) if part.is_some() => Some(rows.merged(stored_call_rows(&tx, &thread.id)?)),
+            rows => rows,
+        };
         // Re-projecting an unchanged transcript leaves every link as it was; skipping the relink
         // keeps bulk reindexing from rescanning all possible children of each parent. A workspace
         // file a call fed to a child is read again when that child relinks itself; rereading it
@@ -456,11 +474,12 @@ impl Index {
         if let Some((mark, projection)) = projection {
             if mark.is_none() || !chosen.live {
                 tx.execute(
-                    "UPDATE threads SET prompt=?2, indexed=?3 WHERE id=?1",
-                    params![thread.id, projection.prompt, mark],
+                    "UPDATE threads SET prompt=CASE WHEN ?4 THEN coalesce(prompt,?2) ELSE ?2 END,
+                     indexed=?3 WHERE id=?1",
+                    params![thread.id, projection.prompt, mark, part.is_some()],
                 )
                 .map_err(internal)?;
-                replace_documents(&tx, &thread.id, mark, &projection.messages)?;
+                replace_documents(&tx, &thread.id, mark, &projection.messages, part)?;
                 if let Some(rows) = new_calls.as_ref().filter(|_| calls_changed) {
                     tx.execute("DELETE FROM calls WHERE parent=?1", [&thread.id])
                         .map_err(internal)?;
@@ -809,6 +828,29 @@ struct CallRows {
     sessions: Vec<(String, String)>,
 }
 
+impl CallRows {
+    /// These rows plus the stored ones they do not replace.
+    fn merged(mut self, stored: CallRows) -> CallRows {
+        let keys: HashSet<String> = self.calls.iter().map(|(key, ..)| key.clone()).collect();
+        self.calls.extend(
+            stored
+                .calls
+                .into_iter()
+                .filter(|(key, ..)| !keys.contains(key)),
+        );
+        self.sessions.extend(
+            stored
+                .sessions
+                .into_iter()
+                .filter(|(_, key)| !keys.contains(key)),
+        );
+        self.calls.sort();
+        self.sessions.sort();
+        self.sessions.dedup();
+        self
+    }
+}
+
 fn call_rows(calls: &[Call]) -> Result<CallRows> {
     let mut rows = CallRows {
         calls: Vec::new(),
@@ -976,12 +1018,34 @@ fn replace_documents(
     id: &str,
     mark: Option<&str>,
     messages: &[IndexedMessage],
+    part: Option<&str>,
 ) -> Result<()> {
-    conn.execute("DELETE FROM messages WHERE rowid IN (SELECT row_id FROM documents WHERE thread=?1 AND row_id>0)", [id]).map_err(internal)?;
-    conn.execute("DELETE FROM documents WHERE thread=?1 AND row_id>0", [id])
+    if let Some(part) = part {
+        conn.execute(
+            "DELETE FROM messages WHERE rowid IN
+             (SELECT row_id FROM message_items WHERE thread=?1 AND mark=?2)",
+            [id, part],
+        )
         .map_err(internal)?;
-    conn.execute("DELETE FROM message_items WHERE thread=?1", [id])
+        conn.execute(
+            "DELETE FROM documents WHERE thread=?1 AND row_id IN
+             (SELECT row_id FROM message_items WHERE thread=?1 AND mark=?2)",
+            [id, part],
+        )
         .map_err(internal)?;
+        conn.execute(
+            "DELETE FROM message_items WHERE thread=?1 AND mark=?2",
+            [id, part],
+        )
+        .map_err(internal)?;
+    } else {
+        conn.execute("DELETE FROM messages WHERE rowid IN (SELECT row_id FROM documents WHERE thread=?1 AND row_id>0)", [id]).map_err(internal)?;
+        conn.execute("DELETE FROM documents WHERE thread=?1 AND row_id>0", [id])
+            .map_err(internal)?;
+        conn.execute("DELETE FROM message_items WHERE thread=?1", [id])
+            .map_err(internal)?;
+    }
+    let mark = part.or(mark);
     let mut row_id: i64 = conn
         .query_row(
             "SELECT max(0,coalesce(max(rowid),0)) FROM messages",
@@ -1873,5 +1937,108 @@ mod tests {
 
         let upgraded = Index::open(root.path()).unwrap();
         assert_eq!(indexed(&upgraded), None);
+    }
+
+    #[test]
+    fn a_partial_projection_keeps_what_was_indexed_before() {
+        let root = tempfile::tempdir().unwrap();
+        let index = Index::open(root.path()).unwrap();
+        let mut thread = crate::service::summary(
+            "kiro",
+            verre_agent_api::SessionRecord {
+                native_id: "part".into(),
+                title: "Part".into(),
+                preview: None,
+                cwd: None,
+                created_at: None,
+                updated_at: 10,
+                source: ThreadSource::Verre,
+                origin: None,
+                model: None,
+                resumable: true,
+                parent_native_id: None,
+                internal: false,
+            },
+        );
+        thread.live = true;
+        let projection = |items: &[(&str, &str)]| Projection {
+            prompt: items.first().map(|(_, text)| (*text).to_owned()),
+            messages: items
+                .iter()
+                .map(|(id, text)| IndexedMessage {
+                    item_id: (*id).into(),
+                    text: (*text).into(),
+                })
+                .collect(),
+            ..Projection::default()
+        };
+        let found = |index: &Index, word: &str| {
+            index
+                .search(word, 10, "{}", EVERYTHING, |_| true)
+                .unwrap()
+                .len()
+        };
+        index
+            .index(
+                &thread,
+                None,
+                &projection(&[("acp:1:user:1", "earlier walrus")]),
+                "Part",
+            )
+            .unwrap();
+        index
+            .index_part(
+                &thread,
+                "part:1",
+                &projection(&[("acp:1:user:1", "later narwhal")]),
+                "Part",
+            )
+            .unwrap();
+        assert_eq!(
+            found(&index, "walrus"),
+            1,
+            "the same item ID from an earlier run"
+        );
+        assert_eq!(found(&index, "narwhal"), 1);
+        index
+            .index_part(
+                &thread,
+                "part:1",
+                &projection(&[
+                    ("acp:1:user:1", "later narwhal"),
+                    ("acp:1:agent:2", "reply"),
+                ]),
+                "Part",
+            )
+            .unwrap();
+        assert_eq!(found(&index, "narwhal"), 1, "a part replaces its own rows");
+        assert_eq!(found(&index, "reply"), 1);
+        assert_eq!(found(&index, "walrus"), 1);
+        let prompt: Option<String> = index
+            .0
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT prompt FROM threads WHERE id=?1",
+                [&thread.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(prompt.as_deref(), Some("earlier walrus"));
+
+        index
+            .index(
+                &thread,
+                None,
+                &projection(&[("acp:2:user:1", "whole")]),
+                "Part",
+            )
+            .unwrap();
+        assert_eq!(
+            found(&index, "walrus"),
+            0,
+            "a whole transcript replaces everything"
+        );
+        assert_eq!(found(&index, "narwhal"), 0);
     }
 }

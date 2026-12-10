@@ -381,6 +381,21 @@ pub(crate) fn read_file(
         .map(files::display_path)
         .map_err(|_| bad_request("File does not exist or cannot be opened"))?;
     check_preview_target(&canonical, cwd)?;
+    if canonical.is_dir() {
+        let (path, resolved_path) = match (cwd, relative) {
+            (Some(cwd), Some(relative)) => (
+                preview_relative(&relative),
+                preview_relative(canonical.strip_prefix(cwd).map_err(internal)?),
+            ),
+            _ => (raw.into(), canonical.to_string_lossy().into_owned()),
+        };
+        return Ok(WorkspaceFileResult {
+            path,
+            resolved_path,
+            size_bytes: 0,
+            content: FilePreviewContent::Directory {},
+        });
+    }
     if !canonical.is_file() {
         return Err(bad_request("Expected a regular file"));
     }
@@ -1160,6 +1175,15 @@ mod tests {
         );
         let svg = "<svg><script>example()</script></svg>";
         fs::write(cwd.join("sample.svg"), svg).unwrap();
+        fs::create_dir(cwd.join("looks.js")).unwrap();
+        let folder = read_file(Some(&cwd), "looks.js", true).unwrap();
+        assert_eq!(folder.content, FilePreviewContent::Directory {});
+        assert_eq!(folder.resolved_path, "looks.js");
+        fs::write(cwd.join("Makefile"), "all:\n").unwrap();
+        assert!(matches!(
+            read_file(Some(&cwd), "Makefile", false).unwrap().content,
+            FilePreviewContent::Text { .. }
+        ));
         assert_eq!(
             read_file(Some(&cwd), "sample.svg", false).unwrap().content,
             FilePreviewContent::Text {
@@ -1215,7 +1239,6 @@ mod tests {
             ".GIT/config",
             "../outside.txt",
             "any/../sample.txt",
-            ".",
             "missing",
         ] {
             for remote in [false, true] {

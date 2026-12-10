@@ -30,14 +30,6 @@ pub(in crate::history) fn archives(root: &Path) -> Option<HashSet<String>> {
     })
 }
 
-pub(in crate::history) fn unavailable() -> Transcript {
-    let mut transcript = Transcript::default();
-    transcript.items.push(history_notice(
-        "DSH history is unavailable. You can still try to continue this chat.",
-    ));
-    transcript
-}
-
 fn history_notice(text: &str) -> ItemDraft {
     ItemDraft {
         id: "dsh:history-notice".into(),

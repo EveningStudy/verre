@@ -1,8 +1,8 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::Path,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         Arc, Mutex, Weak,
     },
     time::{Duration, Instant},
@@ -14,11 +14,27 @@ use verre_agent_api::{
 };
 use verre_proto::{rpc::*, *};
 
-use crate::{bad_request, internal, links::Projection, not_found, now, page_limit, Core};
+use crate::{
+    bad_request, internal, links::Projection, not_found, now, page_limit, service::CachedOptions,
+    Core,
+};
 
 const DORMANT_THREADS: usize = 64;
 const RETAINED_EVENTS: usize = 256;
 const RETAINED_SENDS: usize = 256;
+const IDLE_OPTIONS_RETRY: Duration = Duration::from_secs(60);
+const IDLE_OPTIONS_RETRY_MAX: Duration = Duration::from_secs(30 * 60);
+
+/// Option reads for idle threads in progress, and when an agent may be asked again after one
+/// failed.
+/// An agent and the folder its options are read for.
+type OptionsFor = (String, Option<String>);
+
+#[derive(Default)]
+pub(crate) struct IdleOptionReads {
+    waiting: HashMap<OptionsFor, Vec<(Arc<Thread>, ThreadSummary)>>,
+    retry: HashMap<String, (Instant, Duration)>,
+}
 static NEXT_FAILURE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
@@ -33,8 +49,6 @@ pub(crate) struct Thread {
     /// Orders listings applied to this thread, so one read from the index earlier cannot land
     /// after a newer one.
     listing: Mutex<()>,
-    /// An idle thread is reading its agent's options because nothing was cached for it.
-    options_filling: AtomicBool,
 }
 
 /// Options a new session started with, and the key of its agent's cache they belong under.
@@ -64,6 +78,10 @@ struct Timeline {
     native_user_ids: HashMap<String, String>,
     confirmed_turn_ends: HashSet<String>,
     index_dirty: bool,
+    /// Set when the agent could not replay the thread's past messages, so the items hold only
+    /// what happened since it was opened. The index keeps what it held before and files these
+    /// items under this key.
+    history_part: Option<String>,
     /// `options` came from the agent's session, or were shown again when it ended, so they beat
     /// any cache.
     options_live: bool,
@@ -156,13 +174,6 @@ impl Sessions {
             busy || thread.background_processes() > 0
         })
     }
-
-    pub(crate) fn has_open(&self, agent_id: &str) -> bool {
-        self.0.lock().unwrap().values().any(|thread| {
-            Arc::strong_count(thread) > 1
-                && thread.state.lock().unwrap().summary.agent_id == agent_id
-        })
-    }
 }
 
 impl Core {
@@ -185,10 +196,11 @@ impl Core {
         })?;
         let mut snapshot = thread.snapshot(limit);
         if !snapshot.thread.live && !thread.options_reported() {
-            let (cached, own) = self.cached_thread_options(&snapshot.thread);
-            if own || !cached.options.is_empty() {
+            let (cached, from) = self.cached_thread_options(&snapshot.thread);
+            if from == CachedOptions::Own || !cached.options.is_empty() {
                 snapshot.options = cached.options;
-            } else if snapshot.options.is_empty() {
+            }
+            if from == CachedOptions::Other {
                 self.fill_idle_options(&thread, &snapshot.thread);
             }
             if !cached.commands.is_empty() {
@@ -199,25 +211,41 @@ impl Core {
         Ok((snapshot, thread))
     }
 
-    /// An idle thread whose agent has no options cached yet (first use, or after the cache was
-    /// cleared) reads them the way a new thread does, so its composer shows the model and other
-    /// choices before the session resumes. Only agents whose read is passive qualify: browsing
-    /// history must not start an agent process or run the user's hooks.
+    /// An idle thread whose agent has no options cached for its model yet (first use, another
+    /// model, or after the cache was cleared) reads them the way a new thread does, so its
+    /// composer shows the model and the choices that go with it before the session resumes. Only
+    /// agents whose read is passive qualify: browsing history must not start an agent process or
+    /// run the user's hooks. Threads of one agent and folder share one read, and after a failed
+    /// read the agent is left alone for a while.
     fn fill_idle_options(self: &Arc<Self>, thread: &Arc<Thread>, summary: &ThreadSummary) {
         let Ok(agent) = self.registry().get(&summary.agent_id) else {
             return;
         };
-        if !summary.resumable
-            || !agent.options_are_passive()
-            || thread.options_filling.swap(true, Ordering::AcqRel)
-        {
+        if !summary.resumable || !agent.options_are_passive() {
             return;
         }
+        let cwd = summary.cwd.clone().filter(|cwd| Path::new(cwd).is_dir());
+        let key = (summary.agent_id.clone(), cwd.clone());
+        {
+            let mut reads = self.idle_options.lock().unwrap();
+            if reads
+                .retry
+                .get(&summary.agent_id)
+                .is_some_and(|(at, _)| Instant::now() < *at)
+            {
+                return;
+            }
+            if let Some(waiting) = reads.waiting.get_mut(&key) {
+                waiting.push((thread.clone(), summary.clone()));
+                return;
+            }
+            reads
+                .waiting
+                .insert(key.clone(), vec![(thread.clone(), summary.clone())]);
+        }
         let core = self.clone();
-        let thread = thread.clone();
         let summary = summary.clone();
         tokio::spawn(async move {
-            let cwd = summary.cwd.clone().filter(|cwd| Path::new(cwd).is_dir());
             let read = |selected: Option<BTreeMap<String, String>>| {
                 core.agent_options(AgentOptionsParams {
                     agent_id: summary.agent_id.clone(),
@@ -226,35 +254,84 @@ impl Core {
                     prepare: None,
                 })
             };
-            if let Ok(defaults) = read(None).await {
-                // Choices such as effort depend on the model, so the thread's own model is read too.
-                if let Some(option) = defaults
+            let result = read(None).await;
+            let mut failed = result.is_err();
+            // Choices such as effort depend on the model, so each waiting thread's own model is
+            // read too, including those of threads that join while the reads run.
+            let model = result.as_ref().ok().and_then(|defaults| {
+                defaults
                     .options
                     .iter()
                     .find(|option| option.category == ConfigCategory::Model)
-                {
-                    let saved = core.home.read_state(|state| {
-                        state
-                            .threads
-                            .get(&summary.id)
-                            .and_then(|overlay| overlay.options.get(&option.id).cloned())
-                    });
-                    if let Some(model) = saved.or_else(|| summary.model.clone()).filter(|model| {
-                        model != &option.current_value
-                            && option.choices.iter().any(|choice| &choice.value == model)
-                    }) {
-                        let _ = read(Some(BTreeMap::from([(option.id.clone(), model)]))).await;
+                    .cloned()
+            });
+            let mut asked = BTreeSet::new();
+            let waiting = loop {
+                let models = {
+                    let mut reads = core.idle_options.lock().unwrap();
+                    let models: BTreeSet<_> = model
+                        .iter()
+                        .flat_map(|option| {
+                            reads
+                                .waiting
+                                .get(&key)
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|(_, summary)| {
+                                    core.home
+                                        .read_state(|state| {
+                                            state.threads.get(&summary.id).and_then(|overlay| {
+                                                overlay.options.get(&option.id).cloned()
+                                            })
+                                        })
+                                        .or_else(|| summary.model.clone())
+                                })
+                                .filter(|model| {
+                                    model != &option.current_value
+                                        && option
+                                            .choices
+                                            .iter()
+                                            .any(|choice| &choice.value == model)
+                                })
+                                .map(|model| (option.id.clone(), model))
+                        })
+                        .filter(|choice| !asked.contains(choice))
+                        .collect();
+                    if models.is_empty() {
+                        if !failed {
+                            reads.retry.remove(&summary.agent_id);
+                        } else {
+                            let delay = reads
+                                .retry
+                                .get(&summary.agent_id)
+                                .map_or(IDLE_OPTIONS_RETRY, |(_, delay)| {
+                                    (*delay * 2).min(IDLE_OPTIONS_RETRY_MAX)
+                                });
+                            reads
+                                .retry
+                                .insert(summary.agent_id.clone(), (Instant::now() + delay, delay));
+                        }
+                        break reads.waiting.remove(&key).unwrap_or_default();
+                    }
+                    models
+                };
+                for (id, value) in models {
+                    failed |= read(Some(BTreeMap::from([(id.clone(), value.clone())])))
+                        .await
+                        .is_err();
+                    asked.insert((id, value));
+                }
+            };
+            if result.is_ok() {
+                for (thread, summary) in waiting {
+                    let (cached, from) = core.cached_thread_options(&summary);
+                    if from != CachedOptions::Own {
+                        thread.show_idle_options(&core, cached);
                     }
                 }
-                let (cached, own) = core.cached_thread_options(&summary);
-                if !own {
-                    thread.show_idle_options(&core, cached);
-                }
             }
-            thread.options_filling.store(false, Ordering::Release);
         });
     }
-
     pub(crate) async fn thread(self: &Arc<Self>, id: &str) -> Result<Arc<Thread>> {
         if let Some(thread) = self.sessions.get(id) {
             if thread.history_reload_needed() {
@@ -274,7 +351,7 @@ impl Core {
         });
         let transcript = self
             .user_agent_call_on(&registry, agent_id, || {
-                self.read_history_items(&agent, &summary)
+                self.read_history_for_view(&agent, &summary)
             })
             .await?;
         let (cached, _) = self.cached_thread_options(&summary);
@@ -284,6 +361,13 @@ impl Core {
         state.set_children(self.store.children(id)?);
         if unknown && !matches!(agent_id, "claude" | "codex") {
             state.summary.resumable = self.agent_info(agent_id).await?.capabilities.resume;
+        }
+        if transcript
+            .items
+            .iter()
+            .any(|draft| draft.id == crate::history::HISTORY_UNAVAILABLE)
+        {
+            state.history_part = Some(format!("part:{}", now()));
         }
         for draft in transcript.items {
             state.item(draft);
@@ -545,7 +629,6 @@ impl Thread {
             core: Arc::downgrade(core),
             options_write: Mutex::new(()),
             listing: Mutex::new(()),
-            options_filling: AtomicBool::new(false),
         }
     }
 
@@ -571,11 +654,13 @@ impl Thread {
         if state.session.is_some() || state.options_live {
             return;
         }
-        if state.options.is_empty() && !cached.options.is_empty() {
+        if !cached.options.is_empty() {
             let mut options = cached.options;
             verre_agent_api::normalize_option_danger(&mut options);
-            state.options.clone_from(&options);
-            state.emit(core, ThreadEvent::Options { options });
+            if state.options != options {
+                state.options.clone_from(&options);
+                state.emit(core, ThreadEvent::Options { options });
+            }
         }
         if state.commands.is_empty() && !cached.commands.is_empty() {
             state.commands.clone_from(&cached.commands);
@@ -612,7 +697,9 @@ impl Thread {
         }
     }
 
-    pub(crate) fn take_projection(&self) -> Option<(ThreadSummary, Projection)> {
+    /// The thread's projection when it changed, and the key its items are filed under when they
+    /// cover only part of the thread.
+    pub(crate) fn take_projection(&self) -> Option<(ThreadSummary, Projection, Option<String>)> {
         let mut state = self.state.lock().unwrap();
         if !std::mem::take(&mut state.index_dirty) {
             return None;
@@ -629,7 +716,11 @@ impl Thread {
             }),
             Some(&state.native_children),
         );
-        Some((state.summary.clone(), projection))
+        Some((
+            state.summary.clone(),
+            projection,
+            state.history_part.clone(),
+        ))
     }
 
     pub(crate) fn refresh_history(&self, mut summary: ThreadSummary, transcript: Transcript) {
@@ -654,7 +745,9 @@ impl Thread {
         state.status = summary.status;
         summary.unseen_failure_id.clone_from(&old.unseen_failure_id);
         state.summary = summary;
-        if transcript.store_ids && state.session_items {
+        if (transcript.store_ids && state.session_items)
+            || (state.history_part.is_some() && !transcript.items.is_empty())
+        {
             state.rebuild(transcript);
             let thread = core.overlay(state.summary.clone());
             state.emit(&core, ThreadEvent::Summary { thread });
@@ -1988,6 +2081,7 @@ impl Timeline {
             native_user_ids: HashMap::new(),
             confirmed_turn_ends: HashSet::new(),
             index_dirty: false,
+            history_part: None,
             options_live: false,
             options_dirty: false,
             options_before: None,
@@ -2076,6 +2170,7 @@ impl Timeline {
         self.usage = ThreadUsage::default();
         self.status = ThreadStatus::Idle;
         self.session_items = false;
+        self.history_part = None;
     }
 
     /// A store with its own item IDs has not yet recorded every prompt of the session that just

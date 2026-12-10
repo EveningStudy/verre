@@ -1336,7 +1336,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     stop.send(()).unwrap();
     serving.await.unwrap().unwrap();
     assert!(std::net::TcpStream::connect(&marker).is_err());
-    let home = Home::discover().unwrap();
+    let home = reopen_home().await;
     assert_eq!(home.settings().idle_release_minutes, 0);
     assert_eq!(home.local_token(), local_token);
     assert_eq!(fake.option_reads.load(Ordering::Relaxed), 1);
@@ -1971,4 +1971,21 @@ fn tree(path: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
     let mut output = BTreeMap::new();
     walk(path, path, &mut output);
     output
+}
+
+/// The data folder of a core that just stopped; its tasks may still be letting go of the lock.
+async fn reopen_home() -> Home {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match Home::discover() {
+            Ok(home) => return home,
+            Err(error)
+                if error.code == verre_proto::rpc::ErrorCode::Busy
+                    && std::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
 }

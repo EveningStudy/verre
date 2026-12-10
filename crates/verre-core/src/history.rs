@@ -12,10 +12,10 @@ use tokio::{
     task::JoinSet,
     time::{self, Instant},
 };
-use verre_agent_api::{Agent, Result, SessionRecord, Transcript};
+use verre_agent_api::{Agent, ItemDraft, Result, SessionRecord, Transcript};
 use verre_proto::{
     rpc::{ErrorCode, ServerEvent},
-    ThreadSummary,
+    ItemKind, NoticeLevel, ThreadSummary,
 };
 
 use crate::{
@@ -46,6 +46,7 @@ struct Entry {
 /// Leaving a protocol-only agent alone while nobody looks at Verre is the point: a listing can
 /// launch the agent, and agents write their own logs and caches when they start.
 const FALLBACK_SCAN: Duration = Duration::from_secs(60);
+const UNTITLED: &str = "Untitled conversation";
 const PROTOCOL_REVISIT: Duration = Duration::from_secs(10 * 60);
 const PROTOCOL_ON_RETURN: Duration = Duration::from_secs(2 * 60);
 const PROTOCOL_GAP: Duration = Duration::from_secs(60);
@@ -256,8 +257,17 @@ impl Core {
         let mut installed = agent.snapshot().is_none_or(|info| info.installed);
         let mut requested = true;
         loop {
+            let enabled = self.check_agent_enabled(id).is_ok();
             if let Some(watcher) = &mut watcher {
-                for path in &watch_paths {
+                // A watch ends when its folder is deleted; register it again once the folder is back.
+                watched.retain(|path: &std::path::PathBuf| {
+                    let keep = enabled && path.exists();
+                    if !keep {
+                        let _ = watcher.unwatch(path);
+                    }
+                    keep
+                });
+                for path in watch_paths.iter().filter(|_| enabled) {
                     if !watched.contains(path)
                         && watcher.watch(path, RecursiveMode::Recursive).is_ok()
                     {
@@ -272,7 +282,7 @@ impl Core {
                 state.failed.clear();
                 installed = agent.snapshot().is_none_or(|info| info.installed);
             }
-            if self.check_agent_enabled(id).is_ok() {
+            if enabled {
                 let input = WatchInput {
                     disk_store,
                     installed,
@@ -282,7 +292,7 @@ impl Core {
                     runtime_running: agent.runtime_running(),
                     visible: self.presence.any_visible(),
                     returned_at: self.presence.returned_at(),
-                    has_open: self.sessions.has_open(id),
+                    has_open: self.presence.agent_open(id),
                 };
                 match state.step(&input, Instant::now()) {
                     Step::Idle => {}
@@ -666,6 +676,16 @@ impl Core {
             }
             let previous = known.remove(&entry.thread.id).unwrap_or_default();
             if previous.0.as_ref() != Some(&entry.mark) {
+                if entry.thread.title.trim().is_empty() {
+                    entry.thread.title = self
+                        .store
+                        .get(&entry.thread.id)?
+                        .map(|known| known.title)
+                        .filter(|title| {
+                            !title.trim().is_empty() && *title != entry.thread.native_id
+                        })
+                        .unwrap_or_else(|| UNTITLED.into());
+                }
                 let title = self.overlay(entry.thread.clone()).title;
                 let store = self.store.clone();
                 let mark = entry.mark.clone();
@@ -923,21 +943,12 @@ impl Core {
             return self.read_authoritative_history_items(agent, summary).await;
         }
         #[cfg(feature = "acp")]
-        if summary.agent_id == "deepseek" {
-            let snapshot = self.read_deepseek_store(summary).await;
-            if let Ok(Some(transcript)) = snapshot {
-                return Ok(transcript);
-            }
-            return match self.read_authoritative_history_items(agent, summary).await {
-                Err(error) if summary.resumable && error.code == ErrorCode::NotResumable => {
-                    if let Err(error) = snapshot {
-                        self.home
-                            .log(&format!("Reading {} history: {error}", summary.id));
-                    }
-                    Ok(native::deepseek::unavailable())
-                }
-                result => result,
-            };
+        match self.read_deepseek_store(summary).await {
+            Ok(Some(transcript)) => return Ok(transcript),
+            Ok(None) => {}
+            Err(error) => self
+                .home
+                .log(&format!("Reading {} history: {error}", summary.id)),
         }
         if agent.id() == "codex"
             && summary
@@ -975,6 +986,24 @@ impl Core {
         result
     }
 
+    /// The history a thread shows when it is opened. An agent that cannot replay past messages
+    /// gets a notice instead of an error; the index keeps what it already holds for the thread.
+    pub(crate) async fn read_history_for_view(
+        &self,
+        agent: &Arc<dyn Agent>,
+        summary: &ThreadSummary,
+    ) -> Result<Transcript> {
+        match self.read_history_items(agent, summary).await {
+            Err(error) if error.code == ErrorCode::NotResumable => {
+                let name = agent
+                    .snapshot()
+                    .map_or_else(|| summary.agent_id.clone(), |info| info.name);
+                Ok(history_unavailable(&name, summary.resumable))
+            }
+            result => result,
+        }
+    }
+
     fn history_rolled_back(&self, summary: &ThreadSummary) -> bool {
         self.home.read_state(|state| {
             state
@@ -1010,11 +1039,14 @@ impl Core {
                 let store = self.store.clone();
                 let core = self.clone();
                 match blocking(move || {
-                    let Some((thread, projection)) = actor.take_projection() else {
+                    let Some((thread, projection, part)) = actor.take_projection() else {
                         return Ok(Changes::default());
                     };
                     let title = core.overlay(thread.clone()).title;
-                    store.index(&thread, None, &projection, &title)
+                    match part {
+                        Some(part) => store.index_part(&thread, &part, &projection, &title),
+                        None => store.index(&thread, None, &projection, &title),
+                    }
                 })
                 .await
                 {
@@ -1129,6 +1161,29 @@ fn insert(
     );
 }
 
+/// The ID of the notice a thread shows when its agent cannot replay past messages to Verre.
+pub(crate) const HISTORY_UNAVAILABLE: &str = "history-unavailable";
+
+/// What a thread shows when its agent cannot replay past messages to Verre.
+fn history_unavailable(agent: &str, resumable: bool) -> Transcript {
+    let text = if resumable {
+        format!("{agent} does not share past messages with other apps. You can still continue this chat.")
+    } else {
+        format!("{agent} does not share past messages with other apps.")
+    };
+    let mut transcript = Transcript::default();
+    transcript.items.push(ItemDraft {
+        id: HISTORY_UNAVAILABLE.into(),
+        ts: None,
+        turn_id: None,
+        kind: ItemKind::Notice {
+            level: NoticeLevel::Warning,
+            text,
+            detail: None,
+        },
+    });
+    transcript
+}
 fn record_mark(record: &SessionRecord) -> String {
     let value = serde_json::json!([
         record.updated_at,
@@ -1242,15 +1297,20 @@ mod tests {
         async fn options(
             &self,
             _: Option<&Path>,
-            _: &BTreeMap<String, String>,
+            selected: &BTreeMap<String, String>,
         ) -> Result<AgentOptions> {
             if self.id != "qwen" {
                 return Err(AgentError::new(ErrorCode::AgentUnavailable, "no options"));
             }
+            let model = selected.get("model").map_or("auto", String::as_str);
+            let effort = if model == "max" { "high" } else { "low" };
             Ok(AgentOptions {
                 options: serde_json::from_value(json!([{
-                    "id": "model", "name": "Model", "category": "model", "currentValue": "auto",
+                    "id": "model", "name": "Model", "category": "model", "currentValue": model,
                     "choices": [{"name": "Auto", "value": "auto"}, {"name": "Max", "value": "max"}]
+                }, {
+                    "id": "effort", "name": "Effort", "category": "thought_level",
+                    "currentValue": effort, "choices": [{"name": effort, "value": effort}]
                 }]))
                 .unwrap(),
                 commands: Vec::new(),
@@ -2140,7 +2200,7 @@ mod tests {
             auth: Mutex::new(None),
             initial_usage: None,
             listing: Mutex::new(Ok(SessionPage {
-                sessions: vec![idle],
+                sessions: vec![record("plain"), idle],
                 ..Default::default()
             })),
         });
@@ -2154,29 +2214,45 @@ mod tests {
                 .map(|option| format!("{}={}", option.id, option.current_value))
                 .collect::<Vec<_>>()
         };
-
         let mut events = core.events.subscribe();
-        let open = core.open_thread("qwen:idle", None).await.unwrap();
-        assert!(open.options.is_empty());
-        let shown = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let verre_proto::rpc::ServerEvent::Thread {
-                    thread_id,
-                    event: verre_proto::ThreadEvent::Options { options },
-                    ..
-                } = &*events.recv().await.unwrap()
-                {
-                    if thread_id == "qwen:idle" {
-                        break options.clone();
+        async fn shown(
+            events: &mut tokio::sync::broadcast::Receiver<Arc<verre_proto::rpc::ServerEvent>>,
+            id: &str,
+        ) -> Vec<ConfigOption> {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let verre_proto::rpc::ServerEvent::Thread {
+                        thread_id,
+                        event: verre_proto::ThreadEvent::Options { options },
+                        ..
+                    } = &*events.recv().await.unwrap()
+                    {
+                        if thread_id == id {
+                            break options.clone();
+                        }
                     }
                 }
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(current(&shown), ["model=max"], "the thread's own model");
+            })
+            .await
+            .unwrap()
+        }
+
+        let open = core.open_thread("qwen:plain", None).await.unwrap();
+        assert!(open.options.is_empty());
+        assert_eq!(
+            current(&shown(&mut events, "qwen:plain").await),
+            ["model=auto", "effort=low"]
+        );
+
+        let open = core.open_thread("qwen:idle", None).await.unwrap();
+        assert_eq!(current(&open.options), ["model=max", "effort=low"]);
+        assert_eq!(
+            current(&shown(&mut events, "qwen:idle").await),
+            ["model=max", "effort=high"],
+            "the choices that go with the thread's own model"
+        );
         let reopened = core.open_thread("qwen:idle", None).await.unwrap();
-        assert_eq!(current(&reopened.options), ["model=max"]);
+        assert_eq!(current(&reopened.options), ["model=max", "effort=high"]);
     }
 
     fn input() -> WatchInput {
@@ -2536,8 +2612,11 @@ mod tests {
             }))
         }
 
-        async fn read(&self, _: &str, _: Option<&Path>) -> Result<Transcript> {
+        async fn read(&self, id: &str, _: Option<&Path>) -> Result<Transcript> {
             self.reads.fetch_add(1, Ordering::SeqCst);
+            if id.starts_with("no-replay") {
+                return Err(AgentError::new(ErrorCode::NotResumable, "no replay"));
+            }
             Ok(Transcript::default())
         }
 
@@ -2555,6 +2634,35 @@ mod tests {
         }
 
         async fn shutdown(&self) {}
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_cannot_replay_history_shows_a_notice() {
+        let root = tempfile::tempdir().unwrap();
+        let mut untitled = record("no-replay-1");
+        untitled.title = String::new();
+        let agent = CountingAgent::new("kiro", vec![untitled]);
+        let registry = Registry::new([agent.clone() as Arc<dyn Agent>]).unwrap();
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let core = Core::new(home, registry);
+        core.refresh_history().await;
+        let saved = core.store.get("kiro:no-replay-1").unwrap().unwrap();
+        assert_eq!(saved.title, UNTITLED);
+        let agent: Arc<dyn Agent> = agent;
+        let transcript = core.read_history_for_view(&agent, &saved).await.unwrap();
+        assert_eq!(
+            core.read_history_items(&agent, &saved)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::NotResumable,
+            "indexing keeps what it has"
+        );
+        assert!(matches!(
+            &transcript.items[..],
+            [item] if matches!(&item.kind, ItemKind::Notice { text, .. }
+                if text.contains("You can still continue"))
+        ));
     }
 
     #[cfg(feature = "antigravity-store")]
@@ -2648,12 +2756,23 @@ mod tests {
 
         let window = core.presence_join("local");
         core.set_presence(window.id(), true);
-        time::sleep(Duration::from_secs(10)).await;
+        // The window's heartbeat keeps it counted as on screen.
+        let on_screen = |seconds: u64| {
+            let core = core.clone();
+            let id = window.id();
+            async move {
+                for _ in 0..seconds / 5 {
+                    time::sleep(Duration::from_secs(5)).await;
+                    core.heard_from(id);
+                }
+            }
+        };
+        on_screen(10).await;
         assert_eq!(protocol.listed(), 1, "asked once a window is on screen");
         assert_eq!(protocol.reads(), 1);
-        time::sleep(Duration::from_secs(9 * 60)).await;
+        on_screen(9 * 60).await;
         assert_eq!(protocol.listed(), 1);
-        time::sleep(Duration::from_secs(60)).await;
+        on_screen(60).await;
         assert_eq!(protocol.listed(), 2, "slow revisit while visible");
         assert_eq!(disk.listed(), 0, "a disk store never needs the agent");
 

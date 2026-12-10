@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     bad_request, files, internal,
-    service::{check_project_path, in_project},
+    service::{in_project, project_directory},
     sessions::Thread,
 };
 
@@ -112,6 +112,11 @@ impl Connection {
             subscription.seq = *seq;
         }
         true
+    }
+
+    /// The threads this connection follows.
+    pub(super) fn open_threads(&self) -> impl Iterator<Item = &String> {
+        self.subscriptions.keys()
     }
 
     fn subscribe(&mut self, id: String, thread: Arc<Thread>, seq: u64) {
@@ -585,7 +590,14 @@ async fn call(
         "storage.status" => output(core.storage_status().await?),
         "storage.set" => {
             client.desktop()?;
-            output(core.set_storage(parse(params)?).await?)
+            let params: StorageSetParams = parse(params)?;
+            let core = core.clone();
+            // Finishes even if this connection drops, so a move is never left half recorded.
+            output(
+                tokio::spawn(async move { core.set_storage(params).await })
+                    .await
+                    .map_err(internal)??,
+            )
         }
         _ => Err(AgentError::new(
             ErrorCode::NotFound,
@@ -610,15 +622,7 @@ fn workspace_cwd(state: &HttpState, client: &Client, cwd: &str) -> Result<PathBu
 }
 
 fn remote_path(state: &HttpState, path: &Path) -> Result<PathBuf> {
-    let forbidden = || {
-        AgentError::new(
-            ErrorCode::Unauthorized,
-            "Path is outside known project roots",
-        )
-    };
-    let path = files::directory(path).map_err(|_| forbidden())?;
-    check_project_path(&path, &state.core.projects()?)?;
-    Ok(path)
+    project_directory(path, &state.core.projects()?)
 }
 
 fn parse<T: DeserializeOwned>(params: Value) -> Result<T> {

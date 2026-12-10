@@ -343,6 +343,7 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
     loop {
         let mut completed = None;
         let mut self_revoked = false;
+        let mut subscriptions_changed = false;
         let message = tokio::select! {
             _ = &mut invalidated => break,
             _ = stopping.changed() => break,
@@ -366,6 +367,10 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
                         let self_revoke = request.method == "remote.revokeDevice"
                             && request.params["deviceId"] == client.device_key();
                         let thread_id = request.params["threadId"].as_str().map(str::to_owned);
+                        if request.method != "app.presence" {
+                            state.core.heard_from(presence.id());
+                        }
+                        subscriptions_changed = request.method == "threads.close";
                         if self_revoke || matches!(request.method.as_str(), "threads.close" | "prefs.set" | "app.presence") {
                             if request.method == "threads.close" {
                                 if let Some(id) = thread_id {
@@ -450,6 +455,7 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
         }
         let mut outgoing = vec![message];
         if let Some(completed) = completed {
+            subscriptions_changed = true;
             match connection.merge(completed) {
                 Some(events) => {
                     for event in events {
@@ -462,6 +468,12 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
                 }
                 None => outgoing.push(RESYNC.into()),
             }
+        }
+        if subscriptions_changed {
+            state
+                .core
+                .presence
+                .set_open(presence.id(), connection.open_threads());
         }
         for message in outgoing {
             let sent = tokio::select! {

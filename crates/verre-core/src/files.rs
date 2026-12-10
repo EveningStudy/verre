@@ -31,6 +31,54 @@ pub(crate) fn display_path(resolved: PathBuf) -> PathBuf {
     resolved
 }
 
+/// The components of an absolute path as written, with `.` and `..` applied and, on Windows,
+/// letter case and the `\\?\` form ignored. Reads nothing from the file system. `None` for a
+/// relative path.
+pub(crate) fn lexical(path: &Path) -> Option<Vec<String>> {
+    use std::path::{Component, Prefix};
+
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut root = 0;
+    for component in path.components() {
+        let part = match component {
+            Component::Prefix(prefix) => match prefix.kind() {
+                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+                    format!("{}:", char::from(letter))
+                }
+                Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => format!(
+                    r"\\{}\{}",
+                    server.to_string_lossy(),
+                    share.to_string_lossy()
+                ),
+                _ => prefix.as_os_str().to_string_lossy().into_owned(),
+            },
+            Component::RootDir => String::from("/"),
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                if parts.len() > root {
+                    parts.pop();
+                }
+                continue;
+            }
+            Component::Normal(name) => {
+                parts.push(name.to_string_lossy().into_owned());
+                continue;
+            }
+        };
+        parts.push(part);
+        root = parts.len();
+    }
+    if cfg!(windows) {
+        for part in &mut parts {
+            *part = part.to_lowercase();
+        }
+    }
+    Some(parts)
+}
+
 pub(crate) fn directory(path: &Path) -> Result<PathBuf> {
     if !path.is_absolute() || !path.is_dir() {
         return Err(bad_request(format!(
@@ -205,4 +253,32 @@ fn subsequence(candidate: &str, query: &str) -> Option<usize> {
         last = index;
     }
     Some(last - first.unwrap_or(last))
+}
+
+#[test]
+fn lexical_paths_compare_as_written() {
+    let inside = |path: &str, root: &str| {
+        lexical(Path::new(path))
+            .unwrap()
+            .starts_with(&lexical(Path::new(root)).unwrap())
+    };
+    #[cfg(windows)]
+    {
+        assert!(inside(r"d:\work\proj\src\..\docs", r"D:\Work\Proj"));
+        assert!(inside(r"\\?\D:\Work\Proj\x", r"D:\Work\Proj"));
+        assert!(!inside(r"D:\Work\Proj\..\Other", r"D:\Work\Proj"));
+        assert!(!inside(r"D:\Work\Projects", r"D:\Work\Proj"));
+        assert!(!inside(r"\\server\share\Work\Proj", r"D:\Work\Proj"));
+        assert!(inside(r"\\Server\Share\a", r"\\server\share"));
+        assert_eq!(lexical(Path::new(r"D:\..\..")), lexical(Path::new(r"D:\")));
+    }
+    #[cfg(unix)]
+    {
+        assert!(inside("/home/u/proj/src/../docs", "/home/u/proj"));
+        assert!(!inside("/home/u/proj/../other", "/home/u/proj"));
+        assert!(!inside("/home/u/projects", "/home/u/proj"));
+        assert!(!inside("/home/U/proj", "/home/u/proj"));
+        assert_eq!(lexical(Path::new("/../..")), lexical(Path::new("/")));
+    }
+    assert!(lexical(Path::new("relative/path")).is_none());
 }

@@ -54,6 +54,7 @@ pub struct Core {
     shutting_down: AtomicBool,
     voice: VoiceManager,
     storage_change: Mutex<()>,
+    pub(crate) idle_options: std::sync::Mutex<crate::sessions::IdleOptionReads>,
     updater: RwLock<Arc<dyn UpdateDriver>>,
     pub home: Home,
 }
@@ -88,6 +89,11 @@ impl Core {
             Ok(_) => {}
             Err(error) => home.log(&format!("Could not read Verre session origins: {error}")),
         }
+        if let Err(error) = crate::locations::settle_voice_move(&home) {
+            home.log(&format!(
+                "Could not settle the last voice folder move: {error}"
+            ));
+        }
         if let Ok(voice_root) = home.voice_root() {
             if voice_root.is_dir() {
                 crate::voice::cleanup_stale_temp(&voice_root, Some(Duration::from_secs(1800)));
@@ -119,6 +125,7 @@ impl Core {
             shutting_down: AtomicBool::new(false),
             voice: VoiceManager::default(),
             storage_change: Mutex::new(()),
+            idle_options: Default::default(),
             updater: RwLock::new(Arc::new(GithubReleasesUpdater)),
         })
     }
@@ -214,14 +221,7 @@ impl Core {
         tokio::task::spawn_blocking(move || {
             let raw_cwd = params.cwd.trim();
             let cwd = if let Some(projects) = projects {
-                let path = files::directory(Path::new(raw_cwd)).map_err(|_| {
-                    AgentError::new(
-                        ErrorCode::Unauthorized,
-                        "Path is outside known project roots",
-                    )
-                })?;
-                check_project_path(&path, &projects)?;
-                Some(path)
+                Some(project_directory(Path::new(raw_cwd), &projects)?)
             } else if raw_cwd.is_empty() {
                 None
             } else {
@@ -951,11 +951,11 @@ impl Core {
     /// come first and are shown as reported. Otherwise the closest agent cache entry is used,
     /// ranked by version, model and folder; older-version entries are a last resort so an agent
     /// update never leaves the composer empty. Live options replace either on attach.
-    /// The second value tells whether the options are the thread's own report.
+    /// The second value tells where the options came from.
     pub(crate) fn cached_thread_options(
         &self,
         summary: &ThreadSummary,
-    ) -> (AgentOptionsResult, bool) {
+    ) -> (AgentOptionsResult, CachedOptions) {
         let own = self.store.thread_options(&summary.id).ok().flatten();
         let detection = self.detection.read().unwrap();
         let info = detection
@@ -1007,7 +1007,7 @@ impl Core {
                     commands,
                     needs_session: false,
                 };
-                return (result, true);
+                return (result, CachedOptions::Own);
             }
             let best = entries
                 .iter()
@@ -1027,6 +1027,17 @@ impl Core {
                         .is_some_and(|model| chosen(model).as_ref() == Some(&model.current_value));
                     (*current, model, *cwd, !choices.is_empty())
                 });
+            let fits = best.is_some_and(|(_, _, choices, value)| {
+                value
+                    .options
+                    .iter()
+                    .find(|option| option.category == ConfigCategory::Model)
+                    .is_none_or(|model| {
+                        chosen(model).is_none_or(|wanted| {
+                            wanted == model.current_value || choices.get(&model.id) == Some(&wanted)
+                        })
+                    })
+            });
             let mut options = best
                 .map(|(_, _, _, value)| value.options.clone())
                 .unwrap_or_default();
@@ -1041,7 +1052,12 @@ impl Core {
                 commands,
                 needs_session: false,
             };
-            (result, false)
+            let from = if fits {
+                CachedOptions::ForModel
+            } else {
+                CachedOptions::Other
+            };
+            (result, from)
         })
     }
 
@@ -1090,7 +1106,7 @@ impl Core {
         let agents_changed =
             params.patch.get("agents").is_some() || params.patch.get("customAcpAgents").is_some();
         let refresh = self.detection_refresh.lock().await;
-        let (updated, (voice_changed, replacement)) =
+        let (updated, (voice_changed, replacement, reconfigured)) =
             self.home
                 .update_settings(params.patch, |previous, current| {
                     crate::voice::validate_settings(&previous.voice, &current.voice)?;
@@ -1099,7 +1115,11 @@ impl Core {
                     let replacement = agents_changed
                         .then(|| self.registry().reconfigure(previous, current))
                         .transpose()?;
-                    Ok((voice_changed, replacement))
+                    Ok((
+                        voice_changed,
+                        replacement,
+                        reconfigured_agents(previous, current),
+                    ))
                 })?;
         if voice_changed {
             self.voice.unload().await;
@@ -1117,7 +1137,11 @@ impl Core {
                 };
             }
             self.registry_changed.send_replace(());
-            self.home.change_state(|state| state.options.clear())?;
+            self.home.change_state(|state| {
+                state.options.retain(|key, _| {
+                    option_key_agent(key).is_none_or(|agent| !reconfigured.contains(&agent))
+                })
+            })?;
             tokio::spawn(async move { retired.shutdown().await });
             drop(refresh);
             self.agents(true).await;
@@ -1614,24 +1638,27 @@ impl Core {
         self: &Arc<Self>,
         params: VoiceModelParams,
     ) -> Result<VoiceStatus> {
-        let root = self.home.voice_root()?;
         let settings = self.home.settings();
         let core = Arc::clone(self);
+        let publisher = Arc::clone(self);
         self.voice
             .install(
-                root,
+                move || core.home.voice_root(),
                 &settings.voice,
                 params.model_id.as_deref(),
-                move |event| core.publish(event),
+                move |event| publisher.publish(event),
             )
             .await
     }
 
     pub(crate) async fn voice_uninstall(&self, params: VoiceModelParams) -> Result<VoiceStatus> {
-        let root = self.home.voice_root()?;
         let settings = self.home.settings();
         self.voice
-            .uninstall(&root, &settings.voice, params.model_id.as_deref())
+            .uninstall(
+                || self.home.voice_root(),
+                &settings.voice,
+                params.model_id.as_deref(),
+            )
             .await
     }
 
@@ -1639,9 +1666,26 @@ impl Core {
         &self,
         params: VoiceTranscribeParams,
     ) -> Result<VoiceTranscribeResult> {
-        let root = self.home.voice_root()?;
         let settings = self.home.settings();
-        self.voice.transcribe(&root, &settings.voice, params).await
+        let level = crate::voice::audio_level(&params.audio_base64);
+        let engine = crate::voice::engine_name(&settings.voice);
+        let result = self
+            .voice
+            .transcribe(|| self.home.voice_root(), &settings.voice, params)
+            .await;
+        let audio = level.map_or_else(
+            || "unreadable audio".to_owned(),
+            |(ms, peak)| format!("{:.1} s audio, peak {peak:.2}", ms as f64 / 1000.0),
+        );
+        self.home.log(&match &result {
+            Ok(result) => format!(
+                "voice: {audio}, {engine}, {} ms, {} chars",
+                result.duration_ms,
+                result.text.chars().count()
+            ),
+            Err(error) => format!("voice: {audio}, {engine}, failed ({:?})", error.code),
+        });
+        result
     }
 
     pub(crate) async fn voice_cleanup(
@@ -1675,6 +1719,7 @@ impl Core {
     ) -> Result<StorageStatus> {
         let _change = self.storage_change.lock().await;
         let dir = crate::locations::chosen(&self.home, params.kind, params.path.as_deref())?;
+
         match params.kind {
             StorageKind::QuickChats => self.home.set_quick_chat_dir(dir)?,
             StorageKind::Voice => {
@@ -1684,32 +1729,23 @@ impl Core {
                     .unwrap_or_else(|| self.home.default_dir("voice"));
                 if from != to {
                     let core = Arc::clone(self);
-                    let moved = self
-                        .voice
+                    let publisher = Arc::clone(self);
+                    self.voice
                         .relocate(
-                            from.clone(),
-                            to,
-                            || self.home.set_voice_dir(dir),
-                            move |event| core.publish(event),
+                            move |progress| {
+                                crate::locations::move_voice(&core.home, &from, &to, progress)
+                            },
+                            move |event| publisher.publish(event),
                         )
                         .await?;
-                    if moved == Some(crate::locations::Moved::Copied) {
-                        let removed = tokio::task::spawn_blocking(move || {
-                            std::fs::remove_dir_all(&from).map_err(|error| (from, error))
-                        })
-                        .await
-                        .map_err(internal)?;
-                        if let Err((from, error)) = removed {
-                            self.home.log(&format!(
-                                "Could not remove the old voice folder {}: {error}",
-                                from.display()
-                            ));
-                        }
-                    }
                 }
             }
         }
-        self.storage_status().await
+        let status = self.storage_status().await?;
+        self.publish(ServerEvent::StorageUpdated {
+            status: status.clone(),
+        });
+        Ok(status)
     }
 
     pub fn set_updater(&self, driver: Arc<dyn UpdateDriver>) {
@@ -1743,6 +1779,18 @@ impl Core {
     }
 }
 
+/// Where the options shown for a thread without a running agent came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CachedOptions {
+    /// What the thread's own session last reported.
+    Own,
+    /// What the agent offers with the thread's model.
+    ForModel,
+    /// Nothing yet, or what the agent offers with another model, so choices that depend on the
+    /// model, such as effort, may not fit.
+    Other,
+}
+
 /// Cached options are keyed by the agent's version and Verre's own, because an adapter can report
 /// different options after Verre updates.
 fn options_version(agent: Option<&str>) -> Option<String> {
@@ -1769,6 +1817,40 @@ fn cached_elsewhere<'a>(
             && !value.options.is_empty())
         .then_some(value)
     })
+}
+
+/// The agent an `option_key` belongs to.
+fn option_key_agent(key: &str) -> Option<String> {
+    let parts: Vec<Value> = serde_json::from_str(key).ok()?;
+    parts.first()?.as_str().map(str::to_owned)
+}
+
+/// Agents whose launch settings differ between the two, built in or custom.
+fn reconfigured_agents(previous: &Settings, current: &Settings) -> BTreeSet<String> {
+    let mut changed: BTreeSet<String> = previous
+        .agents
+        .keys()
+        .chain(current.agents.keys())
+        .filter(|id| previous.agents.get(*id) != current.agents.get(*id))
+        .cloned()
+        .collect();
+    let custom = |settings: &Settings, id: &str| {
+        settings
+            .custom_acp_agents
+            .iter()
+            .find(|agent| agent.id == id)
+            .cloned()
+    };
+    for agent in previous
+        .custom_acp_agents
+        .iter()
+        .chain(&current.custom_acp_agents)
+    {
+        if custom(previous, &agent.id) != custom(current, &agent.id) {
+            changed.insert(agent.id.clone());
+        }
+    }
+    changed
 }
 
 fn option_key(
@@ -1840,10 +1922,29 @@ pub(crate) fn check_project_path(path: &Path, projects: &[Project]) -> Result<()
     if in_project(path, projects) {
         return Ok(());
     }
-    Err(AgentError::new(
+    Err(outside_projects())
+}
+
+fn outside_projects() -> AgentError {
+    AgentError::new(
         ErrorCode::Unauthorized,
         "Path is outside known project roots",
-    ))
+    )
+}
+
+/// The existing directory `path` names inside a known project root, for a paired device. The path
+/// as written must already be inside a root, so a request for anything else, such as a network
+/// share, never touches the file system; links are then resolved and checked again.
+pub(crate) fn project_directory(path: &Path, projects: &[Project]) -> Result<std::path::PathBuf> {
+    let written = files::lexical(path).ok_or_else(outside_projects)?;
+    if !projects.iter().any(|project| {
+        files::lexical(Path::new(&project.path)).is_some_and(|root| written.starts_with(&root))
+    }) {
+        return Err(outside_projects());
+    }
+    let path = files::directory(path).map_err(|_| outside_projects())?;
+    check_project_path(&path, projects)?;
+    Ok(path)
 }
 
 fn window_language(prefs: &Value) -> Option<String> {
@@ -1913,6 +2014,37 @@ mod tests {
         let data_dir = std::path::PathBuf::from(core.app_info(false).data_dir);
         assert_eq!(chat.parent(), Some(data_dir.join("scratch").as_path()));
         assert_eq!(data_dir, files::normalize(&real));
+    }
+
+    #[test]
+    fn only_reconfigured_agents_lose_their_cached_options() {
+        let mut previous = Settings::default();
+        previous.agents.insert(
+            "codex".into(),
+            AgentSettings {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        previous
+            .agents
+            .insert("claude".into(), AgentSettings::default());
+        let mut current = previous.clone();
+        current
+            .agents
+            .get_mut("codex")
+            .unwrap()
+            .env
+            .insert("EXAMPLE".into(), "1".into());
+        current
+            .agents
+            .insert("kiro".into(), AgentSettings::default());
+        assert_eq!(
+            reconfigured_agents(&previous, &current),
+            BTreeSet::from(["codex".to_owned(), "kiro".to_owned()])
+        );
+        let key = option_key("codex", Some("1.0"), None, &BTreeMap::new()).unwrap();
+        assert_eq!(option_key_agent(&key).as_deref(), Some("codex"));
     }
 
     #[tokio::test]

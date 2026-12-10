@@ -15,7 +15,7 @@ use crate::internal;
 #[cfg(feature = "acp")]
 pub(super) mod deepseek;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Inventory {
     pub authoritative: bool,
     pub antigravity_disk_scanned: bool,
@@ -23,6 +23,7 @@ pub(super) struct Inventory {
     pub errors: Vec<String>,
 }
 
+#[derive(Clone)]
 pub(super) struct NativeFile {
     pub record: Option<SessionRecord>,
     pub paths: Vec<PathBuf>,
@@ -66,7 +67,14 @@ pub(super) fn inventory(agent: &str, roots: &[PathBuf]) -> Result<Inventory> {
                     let Some(id) = path.file_stem().and_then(|id| id.to_str()) else {
                         continue;
                     };
-                    let wal = file_mark(&path.with_extension("db-wal")).unwrap_or_default();
+                    // `agy` creates and removes empty WAL files whenever it starts; only one with
+                    // data holds anything new.
+                    let wal = path.with_extension("db-wal");
+                    let wal = fs::metadata(&wal)
+                        .is_ok_and(|metadata| metadata.len() > 0)
+                        .then(|| file_mark(&wal))
+                        .flatten()
+                        .unwrap_or_default();
                     if !insert_file(
                         &mut inventory.files,
                         id.into(),

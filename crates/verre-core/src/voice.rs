@@ -27,10 +27,7 @@ use verre_proto::{
     RawDirection, RawEntry,
 };
 
-use crate::{
-    bad_request, internal,
-    locations::{move_dir, Moved},
-};
+use crate::{bad_request, internal, locations::Moved};
 
 mod native;
 #[cfg(windows)]
@@ -138,6 +135,31 @@ fn model_preset(id: Option<&str>) -> Result<&'static ModelPreset> {
 
 fn active_preset(settings: &VoiceSettings) -> &'static ModelPreset {
     model_preset(settings.model_id.as_deref()).unwrap_or(&MODELS[0])
+}
+
+/// What recognises speech with these settings, for the log.
+pub(crate) fn engine_name(settings: &VoiceSettings) -> String {
+    if non_empty(&settings.endpoint_url).is_some() {
+        "endpoint".into()
+    } else {
+        format!("local {}", active_preset(settings).id)
+    }
+}
+
+/// Length in milliseconds and peak level (0 to 1) of a base64 16 kHz 16-bit mono WAV clip.
+pub(crate) fn audio_level(base64: &str) -> Option<(u64, f32)> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64.trim())
+        .ok()?;
+    let samples = bytes.get(44..)?;
+    let peak = samples
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| i16::from_le_bytes(*pair).unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    Some(((samples.len() / 32) as u64, f32::from(peak) / 32768.0))
 }
 
 fn runtime_asset() -> Option<Asset> {
@@ -300,9 +322,10 @@ impl VoiceManager {
         }
     }
 
+    /// `root` is read once the voice files are held, so a folder move cannot slip in between.
     pub(crate) async fn install<F>(
         &self,
-        root: PathBuf,
+        root: impl FnOnce() -> Result<PathBuf>,
         settings: &VoiceSettings,
         model_id: Option<&str>,
         publish: F,
@@ -318,6 +341,7 @@ impl VoiceManager {
             None => active_preset(settings),
         };
         let _guard = self.assets.try_write().map_err(|_| assets_busy())?;
+        let root = root()?;
         self.unload().await;
         cleanup_stale_temp(&root, None);
         self.installing.store(true, Ordering::Release);
@@ -412,11 +436,12 @@ impl VoiceManager {
 
     pub(crate) async fn uninstall(
         &self,
-        root: &Path,
+        root: impl FnOnce() -> Result<PathBuf>,
         settings: &VoiceSettings,
         model_id: Option<&str>,
     ) -> Result<VoiceStatus> {
         let _guard = self.assets.try_write().map_err(|_| assets_busy())?;
+        let root = &root()?;
         self.unload().await;
         *self.last_error.lock().unwrap() = None;
         if let Some(id) = model_id {
@@ -436,13 +461,10 @@ impl VoiceManager {
         *self.warm.lock().await = None;
     }
 
-    /// Moves the voice files from `from` to `to` while nothing reads them. `commit` records the
-    /// new place before anything reads them again; if it fails, the files go back.
+    /// Runs `move_files` while nothing reads or writes the voice files, reporting its progress.
     pub(crate) async fn relocate<F>(
         &self,
-        from: PathBuf,
-        to: PathBuf,
-        commit: impl FnOnce() -> Result<()>,
+        move_files: impl FnOnce(&mut dyn FnMut(u64, u64)) -> Result<Option<Moved>> + Send + 'static,
         publish: F,
     ) -> Result<Option<Moved>>
     where
@@ -450,17 +472,11 @@ impl VoiceManager {
     {
         let _guard = self.assets.try_write().map_err(|_| assets_busy())?;
         self.unload().await;
-        if !fs::read_dir(&from).is_ok_and(|mut entries| entries.next().is_some()) {
-            commit()?;
-            let _ = fs::remove_dir(&from);
-            return Ok(None);
-        }
         let publish = Arc::new(publish);
         let report = Arc::clone(&publish);
-        let (source, target) = (from.clone(), to.clone());
-        let moved = tokio::task::spawn_blocking(move || {
+        let result = tokio::task::spawn_blocking(move || {
             let mut reported = 0;
-            move_dir(&source, &target, |copied, total| {
+            move_files(&mut |copied, total| {
                 if copied - reported >= 16 << 20 || copied == total {
                     reported = copied;
                     report(ServerEvent::VoiceProgress {
@@ -474,23 +490,11 @@ impl VoiceManager {
             })
         })
         .await
-        .map_err(internal)?
-        .map_err(|error| {
-            internal(format!(
-                "Could not move the voice models to {}: {error}",
-                to.display()
-            ))
-        });
-        let result = moved.and_then(|moved| match commit() {
-            Ok(()) => Ok(Some(moved)),
-            Err(error) => {
-                let _ = match moved {
-                    Moved::Renamed => fs::rename(&to, &from),
-                    Moved::Copied => fs::remove_dir_all(&to),
-                };
-                Err(error)
-            }
-        });
+        .map_err(internal)
+        .and_then(|result| result);
+        if result.as_ref().is_ok_and(Option::is_none) {
+            return result;
+        }
         publish(ServerEvent::VoiceProgress {
             stage: "moving".into(),
             downloaded_bytes: 0,
@@ -568,7 +572,7 @@ impl VoiceManager {
 
     pub(crate) async fn transcribe(
         &self,
-        root: &Path,
+        root: impl FnOnce() -> Result<PathBuf>,
         settings: &VoiceSettings,
         params: VoiceTranscribeParams,
     ) -> Result<VoiceTranscribeResult> {
@@ -594,6 +598,7 @@ impl VoiceManager {
                     .try_read_owned()
                     .map_err(|_| assets_busy())?,
             );
+            let root = &root()?;
             let model = active_preset(settings);
             let dir = model.dir(root);
             let unavailable = || {
@@ -2162,18 +2167,21 @@ mod tests {
         assert!(status.models[1].installed && status.models[1].native_punctuation);
         assert!(status.models[1].installed_bytes > 0);
         let status = manager
-            .uninstall(&voice, &settings, Some("sense-voice"))
+            .uninstall(|| Ok(voice.clone()), &settings, Some("sense-voice"))
             .await
             .unwrap();
         assert!(!status.installed);
         assert!(status.models[1].installed && binary.exists());
         manager
-            .uninstall(&voice, &settings, Some("qwen3-asr"))
+            .uninstall(|| Ok(voice.clone()), &settings, Some("qwen3-asr"))
             .await
             .unwrap();
         assert!(!binary.exists());
         assert!(voice.join("model").exists());
-        manager.uninstall(&voice, &settings, None).await.unwrap();
+        manager
+            .uninstall(|| Ok(voice.clone()), &settings, None)
+            .await
+            .unwrap();
         assert!(!voice.exists());
     }
 
@@ -2281,7 +2289,7 @@ mod tests {
             };
             let cold = manager
                 .transcribe(
-                    &voice_root,
+                    || Ok(voice_root.clone()),
                     &settings,
                     VoiceTranscribeParams {
                         audio_base64: wav_b64.clone(),
@@ -2292,7 +2300,7 @@ mod tests {
                 .unwrap();
             let warm = manager
                 .transcribe(
-                    &voice_root,
+                    || Ok(voice_root.clone()),
                     &settings,
                     VoiceTranscribeParams {
                         audio_base64: wav_b64,

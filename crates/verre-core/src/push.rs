@@ -356,10 +356,14 @@ impl Core {
         let kind = {
             let mut seen = self.push.seen.lock().unwrap();
             let kind = transition(seen.get(&thread.id), thread);
-            seen.insert(
-                thread.id.clone(),
-                (thread.status, thread.unseen_failure_id.clone()),
-            );
+            if thread.live {
+                seen.insert(
+                    thread.id.clone(),
+                    (thread.status, thread.unseen_failure_id.clone()),
+                );
+            } else {
+                seen.remove(&thread.id);
+            }
             kind
         };
         if let Some(kind) = kind {
@@ -630,7 +634,21 @@ mod tests {
         );
         thread.status = status;
         thread.unseen_failure_id = failure.map(str::to_owned);
+        thread.live = true;
         thread
+    }
+
+    #[test]
+    fn a_released_thread_is_forgotten() {
+        let root = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let core = crate::Core::new(home, crate::registry::Registry::default());
+        core.push_thread_changed(&summary(ThreadStatus::Running, None));
+        assert_eq!(core.push.seen.lock().unwrap().len(), 1);
+        let mut released = summary(ThreadStatus::Idle, None);
+        released.live = false;
+        core.push_thread_changed(&released);
+        assert!(core.push.seen.lock().unwrap().is_empty());
     }
 
     #[test]
