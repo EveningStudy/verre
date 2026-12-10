@@ -373,6 +373,19 @@ jobs:
           fi
           ls -la dist-release
 
+      - name: Stage Windows portable artifact
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = $env:RELEASE_TAG -replace '^v', ''
+          $stage = Join-Path $env:RUNNER_TEMP "Verre-$version-windows-x64"
+          if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          New-Item -ItemType Directory -Path (Join-Path $stage 'data') -Force | Out-Null
+          Copy-Item -LiteralPath (Join-Path $env:TARGET_RELEASE_DIR 'verre-desktop.exe') -Destination $stage
+          Copy-Item -LiteralPath 'docs/portable.md' -Destination (Join-Path $stage 'README.md')
+          Compress-Archive -Path $stage -DestinationPath "dist-release/Verre-$version-windows-x64-portable.zip"
+          Get-Item "dist-release/Verre-$version-windows-x64-portable.zip" | Format-List Name, Length
+
       - name: Upload platform release artifacts
         uses: actions/upload-artifact@v6
         with:
@@ -526,6 +539,7 @@ jobs:
             }
           }
           const winExe = `Verre-${version}-windows-x64-setup.exe`;
+          const winPortable = `Verre-${version}-windows-x64-portable.zip`;
           const macArm = `Verre-${version}-macos-arm64.dmg`;
           const macX64 = `Verre-${version}-macos-x64.dmg`;
           const linDeb = `Verre-${version}-linux-x64.deb`;
