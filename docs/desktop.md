@@ -6,6 +6,59 @@ UI over `http://127.0.0.1:<port>` and the window loads that URL. There is no
 JavaScript frontend of its own — `frontend/` is only a placeholder page shown
 before the core URL is known or when the core fails to start.
 
+## Data folder
+
+Verre keeps everything it writes in one folder: `~/.verre` by default
+(`%USERPROFILE%\.verre` on Windows), or the folder named by the `VERRE_HOME`
+environment variable. **Settings → About → Data directory** shows the folder in
+use. The agents keep their own sessions in their own folders (`~/.claude`,
+`~/.codex`, ...), which Verre never moves.
+
+### Keep it on another drive (Windows)
+
+1. Quit Verre from its tray icon. Closing the window can leave it running in the tray.
+2. Move the `.verre` folder from your user folder to a folder that only Verre
+   uses, for example `D:\VerreData`. Skip this to start with empty settings and
+   history. A folder inside the install location, such as
+   `D:\Software\Verre\userdata`, also works: updates and the uninstaller only
+   remove the files they installed.
+3. Set the user environment variable `VERRE_HOME` to the full path of that
+   folder: run `setx VERRE_HOME "D:\VerreData"`, or use **Edit environment
+   variables for your account** in Windows search (type the path without quotes).
+4. Start Verre and check **Settings → About → Data directory**.
+
+The installed app keeps updating itself, showing notifications and starting at
+sign-in, and `verre serve` uses the same folder.
+
+Quick chats run in subfolders of `scratch` in the data folder. After a move,
+quick chats started before it keep their history, but they can only be
+continued from their original folder. To keep continuing them, leave a link
+at the old place instead of setting `VERRE_HOME` in step 3:
+
+```bat
+mklink /J "%USERPROFILE%\.verre" "D:\VerreData"
+```
+
+### macOS and Linux
+
+`VERRE_HOME` applies to `verre serve` and to the app when it is started from a
+shell, but apps opened from the Dock, Finder or a desktop launcher do not see
+shell variables. Move the folder and leave a symbolic link instead:
+
+```sh
+mv ~/.verre /Volumes/Data/Verre && ln -s /Volumes/Data/Verre ~/.verre
+```
+
+### Removing the data
+
+On Windows, ticking **Delete the application data** in the uninstaller also
+removes the data folder: the `VERRE_HOME` folder and `%USERPROFILE%\.verre`. A
+folder is removed only when everything in it is something Verre creates;
+otherwise the uninstaller leaves it and names it in a message. Links inside it,
+such as junctions an agent created in a quick chat, are removed without
+touching what they point to. Updates never remove data. On macOS and Linux,
+delete the folder yourself after removing the app.
+
 ## Run in development
 
 Run `cargo run -p verre-desktop` from the workspace root to start the

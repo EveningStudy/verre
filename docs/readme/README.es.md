@@ -88,6 +88,8 @@ Descarga los instaladores de escritorio o el binario `verre` CLI desde [Releases
 - **macOS:** `.dmg` / `.app` para Apple Silicon e Intel, más CLI `verre`.
 - **Linux:** `.deb` y `.AppImage` (x86_64), más una CLI `verre` estática para x86_64 y ARM64 que también funciona en Alpine y otros sistemas musl.
 
+Verre guarda sus datos en `~/.verre`. Para tenerlos en otra unidad o borrarlos al desinstalar en Windows, consulta [Carpeta de datos](../desktop.md#data-folder).
+
 Las compilaciones incluyen firma para el actualizador interno de Verre, pero aún no tienen certificados comerciales de firma de sistema operativo:
 
 - **Windows SmartScreen:** haz clic en **Más información** → **Ejecutar de todas formas**.

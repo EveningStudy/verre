@@ -88,6 +88,8 @@ Verre は各エージェントの公式プロトコルを既存の設定・認�
 - **macOS:** Apple Silicon / Intel 向け `.dmg`・`.app` および `verre` CLI。
 - **Linux:** `.deb`・`.AppImage`（x86_64）と、静的リンクの `verre` CLI（x86_64・ARM64。Alpine などの musl 環境でもそのまま動きます）。
 
+Verre のデータはすべて `~/.verre` にあります。別のドライブに置く方法や、Windows でアンインストール時に一緒に削除する方法は[データフォルダー](../desktop.md#data-folder)を参照してください。
+
 バイナリにはアプリ内アップデーター用の署名のみが付与されており、商用の OS コード署名証明書はまだ組み込まれていません：
 
 - **Windows SmartScreen:** **詳細情報** → **実行** を選択してください。

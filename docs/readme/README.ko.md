@@ -88,6 +88,8 @@ Verre는 각 에이전트의 공식 CLI 인터페이스를 기존 설정과 로�
 - **macOS:** Apple Silicon·Intel용 `.dmg` / `.app` 및 `verre` CLI.
 - **Linux:** `.deb` 및 `.AppImage`(x86_64), 그리고 정적 링크된 `verre` CLI(x86_64·ARM64, Alpine 등 musl 시스템에서도 실행).
 
+Verre의 데이터는 모두 `~/.verre`에 있습니다. 다른 드라이브에 두거나 Windows에서 제거할 때 함께 삭제하려면 [데이터 폴더](../desktop.md#data-folder)를 참고하세요.
+
 앱 내 자동 업데이트 서명은 적용되어 있으나, 상용 OS 코드 서명 인증서는 아직 적용되지 않았습니다:
 
 - **Windows SmartScreen:** **추가 정보** → **실행**을 클릭하세요.

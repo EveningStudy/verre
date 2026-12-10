@@ -88,6 +88,8 @@ Desktop-Installer oder das fensterlose `verre`-CLI gibt es unter [Releases](http
 - **macOS:** `.dmg` / `.app` für Apple Silicon & Intel sowie `verre`-CLI.
 - **Linux:** `.deb` und `.AppImage` (x86_64) sowie eine statische `verre`-CLI für x86_64 und ARM64, die auch auf Alpine und anderen musl-Systemen läuft.
 
+Verre speichert seine Daten in `~/.verre`. Wie Sie sie auf ein anderes Laufwerk legen oder beim Deinstallieren unter Windows mitlöschen, steht unter [Datenordner](../desktop.md#data-folder).
+
 Die Builds sind für den integrierten Updater signiert, tragen aber noch keine kommerziellen OS-Code-Signing-Zertifikate:
 
 - **Windows SmartScreen:** **Weitere Informationen** → **Trotzdem ausführen** wählen.

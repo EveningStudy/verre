@@ -88,6 +88,8 @@ Verre 直接透過各家官方協定啟動代理，完整保留你既有的設�
 - **macOS：** Apple Silicon 與 Intel 版 `.dmg` / `.app` 及 `verre` CLI。
 - **Linux：** `.deb` 與 `.AppImage`（x86_64），以及靜態連結的 `verre` CLI（x86_64 與 ARM64，Alpine 等 musl 系統也能直接執行）。
 
+Verre 的資料都在 `~/.verre`。想放到其他磁碟，或在 Windows 解除安裝時一併刪除，請見[資料目錄](../desktop.md#data-folder)。
+
 發行版已內建自動更新簽章，尚未購置商業作業系統程式碼簽章憑證：
 
 - **Windows SmartScreen：** 點選**更多資訊** → **仍要執行**。
