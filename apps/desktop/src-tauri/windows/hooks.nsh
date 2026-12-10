@@ -1,4 +1,4 @@
-!include LogicLib.nsh
+﻿!include LogicLib.nsh
 
 ; Tauri's "Delete the application data" box only clears %APPDATA% and %LOCALAPPDATA%, but Verre
 ; keeps its data in VERRE_HOME or %USERPROFILE%\.verre. A folder is cleared only when everything
@@ -91,7 +91,24 @@ Function un.DeleteVerreDataIn
   ${Loop}
   FindClose $1
   ${If} $4 = 0
-    MessageBox MB_OK|MB_ICONINFORMATION "Verre's data folder was kept because it also holds files Verre did not create:$\r$\n$0" /SD IDOK
+    ${If} $LANGUAGE = 2052
+      StrCpy $3 "Verre 的数据文件夹里还有不是 Verre 创建的文件，所以保留了它："
+    ${ElseIf} $LANGUAGE = 1028
+      StrCpy $3 "Verre 的資料夾裡還有不是 Verre 建立的檔案，所以保留了它："
+    ${ElseIf} $LANGUAGE = 1041
+      StrCpy $3 "Verre が作成していないファイルも入っているため、Verre のデータフォルダーは残しました："
+    ${ElseIf} $LANGUAGE = 1042
+      StrCpy $3 "Verre가 만들지 않은 파일도 있어서 Verre 데이터 폴더를 남겨 두었습니다:"
+    ${ElseIf} $LANGUAGE = 1034
+      StrCpy $3 "Se conservó la carpeta de datos de Verre porque también contiene archivos que Verre no creó:"
+    ${ElseIf} $LANGUAGE = 1031
+      StrCpy $3 "Der Datenordner von Verre wurde behalten, weil er auch Dateien enthält, die Verre nicht erstellt hat:"
+    ${ElseIf} $LANGUAGE = 1036
+      StrCpy $3 "Le dossier de données de Verre a été conservé, car il contient aussi des fichiers que Verre n’a pas créés :"
+    ${Else}
+      StrCpy $3 "Verre's data folder was kept because it also holds files Verre did not create:"
+    ${EndIf}
+    MessageBox MB_OK|MB_ICONINFORMATION "$3$\r$\n$0" /SD IDOK
     Goto done
   ${EndIf}
 
