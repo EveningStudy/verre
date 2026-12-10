@@ -385,7 +385,9 @@ impl Core {
                 .or_else(|_| std::env::var("HOSTNAME"))
                 .unwrap_or_else(|_| "localhost".into()),
             home_dir: self.home.user_home().to_string_lossy().into_owned(),
-            data_dir: self.home.root().to_string_lossy().into_owned(),
+            data_dir: files::normalize(self.home.root())
+                .to_string_lossy()
+                .into_owned(),
             remote_client,
         }
     }
@@ -1820,6 +1822,33 @@ fn normalize_agent_options(agent_id: &str, options: &mut [verre_proto::ConfigOpt
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn data_dir_matches_quick_chat_folders_when_reached_through_a_link() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("moved");
+        let link = root.path().join(".verre");
+        std::fs::create_dir(&real).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&link)
+            .arg(&real)
+            .output()
+            .unwrap()
+            .status
+            .success());
+        let home = Home::open(link, root.path().into()).unwrap();
+        let core = Core::new(home, Registry::default());
+        let chat = core.home.create_scratch_dir("Quick question").unwrap();
+        let data_dir = std::path::PathBuf::from(core.app_info(false).data_dir);
+        assert_eq!(chat.parent(), Some(data_dir.join("scratch").as_path()));
+        assert_eq!(data_dir, files::normalize(&real));
+    }
 
     #[test]
     fn project_archive_only_changes_inactive_unpinned_roots_in_that_project() {
