@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     env,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
@@ -45,6 +45,8 @@ pub struct AcpAgent {
     connection: Mutex<Weak<Connection>>,
     /// Whether the last runtime that started can load or resume sessions; kept after it exits.
     resumes: Mutex<Option<bool>>,
+    /// Sessions the agent listed but could not find when asked to continue them.
+    refused: Mutex<HashSet<String>>,
     previous_method: Option<Arc<Mutex<Option<String>>>>,
     quota: Option<Arc<quota::QuotaReader>>,
 }
@@ -94,6 +96,7 @@ impl AcpAgent {
             directories: Mutex::new(HashMap::new()),
             connection: Mutex::new(Weak::new()),
             resumes: Mutex::new(None),
+            refused: Mutex::default(),
             quota: None,
         }
     }
@@ -220,6 +223,18 @@ impl AcpAgent {
         *self.resumes.lock().unwrap()
     }
 
+    /// Whether the agent could not find this session when asked to continue it.
+    pub fn refused(&self, native_id: &str) -> bool {
+        self.refused.lock().unwrap().contains(native_id)
+    }
+
+    fn mark_refused(&self, page: &mut SessionPage) {
+        let refused = self.refused.lock().unwrap();
+        for record in &mut page.sessions {
+            record.resumable &= !refused.contains(&record.native_id);
+        }
+    }
+
     fn resolved_spec(&self) -> Result<SpawnSpec> {
         let mut spec = self.spec.clone();
         spec.program = resolve(&self.spec.program).ok_or_else(|| {
@@ -256,7 +271,7 @@ impl AcpAgent {
         }
         if runtime.capabilities.list {
             let mut cursor = None;
-            let mut visited = std::collections::HashSet::new();
+            let mut visited = HashSet::new();
             loop {
                 let page = self.list_on(runtime, cursor).await?;
                 if let Some(record) = page
@@ -735,25 +750,38 @@ impl Agent for AcpAgent {
     }
 
     async fn list(&self, cursor: Option<String>) -> Result<SessionPage> {
-        if cursor.is_none() {
-            if let Ok(Some(page)) = self.list_without_runtime().await {
+        let local = if cursor.is_none() {
+            self.list_without_runtime().await
+        } else {
+            Ok(None)
+        };
+        let mut page = match local {
+            Ok(Some(page)) => {
                 for record in &page.sessions {
                     if let Some(cwd) = &record.cwd {
                         self.remember(&record.native_id, cwd);
                     }
                 }
-                return Ok(page);
+                page
             }
-        }
-        let runtime = self.runtime(None).await?;
-        self.list_on(&runtime, cursor).await
+            _ => {
+                let runtime = self.runtime(None).await?;
+                self.list_on(&runtime, cursor).await?
+            }
+        };
+        self.mark_refused(&mut page);
+        Ok(page)
     }
 
     async fn list_without_runtime(&self) -> Result<Option<SessionPage>> {
-        if self.id == "devin" {
-            return devin_history::list(&self.spec).await;
+        if self.id != "devin" {
+            return Ok(None);
         }
-        Ok(None)
+        let mut page = devin_history::list(&self.spec).await?;
+        if let Some(page) = &mut page {
+            self.mark_refused(page);
+        }
+        Ok(page)
     }
 
     async fn read_without_runtime(&self, native_id: &str) -> Result<Option<Transcript>> {
@@ -919,8 +947,20 @@ impl Agent for AcpAgent {
         runtime.connection.observe_auth(method, &reply);
         if let Err(error) = reply {
             runtime.connection.unregister(native_id);
-            return Err(session_error(error, &self.id, native_id));
+            let error = session_error(error, &self.id, native_id);
+            if error.code != ErrorCode::NotFound {
+                return Err(error);
+            }
+            self.refused.lock().unwrap().insert(native_id.to_owned());
+            return Err(AgentError::new(
+                ErrorCode::NotResumable,
+                format!(
+                    "The agent cannot find this session to continue it: {}",
+                    error.message
+                ),
+            ));
         }
+        self.refused.lock().unwrap().remove(native_id);
         self.remember(native_id, &cwd);
         Ok(session)
     }
@@ -1088,13 +1128,13 @@ fn standard_spec(program: &str) -> SpawnSpec {
 
 fn resolve(program: &Path) -> Option<PathBuf> {
     let search = |path: PathBuf| {
-        if path.is_file() {
+        if path.is_file() && !verre_agent_api::detection::launcher(&path) {
             return std::path::absolute(path).ok();
         }
         #[cfg(windows)]
         if path.extension().is_none() {
             let path = path.with_extension("exe");
-            if path.is_file() {
+            if path.is_file() && !verre_agent_api::detection::launcher(&path) {
                 return std::path::absolute(path).ok();
             }
         }

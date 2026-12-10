@@ -903,3 +903,50 @@ fn wal_without_shm_defers_without_creating_files() {
     assert_eq!(snapshot(&root), before);
     assert!(!root.join("conversations/5678-8.db-shm").exists());
 }
+
+#[test]
+fn a_session_opened_and_never_used_is_listed_with_automated_runs() {
+    let tmp = TempDir::new("unused");
+    let root = tmp.0.join("antigravity-cli");
+    fs::create_dir_all(root.join("conversations")).unwrap();
+    let empty = |id| (id, "", "", "0001-01-01 00:00:00+00:00", "", "", Vec::new());
+    create_summaries(
+        &root,
+        &[empty("eeee-5"), empty("ffff-6"), empty("gggg-7")],
+        &[],
+    );
+    Connection::open(root.join("conversation_summaries.db"))
+        .unwrap()
+        .execute(
+            "UPDATE conversation_summaries SET step_count = 3 WHERE conversation_id = 'gggg-7'",
+            [],
+        )
+        .unwrap();
+    let conversations = root.join("conversations");
+    drop(create_conversation(
+        &conversations.join("eeee-5.db"),
+        None,
+        &[],
+    ));
+    drop(create_conversation(
+        &conversations.join("ffff-6.db"),
+        None,
+        &[user_step(0, "asked before the summary caught up")],
+    ));
+    drop(create_conversation(
+        &conversations.join("gggg-7.db"),
+        None,
+        &[],
+    ));
+
+    let list = Store::open(&root).list().unwrap();
+    let by_id = |id: &str| list.iter().find(|r| r.native_id == id).unwrap();
+    assert!(by_id("eeee-5").internal);
+    assert_eq!(by_id("eeee-5").title, "Untitled conversation");
+    assert!(!by_id("ffff-6").internal);
+    assert_eq!(by_id("ffff-6").title, "asked before the summary caught up");
+    assert!(
+        !by_id("gggg-7").internal,
+        "it has steps, even without a name"
+    );
+}

@@ -36,7 +36,7 @@ All files are in WAL mode. The app opens them briefly and deletes `-wal`/`-shm` 
 
 ## `conversation_summaries.db`
 
-Table `conversation_summaries`, columns used: `conversation_id`, `title`, `preview`, `last_modified_time` (text, `2026-11-01 01:02:44.8475682+00:00`; the zero time `0001-01-01` means unset), `workspace_uris` (JSON array of `file:///d%3A/...` URIs, often empty), `source` (`CORTEX_TRAJECTORY_SOURCE_CLI` or empty), `app_data_dir` (`antigravity` / `antigravity-cli`, not reliable for the file location), `parent_conversation_id`, `raw_summary`. Table `conversation_parents(conversation_id, parent_id)` takes precedence for the parent. The FTS5 table `conversations_fts` is not used.
+Table `conversation_summaries`, columns used: `conversation_id`, `title`, `preview`, `last_modified_time` (text, `2026-11-01 01:02:44.8475682+00:00`; the zero time `0001-01-01` means unset), `workspace_uris` (JSON array of `file:///d%3A/...` URIs, often empty), `source` (`CORTEX_TRAJECTORY_SOURCE_CLI` or empty), `app_data_dir` (`antigravity` / `antigravity-cli`, not reliable for the file location), `parent_conversation_id`, `raw_summary`, `step_count` (when the column exists). Table `conversation_parents(conversation_id, parent_id)` takes precedence for the parent. The FTS5 table `conversations_fts` is not used.
 
 `raw_summary` (protobuf): `3` last modified (Timestamp), `7` created (Timestamp), `9.1` workspace URI, `17` trajectory info (`2` created, `8` sub-agent definition: `8.1` agent type, `8.2` role name).
 
@@ -53,6 +53,7 @@ Table `conversation_summaries`, columns used: `conversation_id`, `title`, `previ
 | `parent_native_id` | `conversation_parents`, else `parent_conversation_id` |
 | `resumable` | always `false` |
 | `model` | `None` (the model is stored as an internal enum number) |
+| `internal` | `true` for a conversation with `step_count = 0` and nothing to name it: a session a client opened and never used, such as one `agy acp` creates to report its models |
 
 Conversation files without a summary row are listed from the file itself (`trajectory_metadata_blob` and the first user input).
 

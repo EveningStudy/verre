@@ -100,6 +100,9 @@ impl Antigravity {
             }
         }
         let mut sessions: Vec<_> = sessions.into_values().collect();
+        for record in &mut sessions {
+            record.resumable &= !self.acp.refused(&record.native_id);
+        }
         sessions.sort_by(|left, right| {
             right
                 .updated_at

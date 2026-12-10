@@ -298,8 +298,16 @@ impl ClaudeSession {
         }
         let pending = ControlWait { session: self, id };
         let operation = async {
-            self.write(json!({"type":"control_request","request_id":pending.id,"request":request}))
-                .await?;
+            let request =
+                json!({"type":"control_request","request_id":pending.id,"request":request});
+            if let Err(error) = self.write(request).await {
+                // The process exited before it read the request. Why it exited arrives once its
+                // output ends, as the answer to every pending request.
+                return match tokio::time::timeout(Duration::from_secs(5), receiver).await {
+                    Ok(Ok(Err(closed))) => Err(closed),
+                    _ => Err(error),
+                };
+            }
             receiver.await.map_err(|_| {
                 let detail = self
                     .state

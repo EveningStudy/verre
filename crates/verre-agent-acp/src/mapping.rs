@@ -33,10 +33,20 @@ pub fn update_timestamp(value: &Value) -> Option<i64> {
 
 pub fn record(agent_id: &str, value: &Value, resumable: bool) -> Option<SessionRecord> {
     let native_id = string(value, "sessionId")?;
+    let preview = string(value, "preview");
     let record = SessionRecord {
-        title: string(value, "title").unwrap_or_else(|| native_id.clone()),
+        title: string(value, "title")
+            .or_else(|| {
+                preview
+                    .as_deref()
+                    .and_then(|preview| {
+                        preview.lines().map(str::trim).find(|line| !line.is_empty())
+                    })
+                    .map(|line| line.chars().take(80).collect())
+            })
+            .unwrap_or_default(),
         native_id,
-        preview: string(value, "preview"),
+        preview,
         cwd: value["cwd"]
             .as_str()
             .and_then(|cwd| native_cwd(cwd, cfg!(windows))),
@@ -96,6 +106,24 @@ fn native_cwd(cwd: &str, windows: bool) -> Option<PathBuf> {
     } else {
         let path = PathBuf::from(path);
         path.is_absolute().then_some(path)
+    }
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+
+    #[test]
+    fn a_session_without_a_title_is_named_by_its_preview_or_left_for_the_core() {
+        let named = record(
+            "fake",
+            &serde_json::json!({"sessionId":"a","preview":"\n  Fix the login page\nmore"}),
+            true,
+        )
+        .unwrap();
+        assert_eq!(named.title, "Fix the login page");
+        let bare = record("fake", &serde_json::json!({"sessionId":"b"}), true).unwrap();
+        assert_eq!(bare.title, "");
     }
 }
 

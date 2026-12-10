@@ -57,38 +57,44 @@ async fn snapshot<T: Send + 'static>(
 }
 
 pub(crate) async fn list(spec: &SpawnSpec) -> Result<Option<SessionPage>> {
-    snapshot(spec, |db| {
-        let mut query = db.prepare(
-            "SELECT id, title, working_directory, created_at, last_activity_at, model
-             FROM sessions WHERE hidden=0 ORDER BY last_activity_at DESC",
-        )?;
-        let rows = query.query_map([], |row| {
-            let id: String = row.get(0)?;
-            Ok(SessionRecord {
-                title: row
-                    .get::<_, Option<String>>(1)?
-                    .unwrap_or_else(|| id.clone()),
-                native_id: id,
-                preview: None,
-                cwd: Some(PathBuf::from(row.get::<_, String>(2)?)),
-                created_at: row.get::<_, i64>(3)?.checked_mul(1000),
-                updated_at: row.get::<_, i64>(4)?.saturating_mul(1000),
-                source: ThreadSource::Unknown,
-                origin: None,
-                model: row.get(5)?,
-                resumable: true,
-                parent_native_id: None,
-                internal: false,
-            }
-            .classify("devin"))
-        })?;
-        Ok(Some(SessionPage {
-            sessions: rows.collect::<rusqlite::Result<_>>()?,
-            incomplete: true,
-            ..Default::default()
-        }))
+    snapshot(spec, |db| list_sessions(db).map(Some)).await
+}
+
+/// Sessions newest first, dated by their last message: Devin also moves `last_activity_at`
+/// forward when an idle session is released, with nothing new in it.
+fn list_sessions(db: &Connection) -> rusqlite::Result<SessionPage> {
+    let mut query = db.prepare(
+        "SELECT id, title, working_directory, created_at,
+                coalesce((SELECT created_at FROM message_nodes m WHERE m.session_id = s.id
+                          ORDER BY m.rowid DESC LIMIT 1), last_activity_at) AS activity,
+                model
+         FROM sessions s WHERE hidden=0 ORDER BY activity DESC",
+    )?;
+    let rows = query.query_map([], |row| {
+        let id: String = row.get(0)?;
+        Ok(SessionRecord {
+            title: row
+                .get::<_, Option<String>>(1)?
+                .unwrap_or_else(|| id.clone()),
+            native_id: id,
+            preview: None,
+            cwd: Some(PathBuf::from(row.get::<_, String>(2)?)),
+            created_at: row.get::<_, i64>(3)?.checked_mul(1000),
+            updated_at: row.get::<_, i64>(4)?.saturating_mul(1000),
+            source: ThreadSource::Unknown,
+            origin: None,
+            model: row.get(5)?,
+            resumable: true,
+            parent_native_id: None,
+            internal: false,
+        }
+        .classify("devin"))
+    })?;
+    Ok(SessionPage {
+        sessions: rows.collect::<rusqlite::Result<_>>()?,
+        incomplete: true,
+        ..Default::default()
     })
-    .await
 }
 
 pub(crate) async fn read(spec: &SpawnSpec, id: &str) -> Result<Option<Transcript>> {
@@ -331,6 +337,33 @@ fn draft(id: String, ts: Option<i64>, kind: ItemKind) -> ItemDraft {
         turn_id: None,
         kind,
     }
+}
+
+#[test]
+fn a_released_session_keeps_the_time_of_its_last_message() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../tests/fixtures/devin_background.sql"))
+        .unwrap();
+    db.execute_batch(
+        "INSERT INTO sessions VALUES ('released','Released later','/fixture',1800000100,1800009999,'fixture-model',0,1);
+         INSERT INTO message_nodes VALUES ('released',1,NULL,1800000200,'{\"role\":\"user\",\"content\":\"hi\"}');
+         INSERT INTO sessions VALUES ('empty','Never used','/fixture',1800000300,1800000300,'fixture-model',0,NULL);",
+    )
+    .unwrap();
+    let page = list_sessions(&db).unwrap();
+    let order: Vec<_> = page
+        .sessions
+        .iter()
+        .map(|record| (record.native_id.as_str(), record.updated_at))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("empty", 1_800_000_300_000),
+            ("released", 1_800_000_200_000),
+            ("fixture-parent", 1_800_000_004_000),
+        ]
+    );
 }
 
 #[test]

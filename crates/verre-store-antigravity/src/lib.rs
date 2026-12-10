@@ -51,6 +51,7 @@ struct Summary {
     app_data_dir: String,
     parent: Option<String>,
     role: Option<String>,
+    steps: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +100,15 @@ fn workspace_from_json(raw: &str) -> Option<PathBuf> {
     uris.iter().find_map(|u| file_uri_to_path(u))
 }
 
+fn has_column(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2",
+        [table, column],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+}
+
 fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -143,11 +153,18 @@ fn read_summaries(path: &Path) -> rusqlite::Result<HashMap<String, Summary>> {
     if !has_table(&conn, "conversation_summaries")? {
         return Ok(out);
     }
+    let steps = if has_column(&conn, "conversation_summaries", "step_count")? {
+        "step_count"
+    } else {
+        "NULL"
+    };
     batches(
         &conn,
-        "SELECT conversation_id, title, preview, last_modified_time, workspace_uris, source, \
-         app_data_dir, parent_conversation_id, raw_summary FROM conversation_summaries \
-         WHERE conversation_id > ?1 ORDER BY conversation_id LIMIT ?2",
+        &format!(
+            "SELECT conversation_id, title, preview, last_modified_time, workspace_uris, source, \
+             app_data_dir, parent_conversation_id, raw_summary, {steps} FROM conversation_summaries \
+             WHERE conversation_id > ?1 ORDER BY conversation_id LIMIT ?2"
+        ),
         String::new(),
         |r| {
             let id: String = r.get(0)?;
@@ -171,10 +188,11 @@ fn read_summaries(path: &Path) -> rusqlite::Result<HashMap<String, Summary>> {
                     r.get::<_, Option<Vec<u8>>>(8)
                         .unwrap_or_default()
                         .unwrap_or_default(),
+                    r.get::<_, Option<i64>>(9).unwrap_or_default(),
                 ),
             ))
         },
-        |id, (title, preview, modified, workspace, source, app_data_dir, parent, raw)| {
+        |id, (title, preview, modified, workspace, source, app_data_dir, parent, raw, steps)| {
             let raw = Msg(&raw);
             let info = raw.msg(17);
             out.insert(
@@ -200,6 +218,7 @@ fn read_summaries(path: &Path) -> rusqlite::Result<HashMap<String, Summary>> {
                         .and_then(|i| i.msg(8))
                         .and_then(|s| s.text(2))
                         .map(str::to_owned),
+                    steps,
                 },
             );
         },
@@ -236,6 +255,9 @@ struct FileFacts {
 /// Size and modification time; a file whose stamp is unchanged needs no second read.
 type Stamp = (u64, Option<SystemTime>);
 
+/// A database file and its WAL.
+type FileStamps = (Option<Stamp>, Option<Stamp>);
+
 fn stamp(metadata: &fs::Metadata) -> Stamp {
     (metadata.len(), metadata.modified().ok())
 }
@@ -251,7 +273,7 @@ struct LogFacts {
 }
 
 struct CachedFacts {
-    stamps: (Option<Stamp>, Option<Stamp>),
+    stamps: FileStamps,
     with_activity: bool,
     facts: FileFacts,
 }
@@ -262,6 +284,8 @@ struct CachedFacts {
 pub struct ListCache {
     logs: HashMap<String, LogFacts>,
     facts: HashMap<String, CachedFacts>,
+    /// The summary rows, with the stamps of the database and its WAL they were read at.
+    summaries: Option<(FileStamps, HashMap<String, Summary>)>,
 }
 
 fn read_file_facts(path: &Path, needs_activity: bool) -> rusqlite::Result<FileFacts> {
@@ -485,8 +509,15 @@ impl Store {
     /// Like [`Store::list_with_native_activity`], reusing what `cache` learned from unchanged
     /// files in an earlier listing of this store.
     pub fn list_cached(&self, cache: &mut ListCache) -> Result<Vec<(SessionRecord, Option<i64>)>> {
-        let summaries =
-            read_summaries(&self.root.join("conversation_summaries.db")).map_err(read_error)?;
+        let summaries_path = self.root.join("conversation_summaries.db");
+        let stamps = (
+            file_stamp(&summaries_path),
+            file_stamp(&sibling(&summaries_path, "-wal")),
+        );
+        let summaries = match cache.summaries.take() {
+            Some((read_at, summaries)) if read_at == stamps => summaries,
+            _ => read_summaries(&summaries_path).map_err(read_error)?,
+        };
         let modes = match self.kind {
             StoreKind::Cli => cli_modes(&self.root, &mut cache.logs),
             StoreKind::Desktop => HashMap::new(),
@@ -558,12 +589,14 @@ impl Store {
                 .filter(|p| !p.is_empty())
                 .map(str::to_owned)
                 .or_else(|| facts.first_input.as_deref().map(|t| shorten(t, 200)));
-            let title = Some(s.title.trim())
+            let named = Some(s.title.trim())
                 .filter(|t| !t.is_empty())
                 .map(str::to_owned)
                 .or_else(|| s.role.clone())
-                .or_else(|| preview.as_deref().map(|p| shorten(p, 80)))
-                .unwrap_or_else(|| "Untitled conversation".into());
+                .or_else(|| preview.as_deref().map(|p| shorten(p, 80)));
+            // A session a client opened and never used, for example to read the model list.
+            let unused = named.is_none() && s.steps == Some(0);
+            let title = named.unwrap_or_else(|| "Untitled conversation".into());
             let mode = modes.get(id).copied();
             let source = match self.kind {
                 StoreKind::Desktop => ThreadSource::Desktop,
@@ -600,11 +633,12 @@ impl Store {
                 model: None,
                 resumable: false,
                 parent_native_id: s.parent.clone(),
-                internal: false,
+                internal: unused,
             };
             out.push((record.classify("antigravity"), native_activity));
         }
         cache.facts = facts_seen;
+        cache.summaries = Some((stamps, summaries));
         out.sort_by(|(left, _), (right, _)| {
             right
                 .updated_at

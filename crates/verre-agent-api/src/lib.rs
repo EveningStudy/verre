@@ -294,6 +294,7 @@ pub struct AgentOptions {
 #[derive(Debug, Clone)]
 pub struct SessionRecord {
     pub native_id: String,
+    /// Empty when the agent gave no title; the core then keeps the one it already knows.
     pub title: String,
     pub preview: Option<String>,
     pub cwd: Option<PathBuf>,

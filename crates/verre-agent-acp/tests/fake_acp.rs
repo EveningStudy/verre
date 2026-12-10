@@ -302,6 +302,10 @@ fn fake(scenario: &str) {
                 json!({"sessions":[{"sessionId":session,"cwd":cwd,"title":"Saved","updatedAt":"2026-11-23T00:00:00.250Z"}]})
             }
             Some("session/load" | "session/resume") => {
+                if scenario == "unknown-session" {
+                    output(json!({"id":id,"error":{"code":-32002,"message":"Resource not found"}}));
+                    continue;
+                }
                 if matches!(
                     scenario,
                     "devin-locked" | "devin-legacy-lock" | "devin-load-error"
@@ -695,6 +699,28 @@ fn fake(scenario: &str) {
         };
         output(json!({"id":id,"result":result}));
     }
+}
+
+async fn a_session_the_agent_cannot_find_becomes_read_only() {
+    let agent = agent("unknown-session");
+    let cwd = env::current_dir().unwrap();
+    assert!(agent
+        .list(None)
+        .await
+        .unwrap()
+        .sessions
+        .iter()
+        .all(|record| record.resumable));
+    let (sink, _events) = mpsc::unbounded_channel();
+    let error = match agent.attach("stored", Some(&cwd), sink).await {
+        Ok(_) => panic!("the agent does not know this session"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code, ErrorCode::NotResumable);
+    assert!(agent.refused("stored"));
+    let listed = agent.list(None).await.unwrap().sessions;
+    assert!(listed.iter().all(|record| !record.resumable));
+    agent.shutdown().await;
 }
 
 fn agent(scenario: &str) -> AcpAgent {
@@ -1365,6 +1391,7 @@ async fn suites() {
     kiro_native_options_and_steering().await;
     antigravity_turbo_mode().await;
     native_quota_command().await;
+    a_session_the_agent_cannot_find_becomes_read_only().await;
     let silent = agent("cancel-timeout");
     let (sink, mut events) = mpsc::unbounded_channel();
     let session = silent

@@ -189,7 +189,19 @@ fn volta_default_bin(root: &Path) -> Option<PathBuf> {
     Some(root.join("tools/image/node").join(version).join("bin"))
 }
 
+/// A command another app puts on PATH to start or install an agent, rather than the agent itself:
+/// VS Code's `bin/copilot-shim/copilot`, which offers to install GitHub Copilot CLI when it is
+/// missing.
+pub fn launcher(path: &Path) -> bool {
+    path.parent()
+        .and_then(Path::file_name)
+        .is_some_and(|folder| folder.eq_ignore_ascii_case("copilot-shim"))
+}
+
 pub fn usable(path: &Path) -> bool {
+    if launcher(path) {
+        return false;
+    }
     let Ok(meta) = path.metadata() else {
         return false;
     };
@@ -200,4 +212,15 @@ pub fn usable(path: &Path) -> bool {
     }
     #[cfg(not(unix))]
     meta.is_file()
+}
+
+#[test]
+fn vs_code_copilot_launcher_is_not_the_agent() {
+    assert!(launcher(Path::new(
+        "C:/Apps/Microsoft VS Code/bin/copilot-shim/copilot.exe"
+    )));
+    assert!(!usable(Path::new(
+        "/usr/share/code/bin/copilot-shim/copilot"
+    )));
+    assert!(!launcher(Path::new("/usr/local/bin/copilot")));
 }
