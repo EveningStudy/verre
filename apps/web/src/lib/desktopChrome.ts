@@ -139,6 +139,10 @@ export async function setLaunchAtLogin(enabled: boolean): Promise<boolean> {
   return (await invoke("set_launch_at_login", { enabled })) === true;
 }
 
+export function canPickSystemFolder() {
+  return state.chrome !== "web" && !!window.__TAURI_INTERNALS__?.invoke;
+}
+
 export async function pickSystemFolder(defaultPath?: string): Promise<string | null> {
   if (state.chrome === "web") return null;
   const invoke = window.__TAURI_INTERNALS__?.invoke;

@@ -33,6 +33,11 @@ export function voiceModelDescription(t: Translate, model: Pick<VoiceModelInfo, 
   return [model.description, formatMb(model.downloadBytes)].filter(Boolean).join(" · ");
 }
 
+export function voiceProgressLabel(t: Translate, stage: string | undefined) {
+  if (stage === "moving") return t("voice.moving");
+  return t(stage?.startsWith("extracting") ? "voice.extracting" : "voice.downloading");
+}
+
 const HOLD_MS = 300;
 
 function formatClock(seconds: number) {
@@ -385,7 +390,7 @@ export function VoiceButton({
                 <div className="h-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
               </div>
               <div className="flex items-center justify-between text-[11px] tabular-nums text-muted-foreground">
-                <span>{t(progress?.stage.startsWith("extracting") ? "voice.extracting" : "voice.downloading")}</span>
+                <span>{voiceProgressLabel(t, progress?.stage)}</span>
                 <span>{percent}%</span>
               </div>
             </div>

@@ -582,6 +582,11 @@ async fn call(
             core.voice_warmup();
             empty()
         }
+        "storage.status" => output(core.storage_status().await?),
+        "storage.set" => {
+            client.desktop()?;
+            output(core.set_storage(parse(params)?).await?)
+        }
         _ => Err(AgentError::new(
             ErrorCode::NotFound,
             format!("Unknown RPC method: {method}"),

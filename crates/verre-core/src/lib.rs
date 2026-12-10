@@ -7,6 +7,7 @@ pub mod files;
 mod history;
 pub mod home;
 mod links;
+mod locations;
 mod presence;
 mod push;
 mod rate_limits;

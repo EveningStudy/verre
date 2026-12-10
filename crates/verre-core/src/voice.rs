@@ -27,7 +27,10 @@ use verre_proto::{
     RawDirection, RawEntry,
 };
 
-use crate::{bad_request, internal};
+use crate::{
+    bad_request, internal,
+    locations::{move_dir, Moved},
+};
 
 mod native;
 #[cfg(windows)]
@@ -431,6 +434,71 @@ impl VoiceManager {
 
     pub(crate) async fn unload(&self) {
         *self.warm.lock().await = None;
+    }
+
+    /// Moves the voice files from `from` to `to` while nothing reads them. `commit` records the
+    /// new place before anything reads them again; if it fails, the files go back.
+    pub(crate) async fn relocate<F>(
+        &self,
+        from: PathBuf,
+        to: PathBuf,
+        commit: impl FnOnce() -> Result<()>,
+        publish: F,
+    ) -> Result<Option<Moved>>
+    where
+        F: Fn(ServerEvent) + Send + Sync + 'static,
+    {
+        let _guard = self.assets.try_write().map_err(|_| assets_busy())?;
+        self.unload().await;
+        if !fs::read_dir(&from).is_ok_and(|mut entries| entries.next().is_some()) {
+            commit()?;
+            let _ = fs::remove_dir(&from);
+            return Ok(None);
+        }
+        let publish = Arc::new(publish);
+        let report = Arc::clone(&publish);
+        let (source, target) = (from.clone(), to.clone());
+        let moved = tokio::task::spawn_blocking(move || {
+            let mut reported = 0;
+            move_dir(&source, &target, |copied, total| {
+                if copied - reported >= 16 << 20 || copied == total {
+                    reported = copied;
+                    report(ServerEvent::VoiceProgress {
+                        stage: "moving".into(),
+                        downloaded_bytes: copied,
+                        total_bytes: total,
+                        done: false,
+                        error: None,
+                    });
+                }
+            })
+        })
+        .await
+        .map_err(internal)?
+        .map_err(|error| {
+            internal(format!(
+                "Could not move the voice models to {}: {error}",
+                to.display()
+            ))
+        });
+        let result = moved.and_then(|moved| match commit() {
+            Ok(()) => Ok(Some(moved)),
+            Err(error) => {
+                let _ = match moved {
+                    Moved::Renamed => fs::rename(&to, &from),
+                    Moved::Copied => fs::remove_dir_all(&to),
+                };
+                Err(error)
+            }
+        });
+        publish(ServerEvent::VoiceProgress {
+            stage: "moving".into(),
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            done: true,
+            error: result.as_ref().err().map(|error| error.message.clone()),
+        });
+        result
     }
 
     pub(crate) async fn evict_idle(&self, max_idle: Duration) {
@@ -1712,11 +1780,7 @@ fn files_in(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn dir_size(dir: &Path) -> u64 {
-    files_in(dir)
-        .into_iter()
-        .filter_map(|path| fs::metadata(path).ok())
-        .map(|metadata| metadata.len())
-        .sum()
+    crate::locations::dir_size(dir)
 }
 
 #[cfg(test)]

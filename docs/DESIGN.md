@@ -42,7 +42,7 @@ A read-only checkout lives at `.orchestra/ref/t3code` during development (not sh
 ### Settings information architecture
 
 - **Prefer defaults over switches.** Before adding a setting, ask whether a better default eliminates the need for a toggle.
-- **Never treat "General" as a junk drawer.** Group settings by clear user domain (`General`, `Threads`, `Appearance`, `Notifications`, `Agents`, `Voice`, `Remote`, `About`).
+- **Never treat "General" as a junk drawer.** Group settings by clear user domain (`General`, `Threads`, `Appearance`, `Notifications`, `Keyboard`, `Agents`, `Voice`, `Remote`, `Storage`, `About`).
 - **Split proactively:** when a sub-domain grows past ~2 related controls (for example notifications/badges/sounds) or a section grows beyond ~6 rows, give it its own section rather than stacking unrelated rows together.
 - **Scale agent lists cleanly:** when many agents are supported, highlight installed/enabled agents first and fold uninstalled agents behind an expandable section.
 

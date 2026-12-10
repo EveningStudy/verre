@@ -22,19 +22,21 @@ The desktop app and `verre serve` are the same core. The Tauri shell only create
 
 ## Data directory
 
-Everything Verre writes is under `~/.verre` (`VERRE_HOME` overrides):
+Verre writes under `~/.verre` (`VERRE_HOME` overrides), and in the quick chat and voice folders the user may choose instead in **Settings → Storage**:
 
 - `core.lock`: an operating system lock held for the lifetime of the core. Each data directory has one owner. To run a desktop or CLI build alongside another core, give each a different `VERRE_HOME`.
 - `config.json`: `Settings` from `verre-proto`.
-- `state.json`: local bootstrap token, session token hashes, paired devices and their push subscriptions, the push signing key, per-device preferences, thread and project overlays, cached agent options and official rate-limit snapshots.
+- `state.json`: local bootstrap token, session token hashes, paired devices and their push subscriptions, the push signing key, per-device preferences, thread and project overlays, cached agent options, official rate-limit snapshots, and the folders chosen in Settings → Storage (`locations`).
 - `index.db`: thread index and full-text search. Disposable; rebuilt from the agents' stores.
 - `raw/<sha256(thread-id)>.jsonl`: wire log of each session attached in Verre (4 MiB per-session ring cap preserving the launch/handshake prefix; `spawn` env values and Codex `config/read` replies redacted).
 - `logs/core.log`: Verre's own diagnostic log. Lines are appended; at 256 KiB the file becomes `core.log.1`, replacing the previous one.
-- `scratch/<date>-<title>-<id>/`: the working folder of each quick chat started without a project.
-- `voice/`: offline voice runtime and models, installed only on request.
+- `scratch/<date>-<title>-<id>/`: the working folder of each quick chat started without a project, unless the user chose another folder for new quick chats. A quick chat keeps running in the folder it started in, because each agent resumes a session by its working folder, so earlier quick chat folders stay where they are and are still listed in `AppInfo.quickChatDirs`.
+- `voice/`: offline voice runtime and models, installed only on request. A chosen voice folder replaces it; the files move with it, renamed on the same drive and copied otherwise.
 - `webview/` and `webview-instances/<tag>/`: the desktop window's WebView profile on Windows and Linux.
 
-The Windows uninstaller's **Delete the application data** option removes this folder only when every entry in it is one of the above, `rate-limits.json` or a `.tmp??????` file from an interrupted write (`apps/desktop/src-tauri/windows/hooks.nsh`; a `verre-core` test fails when the core creates an entry the list lacks). See [desktop.md](desktop.md#data-folder) for moving the folder.
+A chosen folder must be empty or new and outside every folder Verre already uses, so Verre's files are never mixed with others.
+
+The Windows uninstaller's **Delete the application data** option removes this folder only when every entry in it is one of the above, `rate-limits.json` or a `.tmp??????` file from an interrupted write (`apps/desktop/src-tauri/windows/hooks.nsh`; a `verre-core` test fails when the core creates an entry the list lacks). It leaves folders chosen in Settings → Storage in place. See [desktop.md](desktop.md#data-folder) for moving the folder.
 
 Verre also reads one optional file it never writes: `rate-limits.json`, a rate-limit feed that a separate local tool may keep up to date. Verre watches it and parses at most 512 KiB of it. Missing or malformed files are ignored, and entries for unknown agents are dropped.
 

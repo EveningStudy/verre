@@ -53,7 +53,8 @@ export function formatTokens(n: number | null | undefined) {
 export function formatBytes(n: number) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0).replace(/\.0$/, "")} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1).replace(/\.0$/, "")} MB`;
+  if (n < 1024 ** 3) return `${(n / (1024 * 1024)).toFixed(1).replace(/\.0$/, "")} MB`;
+  return `${(n / 1024 ** 3).toFixed(1).replace(/\.0$/, "")} GB`;
 }
 
 export function basename(path: string | null | undefined) {

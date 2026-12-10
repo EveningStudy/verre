@@ -135,17 +135,16 @@ const QUICK_CHAT_PATHS = [
 
 /** Folders an agent's desktop app or Verre creates for a one-off quick chat, and the home folder
  * agents fall back to when no project was chosen. */
-function isQuickChatPath(path: string | null, app?: Pick<AppInfo, "dataDir" | "homeDir"> | null) {
+function isQuickChatPath(path: string | null, app?: Pick<AppInfo, "quickChatDirs" | "homeDir"> | null) {
   if (!path || !path.trim()) return true;
   if (QUICK_CHAT_PATHS.some((pattern) => pattern.test(path))) return true;
   if (app && normalize(path) === normalize(app.homeDir)) return true;
-  if (app?.dataDir) {
-    const clean = (value: string) => value.replace(/^\\\\\?\\/, "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-    const scratch = `${clean(app.dataDir)}/scratch`;
-    const target = clean(path);
-    if (target === scratch || target.startsWith(`${scratch}/`)) return true;
-  }
-  return false;
+  const clean = (value: string) => value.replace(/^\\\\\?\\/, "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const target = clean(path);
+  return (app?.quickChatDirs ?? []).some((dir) => {
+    const root = clean(dir);
+    return target === root || target.startsWith(`${root}/`);
+  });
 }
 
 /** Threads in quick chat folders are listed flat under Quick chats instead of as one-thread
@@ -153,7 +152,7 @@ function isQuickChatPath(path: string | null, app?: Pick<AppInfo, "dataDir" | "h
 export function isQuickChatFolder(
   path: string | null,
   projects: readonly Pick<Project, "path" | "pinned" | "hidden" | "added">[],
-  app?: Pick<AppInfo, "dataDir" | "homeDir"> | null,
+  app?: Pick<AppInfo, "quickChatDirs" | "homeDir"> | null,
 ) {
   if (!isQuickChatPath(path, app)) return false;
   const key = normalize(path);

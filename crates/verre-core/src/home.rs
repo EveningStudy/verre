@@ -49,6 +49,27 @@ pub(crate) struct State {
     /// The Web Push signing key (PKCS #8, base64url), created when a device first subscribes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub push_key: Option<String>,
+    #[serde(skip_serializing_if = "Locations::is_default")]
+    pub locations: Locations,
+}
+
+/// Folders chosen in Settings → Storage instead of the defaults inside the data folder.
+#[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct Locations {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quick_chats: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice: Option<PathBuf>,
+    /// Chosen quick chat folders that held chats when the location changed again.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub earlier_quick_chats: Vec<PathBuf>,
+}
+
+impl Locations {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -193,6 +214,15 @@ impl Home {
     }
 
     pub fn scratch_root(&self) -> Result<PathBuf> {
+        if let Some(path) = self.read_state(|state| state.locations.quick_chats.clone()) {
+            private_dir(&path).map_err(|error| {
+                internal(format!(
+                    "Could not open the quick chat folder {}: {error}",
+                    path.display()
+                ))
+            })?;
+            return Ok(crate::files::normalize(&path));
+        }
         let path = self.root.join("scratch");
         private_dir(&path).map_err(internal)?;
         let actual = fs::canonicalize(&path).map_err(internal)?;
@@ -208,6 +238,9 @@ impl Home {
     }
 
     pub fn voice_root(&self) -> Result<PathBuf> {
+        if let Some(path) = self.read_state(|state| state.locations.voice.clone()) {
+            return Ok(crate::files::normalize(&path));
+        }
         let path = self.root.join("voice");
         if path.exists() {
             let actual = fs::canonicalize(&path).map_err(internal)?;
@@ -221,7 +254,77 @@ impl Home {
             }
             return Ok(crate::files::normalize(&actual));
         }
-        Ok(crate::files::normalize(&path))
+        Ok(self.default_dir("voice"))
+    }
+
+    /// Where a folder of Verre's data goes when the user has not chosen another place.
+    pub(crate) fn default_dir(&self, name: &str) -> PathBuf {
+        crate::files::normalize(&self.root).join(name)
+    }
+
+    pub(crate) fn locations(&self) -> Locations {
+        self.read_state(|state| state.locations.clone())
+    }
+
+    /// Every folder holding Verre's quick chats: the one new chats go to, the earlier chosen
+    /// ones from newest to oldest, then the default.
+    pub fn quick_chat_dirs(&self) -> Vec<PathBuf> {
+        let locations = self.locations();
+        let default = self.default_dir("scratch");
+        let current = locations
+            .quick_chats
+            .map(|dir| crate::files::normalize(&dir))
+            .unwrap_or_else(|| default.clone());
+        let mut dirs = vec![current];
+        for dir in locations
+            .earlier_quick_chats
+            .iter()
+            .rev()
+            .map(|dir| crate::files::normalize(dir))
+            .chain([default])
+        {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+        dirs
+    }
+
+    /// New quick chats go to `dir`, or to the default when it is `None`. The previous chosen
+    /// folder is remembered while it holds chats, so they are still recognised as quick chats.
+    pub(crate) fn set_quick_chat_dir(&self, dir: Option<PathBuf>) -> Result<()> {
+        let dir = match dir {
+            Some(dir) => {
+                private_dir(&dir).map_err(|error| {
+                    internal(format!("Could not create {}: {error}", dir.display()))
+                })?;
+                Some(crate::files::normalize(&dir))
+            }
+            None => None,
+        };
+        self.change_state(|state| {
+            let locations = &mut state.locations;
+            if let Some(previous) = locations.quick_chats.take() {
+                let holds_chats =
+                    fs::read_dir(&previous).is_ok_and(|mut entries| entries.next().is_some());
+                if holds_chats
+                    && dir.as_ref() != Some(&previous)
+                    && !locations.earlier_quick_chats.contains(&previous)
+                {
+                    locations.earlier_quick_chats.push(previous);
+                }
+            }
+            if let Some(dir) = &dir {
+                locations
+                    .earlier_quick_chats
+                    .retain(|earlier| earlier != dir);
+            }
+            locations.quick_chats = dir;
+        })
+    }
+
+    pub(crate) fn set_voice_dir(&self, dir: Option<PathBuf>) -> Result<()> {
+        self.change_state(|state| state.locations.voice = dir)
     }
 
     pub fn create_scratch_dir(&self, title: &str) -> Result<PathBuf> {

@@ -53,6 +53,7 @@ pub struct Core {
     pub(crate) project_refresh_requested: AtomicBool,
     shutting_down: AtomicBool,
     voice: VoiceManager,
+    storage_change: Mutex<()>,
     updater: RwLock<Arc<dyn UpdateDriver>>,
     pub home: Home,
 }
@@ -117,6 +118,7 @@ impl Core {
             project_refresh_requested: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             voice: VoiceManager::default(),
+            storage_change: Mutex::new(()),
             updater: RwLock::new(Arc::new(GithubReleasesUpdater)),
         })
     }
@@ -388,6 +390,12 @@ impl Core {
             data_dir: files::normalize(self.home.root())
                 .to_string_lossy()
                 .into_owned(),
+            quick_chat_dirs: self
+                .home
+                .quick_chat_dirs()
+                .iter()
+                .map(|dir| dir.to_string_lossy().into_owned())
+                .collect(),
             remote_client,
         }
     }
@@ -804,9 +812,13 @@ impl Core {
     fn option_cache_cwd(&self, cwd: Option<&Path>) -> Option<std::path::PathBuf> {
         let cwd = cwd?;
         let normalized = files::normalize(cwd);
-        if let Ok(scratch) = self.home.scratch_root() {
-            let scratch = files::normalize(&scratch);
-            if normalized == scratch || normalized.starts_with(&scratch) {
+        if self
+            .home
+            .quick_chat_dirs()
+            .iter()
+            .any(|dir| normalized.starts_with(dir))
+        {
+            if let Ok(scratch) = self.home.scratch_root() {
                 return Some(scratch);
             }
         }
@@ -1647,6 +1659,59 @@ impl Core {
         }
     }
 
+    pub(crate) async fn storage_status(self: &Arc<Self>) -> Result<StorageStatus> {
+        let core = Arc::clone(self);
+        tokio::task::spawn_blocking(move || crate::locations::status(&core.home))
+            .await
+            .map_err(internal)?
+    }
+
+    /// Changes where quick chats or voice models are kept. Voice models move with the folder;
+    /// quick chats already started stay where they are, because each agent resumes a session in
+    /// the folder it started in.
+    pub(crate) async fn set_storage(
+        self: &Arc<Self>,
+        params: StorageSetParams,
+    ) -> Result<StorageStatus> {
+        let _change = self.storage_change.lock().await;
+        let dir = crate::locations::chosen(&self.home, params.kind, params.path.as_deref())?;
+        match params.kind {
+            StorageKind::QuickChats => self.home.set_quick_chat_dir(dir)?,
+            StorageKind::Voice => {
+                let from = self.home.voice_root()?;
+                let to = dir
+                    .clone()
+                    .unwrap_or_else(|| self.home.default_dir("voice"));
+                if from != to {
+                    let core = Arc::clone(self);
+                    let moved = self
+                        .voice
+                        .relocate(
+                            from.clone(),
+                            to,
+                            || self.home.set_voice_dir(dir),
+                            move |event| core.publish(event),
+                        )
+                        .await?;
+                    if moved == Some(crate::locations::Moved::Copied) {
+                        let removed = tokio::task::spawn_blocking(move || {
+                            std::fs::remove_dir_all(&from).map_err(|error| (from, error))
+                        })
+                        .await
+                        .map_err(internal)?;
+                        if let Err((from, error)) = removed {
+                            self.home.log(&format!(
+                                "Could not remove the old voice folder {}: {error}",
+                                from.display()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        self.storage_status().await
+    }
+
     pub fn set_updater(&self, driver: Arc<dyn UpdateDriver>) {
         *self.updater.write().unwrap() = driver;
     }
@@ -1848,6 +1913,66 @@ mod tests {
         let data_dir = std::path::PathBuf::from(core.app_info(false).data_dir);
         assert_eq!(chat.parent(), Some(data_dir.join("scratch").as_path()));
         assert_eq!(data_dir, files::normalize(&real));
+    }
+
+    #[tokio::test]
+    async fn chosen_storage_folders_hold_new_quick_chats_and_the_voice_models() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let core = Core::new(home, Registry::default());
+        let set = |kind, path: Option<&Path>| {
+            core.set_storage(StorageSetParams {
+                kind,
+                path: path.map(|path| path.to_string_lossy().into_owned()),
+            })
+        };
+
+        let earlier = core.home.create_scratch_dir("Earlier").unwrap();
+        let chats = root.path().join("Chats");
+        let status = set(StorageKind::QuickChats, Some(&chats)).await.unwrap();
+        let chats = files::normalize(&chats);
+        assert_eq!(status.quick_chats.path, chats.to_string_lossy());
+        assert_eq!(status.earlier_quick_chats.len(), 1);
+        let info = core.app_info(false);
+        assert_eq!(info.quick_chat_dirs[0], chats.to_string_lossy());
+        assert_eq!(info.quick_chat_dirs.len(), 2);
+        let chat = core.home.create_scratch_dir("Later").unwrap();
+        assert_eq!(chat.parent(), Some(chats.as_path()));
+        assert_eq!(core.option_cache_cwd(Some(&chat)), Some(chats.clone()));
+        assert_eq!(core.option_cache_cwd(Some(&earlier)), Some(chats.clone()));
+
+        let default_voice = core.home.voice_root().unwrap();
+        let model = Path::new("models").join("sense-voice").join("model.onnx");
+        std::fs::create_dir_all(default_voice.join(&model).parent().unwrap()).unwrap();
+        std::fs::write(default_voice.join(&model), b"weights").unwrap();
+        let voice = root.path().join("Voice models");
+        std::fs::create_dir(&voice).unwrap();
+        assert!(set(StorageKind::Voice, Some(&chats)).await.is_err());
+        let status = set(StorageKind::Voice, Some(&voice)).await.unwrap();
+        assert!(status.voice.custom);
+        assert_eq!(status.voice.bytes, 7);
+        assert_eq!(core.home.voice_root().unwrap(), files::normalize(&voice));
+        assert!(!default_voice.exists());
+        assert_eq!(std::fs::read(voice.join(&model)).unwrap(), b"weights");
+
+        let status = set(StorageKind::Voice, None).await.unwrap();
+        assert!(!status.voice.custom);
+        assert_eq!(
+            std::fs::read(default_voice.join(&model)).unwrap(),
+            b"weights"
+        );
+        assert!(!voice.exists());
+        set(StorageKind::QuickChats, None).await.unwrap();
+        assert_eq!(
+            core.app_info(false).quick_chat_dirs,
+            [
+                core.home
+                    .default_dir("scratch")
+                    .to_string_lossy()
+                    .into_owned(),
+                chats.to_string_lossy().into_owned()
+            ]
+        );
     }
 
     #[test]

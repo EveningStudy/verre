@@ -6,9 +6,14 @@ export type AppInfo = { version: string, protocolVersion: number,
  */
 platform: string, hostname: string, homeDir: string, 
 /**
- * Verre's only writable location.
+ * Verre's data folder. Quick chats and voice models may be kept elsewhere (`storage.status`).
  */
 dataDir: string, 
+/**
+ * Every folder whose subfolders are Verre quick chats: the one new chats go to first, then
+ * the folders earlier ones still run in.
+ */
+quickChatDirs: Array<string>, 
 /**
  * This connection comes from another device.
  */

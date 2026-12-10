@@ -177,8 +177,11 @@ pub struct AppInfo {
     pub platform: String,
     pub hostname: String,
     pub home_dir: String,
-    /// Verre's only writable location.
+    /// Verre's data folder. Quick chats and voice models may be kept elsewhere (`storage.status`).
     pub data_dir: String,
+    /// Every folder whose subfolders are Verre quick chats: the one new chats go to first, then
+    /// the folders earlier ones still run in.
+    pub quick_chat_dirs: Vec<String>,
     /// This connection comes from another device.
     pub remote_client: bool,
 }
@@ -1121,6 +1124,52 @@ pub struct VoiceCleanupParams {
 #[ts(export)]
 pub struct VoiceCleanupResult {
     pub text: String,
+}
+
+// --- storage -----------------------------------------------------------------------------------
+
+/// A folder Verre writes to on the machine running the core.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct StorageFolder {
+    pub path: String,
+    /// Size of the files in it. Links are not followed.
+    #[ts(type = "number")]
+    pub bytes: u64,
+    /// Chosen by the user instead of the default.
+    pub custom: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct StorageStatus {
+    /// The data folder, without the quick chat and voice folders listed below.
+    pub data: StorageFolder,
+    /// Where new quick chats get their folders.
+    pub quick_chats: StorageFolder,
+    /// Every other folder in `AppInfo.quick_chat_dirs`, newest first: quick chats from before
+    /// the location changed keep running there. A folder may since be empty or gone.
+    pub earlier_quick_chats: Vec<StorageFolder>,
+    pub voice: StorageFolder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum StorageKind {
+    QuickChats,
+    Voice,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct StorageSetParams {
+    pub kind: StorageKind,
+    /// An absolute path to an empty or missing folder. Omitted returns to the default.
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

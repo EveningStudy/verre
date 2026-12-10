@@ -85,6 +85,8 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `remote.revokeDevice` | `RemoteRevokeParams` | `RemoteStatus` | Remote clients can revoke their own device. |
 | `voice.warmup` | `Empty` | `Empty` | Preloads the configured local voice model in memory when recording begins. |
 | `voice.cleanup` | `VoiceCleanupParams` | `VoiceCleanupResult` | Sends a transcript to the chat endpoint in `voice.cleanupUrl` and returns the corrected text. Returns the input unchanged when no endpoint is set or the reply does not look like a corrected copy. Clients call it when `VoiceStatus.cleanup` is true. |
+| `storage.status` | `Empty` | `StorageStatus` | The folders Verre writes to and the size of the files in each, without following links. |
+| `storage.set` | `StorageSetParams` | `StorageStatus` | Desktop client only. Moves quick chats (`quick_chats`) or voice models (`voice`) to an absolute folder, or back to the default inside the data folder when `path` is omitted. The folder must be empty or missing and must not be inside a folder Verre uses; quick chats may also return to an earlier folder. Fails with `bad_request` otherwise. Quick chats already started stay where they are and keep running there, and `AppInfo.quickChatDirs` keeps listing their folder. Voice models move with the folder, with `voice.progress` events (stage `moving`) when they are copied to another drive; the call fails with `busy` while voice files are in use. |
 
 ## Events
 
@@ -113,3 +115,4 @@ Listings and searches use the local index immediately. During a rebuild its init
 - `text_delta` appends to the `text` of an `agent_message` or `reasoning` item whose `streaming` is true; the final text arrives with `item_updated` and `streaming: false`.
 - Items are ordered by `ordinal`. An `item_updated` for an unknown id is treated as `item_added`.
 - A `request` item with `resolution: null` is pending; the thread status is `awaiting_input` while any is pending.
+- A thread whose `cwd` is one of `AppInfo.quickChatDirs` or inside one is a Verre quick chat. After `storage.set`, the list is `quickChats.path` followed by the `earlierQuickChats` paths of the result.
