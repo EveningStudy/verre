@@ -518,8 +518,11 @@ function VoiceSection() {
   const installing = !!voice?.installing || (!!progress && !progress.done);
   const percent = progress && progress.totalBytes > 0 ? Math.min(100, Math.round((progress.downloadedBytes / progress.totalBytes) * 100)) : 0;
 
-  const saveVoice = async (patch: Partial<VoiceSettings>) => {
-    if (await update({ voice: patch })) await actions.refreshVoice();
+  const saveVoice = async (patch: Partial<VoiceSettings>): Promise<boolean> => {
+    const updated = await update({ voice: patch });
+    if (!updated) return false;
+    await actions.refreshVoice();
+    return true;
   };
   const optional = (value: string) => value.trim() || null;
 
@@ -646,7 +649,7 @@ function VoiceSection() {
               value={(settings?.voice.terms ?? []).join("\n")}
               disabled={!editable}
               placeholder={"Tailscale\n克劳德 = Claude"}
-              onCommit={(text) => void saveVoice({ terms: text.split("\n").map((line) => line.trim()).filter(Boolean) })}
+              onCommit={(text) => saveVoice({ terms: text.split("\n").map((line) => line.trim()).filter(Boolean) })}
             />
           </Field>
         </Group>
@@ -660,7 +663,7 @@ function VoiceSection() {
               value={settings?.voice.cleanupUrl ?? ""}
               disabled={!editable}
               placeholder="http://127.0.0.1:11434/v1/chat/completions"
-              onCommit={(value) => void saveVoice({ cleanupUrl: optional(value) })}
+              onCommit={(value) => saveVoice({ cleanupUrl: optional(value) })}
             />
           </Field>
           <Field label={t("voice.modelName")}>
@@ -669,7 +672,7 @@ function VoiceSection() {
               value={settings?.voice.cleanupModel ?? ""}
               disabled={!editable}
               placeholder="qwen2.5:3b"
-              onCommit={(value) => void saveVoice({ cleanupModel: optional(value) })}
+              onCommit={(value) => saveVoice({ cleanupModel: optional(value) })}
             />
           </Field>
           <Field label={t("voice.cleanupInstructions")}>
@@ -681,7 +684,7 @@ function VoiceSection() {
               value={settings?.voice.cleanupInstructions ?? ""}
               disabled={!editable}
               placeholder={t("voice.cleanupInstructionsPlaceholder")}
-              onCommit={(value) => void saveVoice({ cleanupInstructions: optional(value) })}
+              onCommit={(value) => saveVoice({ cleanupInstructions: optional(value) })}
             />
           </Field>
         </Group>
@@ -695,7 +698,7 @@ function VoiceSection() {
               value={settings?.voice.endpointUrl ?? ""}
               disabled={!editable}
               placeholder="http://127.0.0.1:8080/v1/audio/transcriptions"
-              onCommit={(value) => void saveVoice({ endpointUrl: optional(value) })}
+              onCommit={(value) => saveVoice({ endpointUrl: optional(value) })}
             />
           </Field>
           <Field label={t("voice.modelName")}>
@@ -704,7 +707,7 @@ function VoiceSection() {
               value={settings?.voice.endpointModel ?? ""}
               disabled={!editable}
               placeholder="whisper-1"
-              onCommit={(value) => void saveVoice({ endpointModel: optional(value) })}
+              onCommit={(value) => saveVoice({ endpointModel: optional(value) })}
             />
           </Field>
         </Group>
@@ -755,7 +758,7 @@ function Field({ label, hint, children }: { label?: string; hint?: string; child
   );
 }
 
-/** A text setting that saves when it loses focus. */
+/** A text setting that saves when it loses focus and reverts to the last saved value if rejected. */
 function CommitText({
   label,
   value,
@@ -773,25 +776,51 @@ function CommitText({
   multiline?: boolean;
   prose?: boolean;
   rows?: number;
-  onCommit: (value: string) => void;
+  onCommit: (value: string) => Promise<boolean> | boolean | void;
 }) {
   const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
+  const focusedRef = useRef(false);
+  const draftRef = useRef(value);
+  const latestValueRef = useRef(value);
+  latestValueRef.current = value;
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      draftRef.current = value;
+      setDraft(value);
+    }
+  }, [value]);
+
   const commit = () => {
-    if (draft !== value) onCommit(draft);
+    focusedRef.current = false;
+    const submitted = draftRef.current;
+    if (submitted === latestValueRef.current) return;
+    void Promise.resolve(onCommit(submitted)).then((saved) => {
+      if (saved === false && !focusedRef.current && draftRef.current === submitted) {
+        draftRef.current = latestValueRef.current;
+        setDraft(latestValueRef.current);
+      }
+    });
   };
   const shared = {
     value: draft,
     disabled,
     placeholder,
     "aria-label": label,
+    onFocus: () => {
+      focusedRef.current = true;
+    },
     onBlur: commit,
     className: prose ? undefined : "font-mono text-xs sm:text-xs",
   };
+  const updateDraft = (next: string) => {
+    draftRef.current = next;
+    setDraft(next);
+  };
   return multiline ? (
-    <Textarea {...shared} rows={rows} onChange={(event) => setDraft(event.target.value)} />
+    <Textarea {...shared} rows={rows} onChange={(event) => updateDraft(event.target.value)} />
   ) : (
-    <Input {...shared} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => event.key === "Enter" && !event.nativeEvent.isComposing && event.currentTarget.blur()} />
+    <Input {...shared} onChange={(event) => updateDraft(event.target.value)} onKeyDown={(event) => event.key === "Enter" && !event.nativeEvent.isComposing && event.currentTarget.blur()} />
   );
 }
 

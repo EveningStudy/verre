@@ -174,8 +174,10 @@ export class MockTransport implements Transport {
     };
   }
 
-  async request<M extends Method>(method: M, params: Params<M>): Promise<Result<M>> {
+  async request<M extends Method>(method: M, params: Params<M>, options?: { signal?: AbortSignal }): Promise<Result<M>> {
+    if (options?.signal?.aborted) throw new DOMException("Request aborted", "AbortError");
     await sleep(10 + Math.random() * 40);
+    if (options?.signal?.aborted) throw new DOMException("Request aborted", "AbortError");
     const handler = this.handlers[method] as unknown as ((params: Params<M>) => Result<M> | Promise<Result<M>>) | undefined;
     if (!handler) throw new RpcFailure("bad_request", `Unknown method ${method}`);
     return structuredClone(await handler(structuredClone(params)));
@@ -774,7 +776,7 @@ export class MockTransport implements Transport {
       setTimeout(() => void this.runTurn(thread, params.content), 10);
       return {};
     },
-    "threads.cancelQueued": () => ({}),
+    "threads.cancelQueued": () => ({ cancelled: null }),
     "threads.fork": (params) => {
       const source = this.thread(params.threadId);
       return { thread: source.summary };
@@ -872,7 +874,14 @@ export class MockTransport implements Transport {
         const base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
         return { path, resolvedPath, sizeBytes: 68, content: { kind: "image", mimeType: "image/png", base64 } };
       }
-      if (/\.(?:pdf|bin|woff2?)$/i.test(path)) {
+      if (/\.pdf$/i.test(path)) {
+        return { path, resolvedPath, sizeBytes: 4096, content: { kind: "pdf" } };
+      }
+      if (/\.svg$/i.test(path)) {
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="80" viewBox="0 0 160 80"><rect width="160" height="80" rx="12" fill="#2563eb"/><text x="80" y="46" text-anchor="middle" fill="#fff" font-family="sans-serif" font-size="18">Verre SVG</text></svg>';
+        return { path, resolvedPath, sizeBytes: svg.length, content: { kind: "text", text: svg, language: "xml", truncated: false } };
+      }
+      if (/\.(?:bin|woff2?)$/i.test(path)) {
         return { path, resolvedPath, sizeBytes: 4096, content: { kind: "unsupported", reason: "Binary file" } };
       }
       const markdown = /\.(?:md|markdown)$/i.test(path);

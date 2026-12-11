@@ -1,15 +1,40 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
-import { CornerDownLeftIcon, MoonIcon, PaletteIcon, PanelLeftIcon, SearchIcon, SettingsIcon, SquarePenIcon, SunIcon } from "lucide-react";
+import {
+  ArchiveIcon,
+  ArchiveRestoreIcon,
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  CodeIcon,
+  CopyIcon,
+  CornerDownLeftIcon,
+  DownloadIcon,
+  FileDiffIcon,
+  FolderOpenIcon,
+  MoonIcon,
+  PaletteIcon,
+  PanelLeftIcon,
+  PinIcon,
+  PinOffIcon,
+  ScrollTextIcon,
+  SearchIcon,
+  SettingsIcon,
+  SquarePenIcon,
+  SquareTerminalIcon,
+  SunIcon,
+  UnplugIcon,
+} from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { SearchHit, ThreadSummary } from "~/api/types";
 import { ensureLocale, loadedTranslations, useT } from "~/i18n";
+import { copyThreadAsMarkdown, exportThreadAsMarkdown } from "~/lib/exportThread";
 import { relativeTime, samePath } from "~/lib/format";
 import { binding, formatShortcut } from "~/lib/keyboard";
 import { cn } from "~/lib/utils";
 import { setTheme, setThemeId, usePrefs } from "~/state/prefs";
 import { BUILT_IN_THEMES, type BuiltInTheme, type CustomTheme, resolveTheme } from "~/styles/themes";
-import { actions, hiddenProjectKeys, isCatalogStub, isExcludedCodexThread, useHiddenFilter, useStore } from "~/state/store";
+import { actions, hiddenProjectKeys, isCatalogStub, isExcludedCodexThread, useHiddenFilter, useIsLocalDesktop, useStore } from "~/state/store";
+import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "./AgentIcon";
 import { ThemeSwatchDot, themeDisplayName, usePreviewMode } from "./settings/ThemeStudio";
 import { isQuickChatFolder } from "./sidebar/Sidebar";
@@ -67,7 +92,7 @@ function matchThemes(query: string, themes: (BuiltInTheme | CustomTheme)[]) {
   });
 }
 
-type Entry = { key: string; icon: ReactNode; title: ReactNode; detail?: ReactNode; context?: string; meta?: string; run: () => void };
+type Entry = { key: string; icon: ReactNode; title: ReactNode; detail?: ReactNode; context?: string; meta?: string; keywords?: string; run: () => void };
 
 const ENTITIES: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&#x27;": "'" };
 const decode = (text: string) => text.replace(/&(?:amp|lt|gt|quot|#39|#x27);/g, (entity) => ENTITIES[entity] ?? entity);
@@ -88,6 +113,9 @@ export function CommandPalette() {
   const t = useT();
   const open = useStore((s) => s.paletteOpen);
   const threads = useStore((s) => s.threads);
+  const openThreads = useStore((s) => s.open);
+  const route = useStore((s) => s.route);
+  const local = useIsLocalDesktop();
   const agents = useStore((s) => s.agents);
   const projects = useStore((s) => s.projects);
   const app = useStore((s) => s.app);
@@ -184,9 +212,237 @@ export function CommandPalette() {
         close();
       },
     });
+    const dark = document.documentElement.classList.contains("dark");
+    const activeThreadId = route.view === "thread" ? route.threadId : null;
+    const activeOpen = activeThreadId ? openThreads[activeThreadId] : undefined;
+    const activeSummary = activeThreadId ? (threads[activeThreadId] ?? activeOpen?.summary) : undefined;
+    const activeAgent = activeSummary ? agents.find((a) => a.id === activeSummary.agentId) : undefined;
+    const activeCwd = activeSummary?.cwd?.trim() ? activeSummary.cwd : null;
+
+    const commands: Entry[] = [
+      {
+        key: "new",
+        icon: <SquarePenIcon className="size-4 text-muted-foreground" />,
+        title: t("sidebar.newThread"),
+        keywords: "new chat thread start 新建 对话",
+        meta: formatShortcut(binding("newThread")) || undefined,
+        run: () => {
+          close();
+          actions.navigate({ view: "new", projectPath: null, agentId: null });
+        },
+      },
+      {
+        key: "sidebar",
+        icon: <PanelLeftIcon className="size-4 text-muted-foreground" />,
+        title: t("sidebar.toggle"),
+        keywords: "sidebar toggle 侧栏 侧边栏",
+        meta: formatShortcut(binding("sidebar")) || undefined,
+        run: () => {
+          actions.toggleSidebar();
+          close();
+        },
+      },
+      ...(actions.canGoBack()
+        ? [
+            {
+              key: "navBack",
+              icon: <ArrowLeftIcon className="size-4 text-muted-foreground" />,
+              title: t("keys.navBack"),
+              keywords: "back previous history 后退 返回 上一个",
+              meta: formatShortcut(binding("navBack")) || undefined,
+              run: () => {
+                close();
+                actions.goBack();
+              },
+            },
+          ]
+        : []),
+      ...(actions.canGoForward()
+        ? [
+            {
+              key: "navForward",
+              icon: <ArrowRightIcon className="size-4 text-muted-foreground" />,
+              title: t("keys.navForward"),
+              keywords: "forward next history 前进 下一个",
+              meta: formatShortcut(binding("navForward")) || undefined,
+              run: () => {
+                close();
+                actions.goForward();
+              },
+            },
+          ]
+        : []),
+      ...(activeThreadId && activeSummary
+        ? [
+            {
+              key: "changes",
+              icon: <FileDiffIcon className="size-4 text-muted-foreground" />,
+              title: t("changes.title"),
+              keywords: "changes diff git 变更 改动 差异",
+              meta: formatShortcut(binding("changes")) || undefined,
+              run: () => {
+                close();
+                actions.toggleChangesDrawer();
+              },
+            },
+            {
+              key: "rawLog",
+              icon: <ScrollTextIcon className="size-4 text-muted-foreground" />,
+              title: t("thread.rawLog"),
+              keywords: "raw wire log protocol 原始 日志 报文",
+              meta: formatShortcut(binding("rawLog")) || undefined,
+              run: () => {
+                close();
+                actions.toggleRawDrawer();
+              },
+            },
+            {
+              key: "pin",
+              icon: activeSummary.pinned ? <PinOffIcon className="size-4 text-muted-foreground" /> : <PinIcon className="size-4 text-muted-foreground" />,
+              title: activeSummary.pinned ? t("thread.unpin") : t("thread.pin"),
+              keywords: "pin unpin 置顶 取消置顶",
+              run: () => {
+                close();
+                void actions.updateThread(activeThreadId, { pinned: !activeSummary.pinned });
+              },
+            },
+            {
+              key: "archive",
+              icon: activeSummary.archived ? <ArchiveRestoreIcon className="size-4 text-muted-foreground" /> : <ArchiveIcon className="size-4 text-muted-foreground" />,
+              title: activeSummary.archived ? t("thread.unarchive") : t("thread.archive"),
+              keywords: "archive unarchive 归档 取消归档",
+              run: () => {
+                close();
+                const next = !activeSummary.archived;
+                void actions.updateThread(activeThreadId, { archived: next }).then((ok) => {
+                  if (ok && next) {
+                    toast.info(t("thread.archivedToast"), {
+                      label: t("common.undo"),
+                      onClick: () => void actions.updateThread(activeThreadId, { archived: false }),
+                    });
+                  }
+                });
+              },
+            },
+            ...(activeOpen && activeOpen.items.length > 0
+              ? [
+                  {
+                    key: "copyMd",
+                    icon: <CopyIcon className="size-4 text-muted-foreground" />,
+                    title: t("thread.copyMarkdown"),
+                    keywords: "copy markdown transcript conversation 复制 对话 导出",
+                    run: () => {
+                      close();
+                      void copyThreadAsMarkdown(activeSummary, activeAgent?.name ?? activeSummary.agentId)
+                        .then((ok) => ok && toast.success(t("common.copied")))
+                        .catch((error) => toast.error(errorMessage(error)));
+                    },
+                  },
+                  {
+                    key: "exportMd",
+                    icon: <DownloadIcon className="size-4 text-muted-foreground" />,
+                    title: t("thread.exportMarkdown"),
+                    keywords: "export save download markdown conversation 导出 保存 对话",
+                    run: () => {
+                      close();
+                      void exportThreadAsMarkdown(activeSummary, activeAgent?.name ?? activeSummary.agentId).catch((error) =>
+                        toast.error(errorMessage(error)),
+                      );
+                    },
+                  },
+                ]
+              : []),
+            ...(local && activeCwd
+              ? [
+                  {
+                    key: "openEditor",
+                    icon: <CodeIcon className="size-4 text-muted-foreground" />,
+                    title: t("open.editor"),
+                    keywords: "open editor vscode ide 编辑器 打开",
+                    run: () => {
+                      close();
+                      void actions.openExternal(activeCwd, "editor");
+                    },
+                  },
+                  {
+                    key: "openTerminal",
+                    icon: <SquareTerminalIcon className="size-4 text-muted-foreground" />,
+                    title: t("open.terminal"),
+                    keywords: "open terminal shell 终端 打开",
+                    run: () => {
+                      close();
+                      void actions.openExternal(activeCwd, "terminal");
+                    },
+                  },
+                  {
+                    key: "openFolder",
+                    icon: <FolderOpenIcon className="size-4 text-muted-foreground" />,
+                    title: t("open.folder"),
+                    keywords: "open folder finder explorer 文件夹 目录 打开",
+                    run: () => {
+                      close();
+                      void actions.openExternal(activeCwd, "folder");
+                    },
+                  },
+                ]
+              : []),
+            ...(activeSummary.live
+              ? [
+                  {
+                    key: "detach",
+                    icon: <UnplugIcon className="size-4 text-muted-foreground" />,
+                    title: t("thread.detach"),
+                    keywords: "detach release process 释放 进程",
+                    run: () => {
+                      close();
+                      void actions.detach(activeThreadId).then((done) => done && toast.info(t("thread.detached")));
+                    },
+                  },
+                ]
+              : []),
+          ]
+        : []),
+      {
+        key: "settings",
+        icon: <SettingsIcon className="size-4 text-muted-foreground" />,
+        title: t("sidebar.settings"),
+        keywords: "settings preferences 设置 偏好",
+        run: () => {
+          close();
+          actions.navigate({ view: "settings", section: "general" });
+        },
+      },
+      {
+        key: "theme",
+        icon: dark ? <SunIcon className="size-4 text-muted-foreground" /> : <MoonIcon className="size-4 text-muted-foreground" />,
+        title: `${t("settings.theme")}: ${dark ? t("settings.themeLight") : t("settings.themeDark")}`,
+        keywords: "theme dark light mode 主题 深色 浅色 暗黑",
+        run: () => {
+          setTheme(dark ? "light" : "dark");
+          close();
+        },
+      },
+      {
+        key: "themes",
+        icon: <PaletteIcon className="size-4 text-muted-foreground" />,
+        title: t("palette.browseThemes"),
+        keywords: "themes appearance palette 主题 外观 配色",
+        run: () => {
+          close();
+          actions.navigate({ view: "settings", section: "appearance" });
+        },
+      },
+    ];
+
+    const q = normalizeQuery(query);
     const themeMatches = matchThemes(query, [...BUILT_IN_THEMES, ...customThemes]).map(themeEntry);
-    if (hits !== null || themeMatches.length > 0) {
+    if (q) {
+      const actionMatches = commands.filter((entry) => {
+        const hay = `${typeof entry.title === "string" ? entry.title : ""} ${entry.keywords ?? ""}`.toLowerCase();
+        return q.split(/\s+/).every((part) => hay.includes(part));
+      });
       return [
+        { label: t("palette.actions"), entries: actionMatches },
         { label: t("palette.themes"), entries: themeMatches },
         {
           label: t("palette.results"),
@@ -202,61 +458,11 @@ export function CommandPalette() {
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 8)
       .map((thread) => threadEntry(thread));
-    const dark = document.documentElement.classList.contains("dark");
-    const commands: Entry[] = [
-      {
-        key: "new",
-        icon: <SquarePenIcon className="size-4 text-muted-foreground" />,
-        title: t("sidebar.newThread"),
-        meta: formatShortcut(binding("newThread")) || undefined,
-        run: () => {
-          close();
-          actions.navigate({ view: "new", projectPath: null, agentId: null });
-        },
-      },
-      {
-        key: "sidebar",
-        icon: <PanelLeftIcon className="size-4 text-muted-foreground" />,
-        title: t("sidebar.toggle"),
-        meta: formatShortcut(binding("sidebar")) || undefined,
-        run: () => {
-          actions.toggleSidebar();
-          close();
-        },
-      },
-      {
-        key: "settings",
-        icon: <SettingsIcon className="size-4 text-muted-foreground" />,
-        title: t("sidebar.settings"),
-        run: () => {
-          close();
-          actions.navigate({ view: "settings", section: "general" });
-        },
-      },
-      {
-        key: "theme",
-        icon: dark ? <SunIcon className="size-4 text-muted-foreground" /> : <MoonIcon className="size-4 text-muted-foreground" />,
-        title: `${t("settings.theme")}: ${dark ? t("settings.themeLight") : t("settings.themeDark")}`,
-        run: () => {
-          setTheme(dark ? "light" : "dark");
-          close();
-        },
-      },
-      {
-        key: "themes",
-        icon: <PaletteIcon className="size-4 text-muted-foreground" />,
-        title: t("palette.browseThemes"),
-        run: () => {
-          close();
-          actions.navigate({ view: "settings", section: "appearance" });
-        },
-      },
-    ];
     return [
       { label: t("palette.recent"), entries: recent },
       { label: t("palette.actions"), entries: commands },
     ];
-  }, [hits, threads, t, visible, showInternal, agents, projects, app, query, themeId, customThemes, previewMode]);
+  }, [hits, threads, openThreads, route, local, t, visible, showInternal, agents, projects, app, query, themeId, customThemes, previewMode]);
 
   const flat = sections.flatMap((section) => section.entries);
   useEffect(() => setActive(0), [hits, query]);

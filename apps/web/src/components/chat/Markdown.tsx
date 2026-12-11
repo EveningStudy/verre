@@ -1,39 +1,125 @@
-import { CheckIcon, CodeIcon, CopyIcon, ExternalLinkIcon, EyeIcon, FolderOpenIcon } from "lucide-react";
+import { CheckIcon, CodeIcon, CopyIcon, ExternalLinkIcon, EyeIcon, FolderOpenIcon, WrapTextIcon } from "lucide-react";
 import { type Token, type Tokens } from "marked";
-import { createContext, Fragment, memo, type MouseEvent, type ReactNode, use, useMemo, useState } from "react";
+import { createContext, Fragment, memo, type MouseEvent, type ReactNode, use, useMemo, useRef, useState } from "react";
 import { useT } from "~/i18n";
+import { type TableCopyFormat, copyTable } from "~/lib/markdownClipboard";
 import { cn, copyText } from "~/lib/utils";
+import { usePrefs } from "~/state/prefs";
 import { actions, useIsLocalDesktop, useStore } from "~/state/store";
 import { toast } from "~/state/toast";
-import { ContextMenu, MenuItem, MenuSeparator } from "../ui/overlay";
+import { ContextMenu, Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, Tip } from "../ui/overlay";
 import { useHighlighter } from "./highlight";
 import { type FileRefToken, isClosedFence, isMathCodeLang, lexMarkdown, type MathRenderFn, type MathToken, tokensContainMath, useMathRenderer } from "./math";
+import { MermaidBlock } from "./MermaidBlock";
 import { useThreadCwd } from "./threadContext";
 
 function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
+  const globalWrap = usePrefs((s) => s.codeWrap);
+  const [wrapOverride, setWrapOverride] = useState<boolean | null>(null);
+  const wrapped = wrapOverride ?? globalWrap;
   const highlight = useHighlighter();
   const html = useMemo(() => highlight?.(code, lang) ?? null, [highlight, code, lang]);
   return (
-    <div className="chat-markdown-codeblock group/code relative">
-      <div className="flex h-8 items-center justify-between border-b ps-3 pe-1 text-muted-foreground text-xs">
+    <div className="chat-markdown-codeblock group/code relative" data-wrap={wrapped ? "true" : "false"}>
+      <div className="flex h-8 items-center justify-between border-b ps-3 pe-1 text-muted-foreground text-xs select-none">
         <span className="font-mono">{lang || "text"}</span>
-        <button
-          type="button"
-          aria-label={t("common.copy")}
-          onClick={() => {
-            void copyText(code).then(() => {
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1200);
-            });
-          }}
-          className="inline-flex size-6 items-center justify-center rounded-md opacity-70 hover:bg-accent hover:opacity-100"
-        >
-          {copied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
-        </button>
+        <div className="flex items-center gap-0.5">
+          <Tip label={wrapped ? t("code.unwrap") : t("code.wrap")}>
+            <button
+              type="button"
+              aria-label={wrapped ? t("code.unwrap") : t("code.wrap")}
+              aria-pressed={wrapped}
+              onClick={() => setWrapOverride(!wrapped)}
+              className={cn(
+                "inline-flex size-6 cursor-pointer items-center justify-center rounded-md hover:bg-accent hover:opacity-100",
+                wrapOverride !== null ? "bg-accent/70 text-foreground opacity-100" : "opacity-70",
+              )}
+            >
+              <WrapTextIcon className="size-3.5" />
+            </button>
+          </Tip>
+          <Tip label={copied ? t("common.copied") : t("common.copy")}>
+            <button
+              type="button"
+              aria-label={t("common.copy")}
+              onClick={() => {
+                void copyText(code).then(() => {
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1200);
+                });
+              }}
+              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md opacity-70 hover:bg-accent hover:opacity-100"
+            >
+              {copied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+            </button>
+          </Tip>
+        </div>
       </div>
       <pre>{html ? <code dangerouslySetInnerHTML={{ __html: html }} /> : <code>{code}</code>}</pre>
+    </div>
+  );
+}
+
+function MarkdownTable({ table, renderMath }: { table: Tokens.Table; renderMath: MathRenderFn | null }) {
+  const t = useT();
+  const tableRef = useRef<HTMLTableElement>(null);
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = (format: TableCopyFormat) => {
+    const el = tableRef.current;
+    if (!el) return;
+    void copyTable(el, format).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1200);
+    });
+  };
+
+  return (
+    <div className="group/table">
+      <div className="chat-markdown-table">
+        <table ref={tableRef}>
+          <thead>
+            <tr>
+              {table.header.map((cell, cellIndex) => (
+                <th key={cellIndex} style={{ textAlign: cell.align ?? undefined }}>
+                  {inline(cell.tokens, renderMath)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {table.rows.map((row, rowIndex) => (
+              <tr key={rowIndex}>
+                {row.map((cell, cellIndex) => (
+                  <td key={cellIndex} style={{ textAlign: cell.align ?? undefined }}>
+                    {inline(cell.tokens, renderMath)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="mt-0.5 flex justify-end select-none">
+        <Menu>
+          <Tip label={copied ? t("common.copied") : t("table.copy")}>
+            <MenuTrigger
+              aria-label={t("table.copy")}
+              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-60 transition-opacity hover:bg-accent hover:text-foreground hover:opacity-100 focus-visible:opacity-100 group-hover/table:opacity-100"
+            >
+              {copied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
+            </MenuTrigger>
+          </Tip>
+          <MenuPopup align="end" className="w-44">
+            <MenuItem onClick={() => handleCopy("markdown")}>{t("table.copyMarkdown")}</MenuItem>
+            <MenuItem onClick={() => handleCopy("csv")}>{t("table.copyCsv")}</MenuItem>
+            <MenuItem onClick={() => handleCopy("html")}>{t("table.copyRich")}</MenuItem>
+          </MenuPopup>
+        </Menu>
+      </div>
     </div>
   );
 }
@@ -400,7 +486,7 @@ function decode(text: string) {
   return text.replace(/&(amp|lt|gt|quot|#39);/g, (match) => entities[match] ?? match);
 }
 
-function blocks(tokens: Token[], renderMath: MathRenderFn | null, keyPrefix = ""): ReactNode {
+function blocks(tokens: Token[], renderMath: MathRenderFn | null, keyPrefix = "", streaming = false): ReactNode {
   return tokens.map((token, index) => {
     const key = `${keyPrefix}${index}`;
     switch (token.type) {
@@ -431,10 +517,13 @@ function blocks(tokens: Token[], renderMath: MathRenderFn | null, keyPrefix = ""
             </div>
           );
         }
+        if (lang?.toLowerCase() === "mermaid") {
+          return <MermaidBlock key={key} code={code.text} streaming={streaming || !isClosedFence(token.raw)} />;
+        }
         return <CodeBlock key={key} code={code.text} lang={lang} />;
       }
       case "blockquote":
-        return <blockquote key={key}>{blocks((token as Tokens.Blockquote).tokens, renderMath, `${key}.`)}</blockquote>;
+        return <blockquote key={key}>{blocks((token as Tokens.Blockquote).tokens, renderMath, `${key}.`, streaming)}</blockquote>;
       case "hr":
         return <hr key={key} />;
       case "list": {
@@ -442,7 +531,9 @@ function blocks(tokens: Token[], renderMath: MathRenderFn | null, keyPrefix = ""
         const items = list.items.map((item, itemIndex) => (
           <li key={itemIndex} className={item.task ? "task-list-item" : undefined}>
             {item.task ? <input type="checkbox" checked={!!item.checked} readOnly /> : null}
-            {item.loose ? blocks(item.tokens, renderMath, `${key}.${itemIndex}.`) : listItemInline(item.tokens, renderMath, `${key}.${itemIndex}.`)}
+            {item.loose
+              ? blocks(item.tokens, renderMath, `${key}.${itemIndex}.`, streaming)
+              : listItemInline(item.tokens, renderMath, `${key}.${itemIndex}.`, streaming)}
           </li>
         ));
         return list.ordered ? (
@@ -454,33 +545,7 @@ function blocks(tokens: Token[], renderMath: MathRenderFn | null, keyPrefix = ""
         );
       }
       case "table": {
-        const table = token as Tokens.Table;
-        return (
-          <div key={key} className="chat-markdown-table">
-            <table>
-              <thead>
-                <tr>
-                  {table.header.map((cell, cellIndex) => (
-                    <th key={cellIndex} style={{ textAlign: cell.align ?? undefined }}>
-                      {inline(cell.tokens, renderMath)}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {table.rows.map((row, rowIndex) => (
-                  <tr key={rowIndex}>
-                    {row.map((cell, cellIndex) => (
-                      <td key={cellIndex} style={{ textAlign: cell.align ?? undefined }}>
-                        {inline(cell.tokens, renderMath)}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        );
+        return <MarkdownTable key={key} table={token as Tokens.Table} renderMath={renderMath} />;
       }
       case "html":
         return <p key={key}>{token.raw}</p>;
@@ -494,23 +559,33 @@ function blocks(tokens: Token[], renderMath: MathRenderFn | null, keyPrefix = ""
   });
 }
 
-function listItemInline(tokens: Token[], renderMath: MathRenderFn | null, keyPrefix: string): ReactNode {
+function listItemInline(tokens: Token[], renderMath: MathRenderFn | null, keyPrefix: string, streaming = false): ReactNode {
   return tokens.map((token, index) => {
     if (token.type === "text") {
       const text = token as Tokens.Text;
       return <Fragment key={index}>{text.tokens ? inline(text.tokens, renderMath, `${keyPrefix}${index}.`) : decode(text.text)}</Fragment>;
     }
-    return <Fragment key={index}>{blocks([token], renderMath, `${keyPrefix}${index}.`)}</Fragment>;
+    return <Fragment key={index}>{blocks([token], renderMath, `${keyPrefix}${index}.`, streaming)}</Fragment>;
   });
 }
 
-export const Markdown = memo(function Markdown({ text, className, fileRefs = true }: { text: string; className?: string; fileRefs?: boolean }) {
+export const Markdown = memo(function Markdown({
+  text,
+  className,
+  fileRefs = true,
+  streaming = false,
+}: {
+  text: string;
+  className?: string;
+  fileRefs?: boolean;
+  streaming?: boolean;
+}) {
   const tokens = useMemo(() => lexMarkdown(text), [text]);
   const hasMath = useMemo(() => tokensContainMath(tokens), [tokens]);
   const renderMath = useMathRenderer(hasMath);
   return (
     <FileRefsContext value={fileRefs}>
-      <div className={cn("chat-markdown", className)}>{blocks(tokens, renderMath)}</div>
+      <div className={cn("chat-markdown", className)}>{blocks(tokens, renderMath, "", streaming)}</div>
     </FileRefsContext>
   );
 });

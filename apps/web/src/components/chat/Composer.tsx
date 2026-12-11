@@ -147,6 +147,25 @@ export function insertComposerBlock(draftKey: string, block: string) {
   }));
 }
 
+/** Appends a `@path` file mention to a thread composer and focuses it. */
+export function mentionComposerPath(draftKey: string, path: string) {
+  actions.updateDraft(draftKey, (current) => {
+    const separator = current.text === "" || /\s$/.test(current.text) ? "" : " ";
+    return {
+      ...current,
+      text: `${current.text}${separator}@${path} `,
+      mentioned: current.mentioned.includes(path) ? current.mentioned : [...current.mentioned, path],
+    };
+  });
+  requestAnimationFrame(() => {
+    const area = document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${CSS.escape(draftKey)}"]`);
+    if (area && !area.disabled) {
+      area.focus();
+      area.setSelectionRange(area.value.length, area.value.length);
+    }
+  });
+}
+
 export interface ComposerProps {
   draftKey: string;
   agentName: string;
@@ -586,14 +605,16 @@ export function Composer(props: ComposerProps) {
               <span className="shrink-0 font-medium text-foreground/80">{t("composer.queued")}</span>
               <span className="min-w-0 flex-1 truncate">{queuedPreview(entry.content)}</span>
               {props.onCancelQueued ? (
-                <button
-                  type="button"
-                  aria-label={t("composer.cancelQueued")}
-                  onClick={() => props.onCancelQueued?.(entry.id)}
-                  className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
-                >
-                  <XIcon className="size-3" />
-                </button>
+                <Tip label={t("composer.editQueued")}>
+                  <button
+                    type="button"
+                    aria-label={t("composer.cancelQueued")}
+                    onClick={() => props.onCancelQueued?.(entry.id)}
+                    className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    <XIcon className="size-3" />
+                  </button>
+                </Tip>
               ) : null}
             </div>
           ))}
@@ -662,7 +683,14 @@ export function Composer(props: ComposerProps) {
           <div className="flex flex-wrap gap-2 px-3 pt-3">
             {attachments.map((attachment) => (
               <div key={attachment.id} className="group/attachment relative">
-                <img src={attachment.url} alt="" className="size-14 rounded-lg border object-cover" />
+                <button
+                  type="button"
+                  aria-label={t("image.expand")}
+                  onClick={() => actions.openLightbox({ src: attachment.url, alt: t("item.image") })}
+                  className="block cursor-zoom-in rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <img src={attachment.url} alt="" className="size-14 rounded-lg border object-cover" />
+                </button>
                 <button
                   type="button"
                   aria-label={t("composer.removeAttachment")}

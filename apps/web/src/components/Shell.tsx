@@ -11,8 +11,10 @@ import { actions, useStore } from "~/state/store";
 import { dismiss, toast, useToasts } from "~/state/toast";
 import { CommandPalette } from "./CommandPalette";
 import { EmptyState } from "./EmptyState";
+import { ImageLightbox } from "./ImageLightbox";
 import { SettingsView } from "./settings/SettingsView";
 import { NewThread } from "./chat/NewThread";
+import { quoteActiveSelection } from "./chat/SelectionActions";
 import { ThreadView } from "./chat/ThreadView";
 import { stepTurn } from "./chat/TurnRail";
 import { SidebarContent, isQuickChatFolder, isScratchOrTempPath } from "./sidebar/Sidebar";
@@ -201,6 +203,9 @@ export function Shell() {
           const selected = window.getSelection()?.toString().trim();
           actions.openFind(threadId!, selected && selected.length <= 200 && !/[\r\n]/.test(selected) ? selected : undefined);
         }, !!threadId && !state.paletteOpen) ||
+        run("quoteSelection", () => {
+          quoteActiveSelection(threadId!);
+        }, !!threadId && quiet) ||
         run("sidebar", () => actions.toggleSidebar()) ||
         run("newThread", () => {
           const rawCwd = summary?.cwd?.trim() ? summary.cwd : null;
@@ -217,6 +222,8 @@ export function Shell() {
         run("nextTurn", () => stepTurn(1), !!threadId && quiet) ||
         run("previousThread", () => actions.cycleThread(-1), quiet && !(event.target instanceof HTMLSelectElement)) ||
         run("nextThread", () => actions.cycleThread(1), quiet && !(event.target instanceof HTMLSelectElement)) ||
+        run("navBack", () => void actions.goBack(), quiet && !(event.target instanceof HTMLSelectElement)) ||
+        run("navForward", () => void actions.goForward(), quiet && !(event.target instanceof HTMLSelectElement)) ||
         run("focusComposer", () => document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus(), quiet) ||
         run("stop", () => void actions.interrupt(threadId!), !!threadId && running && quiet)
       ) {
@@ -248,12 +255,23 @@ export function Shell() {
           return;
         }
       }
-      if (event.key === "Escape" && state.rightDrawer && !state.paletteOpen && !state.mobileSidebarOpen && !overlayOpen()) {
+      if (event.key === "Escape" && state.rightDrawer && !state.paletteOpen && !state.mobileSidebarOpen && !state.lightbox && !overlayOpen()) {
         actions.closeDrawer();
       }
     };
+    const onMouseNav = (event: MouseEvent) => {
+      if (event.button !== 3 && event.button !== 4) return;
+      if (overlayOpen() || useStore.getState().paletteOpen || useStore.getState().lightbox) return;
+      event.preventDefault();
+      if (event.button === 3) actions.goBack();
+      else actions.goForward();
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("mouseup", onMouseNav);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mouseup", onMouseNav);
+    };
   }, []);
 
   const effectiveCollapsed = collapsed || previewCollapse;
@@ -343,6 +361,7 @@ export function Shell() {
         )}
       </main>
       <CommandPalette />
+      <ImageLightbox />
       <WindowControls />
       <ConnectionBanner />
       <Toasts />

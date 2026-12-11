@@ -126,6 +126,13 @@ export interface SideQuestion {
   error: string | null;
 }
 
+export interface LightboxImage {
+  src: string;
+  alt?: string;
+  filename?: string;
+  revokeOnClose?: boolean;
+}
+
 interface State {
   connection: ConnectionStatus;
   /** A release request the server refused because the thread still has background processes. */
@@ -144,6 +151,7 @@ interface State {
   filters: Filters;
   projectExpanded: Record<string, boolean>;
   rightDrawer: RightDrawer | null;
+  lightbox: LightboxImage | null;
   paletteOpen: boolean;
   find: ThreadFind | null;
   mobileSidebarOpen: boolean;
@@ -291,6 +299,7 @@ export const useStore = create<State>(() => ({
   filters: sanitizeFilters(getPrefs().filters),
   projectExpanded: getPrefs().projectExpanded ?? {},
   rightDrawer: initialDrawer(new URLSearchParams(location.search).get("panel")),
+  lightbox: null,
   paletteOpen: new URLSearchParams(location.search).get("palette") === "1",
   find: null,
   mobileSidebarOpen: new URLSearchParams(location.search).get("sidebar") === "1",
@@ -798,7 +807,7 @@ export function startSync() {
   const api = client();
   api.onEvent(handleEvent);
   api.onStatus((status, { info, reconnected }) => {
-    const drafts = info?.remoteClient && !get().app ? restorePairedDrafts() : undefined;
+    const drafts = info && !get().app ? (info.remoteClient ? restorePairedDrafts() : restoreLocalDrafts()) : undefined;
     set({ connection: status, ...(info ? { app: info } : {}), ...(drafts ? { drafts } : {}) });
     if (status === "closed") {
       authApi()
@@ -807,6 +816,7 @@ export function startSync() {
           if (session !== null) return;
           if (get().app?.remoteClient) {
             draftStorageKey = null;
+            draftStorageLocal = false;
             sendAttempts.clear();
             set({ authLost: true, drafts: {}, unconfirmedDrafts: {}, sideDrafts: {} });
           } else {
@@ -840,7 +850,15 @@ export function startSync() {
     for (const id of Object.keys(get().open)) void actions.openThread(id, true).catch(() => undefined);
   });
   api.start();
-  window.addEventListener("popstate", () => {
+  window.addEventListener("popstate", (event) => {
+    const idx = typeof event.state?.verreNav === "number" ? event.state.verreNav : null;
+    if (idx !== null && idx >= 0) {
+      navIndex = idx;
+      if (idx > navMax) setNavMax(idx);
+    } else {
+      navIndex = 0;
+      setNavMax(0);
+    }
     const route = routeFromLocation();
     set(routePatch(route));
     if (route.view === "thread") clearUnread(route.threadId);
@@ -975,8 +993,16 @@ const opening = new Map<string, Promise<void>>();
 const refs = new Map<string, number>();
 const sendAttempts = new Map<string, SendAttempt>();
 let draftStorageKey: string | null = null;
+let draftStorageLocal = false;
+
+const LOCAL_DRAFTS_KEY = "verre:drafts";
+const MAX_LOCAL_DRAFTS = 50;
+const MAX_LOCAL_DRAFT_BYTES = 65_536;
+const MAX_LOCAL_DRAFTS_TOTAL_BYTES = 262_144;
+const utf8Bytes = (text: string) => new TextEncoder().encode(text).length;
 
 function restorePairedDrafts() {
+  draftStorageLocal = false;
   draftStorageKey = pairedDraftStorageKey(getSession());
   if (!draftStorageKey) return undefined;
   const drafts = new Map(Object.entries(get().drafts));
@@ -998,21 +1024,92 @@ function restorePairedDrafts() {
   return Object.fromEntries(drafts);
 }
 
-function persistPairedDrafts() {
-  if (!draftStorageKey) return;
-  const stored = Object.entries(get().drafts).filter(([, draft]) => draft.text).map(([key, draft]) => [
-    key,
-    { text: draft.text, mentioned: draft.mentioned, pending: sendAttempts.get(key) },
-  ]);
+function restoreLocalDrafts() {
+  draftStorageKey = null;
+  draftStorageLocal = true;
+  const drafts = new Map(Object.entries(get().drafts));
   try {
-    if (stored.length) sessionStorage.setItem(draftStorageKey, JSON.stringify(Object.fromEntries(stored)));
-    else sessionStorage.removeItem(draftStorageKey);
-  } catch {
-    try {
-      sessionStorage.removeItem(draftStorageKey);
-    } catch {
-      return;
+    const stored = JSON.parse(localStorage.getItem(LOCAL_DRAFTS_KEY) ?? "{}") as Record<string, StoredDraft>;
+    let totalBytes = 2;
+    let count = 0;
+    for (const [key, draft] of Object.entries(stored)) {
+      if (count >= MAX_LOCAL_DRAFTS) break;
+      if (!draft || typeof draft.text !== "string" || !draft.text || drafts.has(key)) continue;
+      const mentioned = Array.isArray(draft.mentioned)
+        ? draft.mentioned.filter((path) => typeof path === "string")
+        : [];
+      const entryBytes = utf8Bytes(JSON.stringify(key)) + utf8Bytes(JSON.stringify({ text: draft.text, mentioned })) + 2;
+      if (entryBytes > MAX_LOCAL_DRAFT_BYTES || totalBytes + entryBytes > MAX_LOCAL_DRAFTS_TOTAL_BYTES) continue;
+      totalBytes += entryBytes;
+      count += 1;
+      drafts.set(key, { text: draft.text, mentioned, attachments: [] });
     }
+  } catch {
+    return undefined;
+  }
+  return Object.fromEntries(drafts);
+}
+
+function persistPairedDrafts(changedKey: string) {
+  if (draftStorageKey) {
+    const stored = Object.entries(get().drafts).filter(([, draft]) => draft.text).map(([key, draft]) => [
+      key,
+      { text: draft.text, mentioned: draft.mentioned, pending: sendAttempts.get(key) },
+    ]);
+    try {
+      if (stored.length) sessionStorage.setItem(draftStorageKey, JSON.stringify(Object.fromEntries(stored)));
+      else sessionStorage.removeItem(draftStorageKey);
+    } catch {
+      try {
+        sessionStorage.removeItem(draftStorageKey);
+      } catch {
+        return;
+      }
+    }
+    return;
+  }
+  if (!draftStorageLocal) return;
+  // Merge only `changedKey` against current storage so separate tabs never clobber each other's drafts.
+  const merged = new Map<string, Pick<StoredDraft, "text" | "mentioned">>();
+  try {
+    const existing = JSON.parse(localStorage.getItem(LOCAL_DRAFTS_KEY) ?? "{}") as Record<string, StoredDraft>;
+    for (const [key, entry] of Object.entries(existing)) {
+      if (!entry || typeof entry.text !== "string" || !entry.text) continue;
+      const mentioned = Array.isArray(entry.mentioned)
+        ? entry.mentioned.filter((path) => typeof path === "string")
+        : [];
+      merged.set(key, { text: entry.text, mentioned });
+    }
+  } catch {
+    // Ignore malformed prior storage.
+  }
+  const draft = get().drafts[changedKey];
+  if (draft?.text) {
+    const candidate = { text: draft.text, mentioned: draft.mentioned };
+    const candidateBytes = utf8Bytes(JSON.stringify(changedKey)) + utf8Bytes(JSON.stringify(candidate)) + 2;
+    merged.delete(changedKey);
+    if (candidateBytes <= MAX_LOCAL_DRAFT_BYTES) merged.set(changedKey, candidate);
+  } else {
+    merged.delete(changedKey);
+  }
+  // Keep the most recently updated drafts within the full serialized UTF-8 byte cap.
+  const ordered = [...merged.entries()].reverse();
+  const kept: [string, Pick<StoredDraft, "text" | "mentioned">][] = [];
+  let serializedBytes = 2;
+  for (const [key, value] of ordered) {
+    if (kept.length >= MAX_LOCAL_DRAFTS) break;
+    const entryBytes = utf8Bytes(JSON.stringify(key)) + utf8Bytes(JSON.stringify(value)) + 2;
+    if (entryBytes > MAX_LOCAL_DRAFT_BYTES) continue;
+    if (serializedBytes + entryBytes > MAX_LOCAL_DRAFTS_TOTAL_BYTES) continue;
+    serializedBytes += entryBytes;
+    kept.push([key, value]);
+  }
+  kept.reverse();
+  try {
+    if (kept.length) localStorage.setItem(LOCAL_DRAFTS_KEY, JSON.stringify(Object.fromEntries(kept)));
+    else localStorage.removeItem(LOCAL_DRAFTS_KEY);
+  } catch {
+    // Storage full or unavailable; keep drafts in memory.
   }
 }
 
@@ -1025,7 +1122,7 @@ async function submitDraft<T>(
   const recoverOnly = previous && (previous.restored || previous.target === target);
   const attempt = recoverOnly ? previous : { id: randomId(), target };
   sendAttempts.set(key, attempt);
-  persistPairedDrafts();
+  persistPairedDrafts(key);
   let uncertain = false;
   let deliveryUnknown = false;
   try {
@@ -1055,7 +1152,7 @@ async function submitDraft<T>(
     }
     if (!uncertain && sendAttempts.get(key) === attempt) {
       sendAttempts.delete(key);
-      persistPairedDrafts();
+      persistPairedDrafts(key);
     }
   }
 }
@@ -1064,13 +1161,82 @@ const generations = new Map<string, number>();
 /** Views left while the thread was still loading; close its subscription once the open lands. */
 const closeAfterOpen = new Set<string>();
 
+/** Browser history is the single source of truth; these bounds keep Back/Forward inside Verre. */
+const NAV_MAX_KEY = "verre:nav-max";
+let navIndex = typeof history.state?.verreNav === "number" && history.state.verreNav >= 0 ? history.state.verreNav : 0;
+let navMax = (() => {
+  try {
+    const saved = Number(sessionStorage.getItem(NAV_MAX_KEY));
+    if (Number.isInteger(saved) && saved >= navIndex) return saved;
+  } catch {
+    // Ignore storage errors.
+  }
+  return navIndex;
+})();
+function setNavMax(next: number) {
+  navMax = next;
+  try {
+    sessionStorage.setItem(NAV_MAX_KEY, String(next));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+if (typeof history.state?.verreNav !== "number") {
+  history.replaceState({ ...(history.state ?? {}), verreNav: navIndex }, "", `${location.pathname}${location.search}${location.hash}`);
+  setNavMax(navIndex);
+}
+
+const cancellingQueue = new Set<string>();
+
+function applyNavigatedRoute(route: Route) {
+  set(routePatch(route));
+  if (route.view === "thread") clearUnread(route.threadId);
+}
+
 export const actions = {
   navigate(route: Route, replace = false) {
     const url = routeToUrl(route);
-    if (replace) history.replaceState(null, "", url);
-    else if (url !== `${location.pathname}${location.search}`) history.pushState(null, "", url);
-    set(routePatch(route));
-    if (route.view === "thread") clearUnread(route.threadId);
+    const currentUrl = `${location.pathname}${location.search}`;
+    if (replace) {
+      history.replaceState({ verreNav: navIndex }, "", url);
+    } else if (url !== currentUrl) {
+      navIndex += 1;
+      setNavMax(navIndex);
+      history.pushState({ verreNav: navIndex }, "", url);
+    }
+    applyNavigatedRoute(route);
+  },
+
+  canGoBack() {
+    return navIndex > 0;
+  },
+
+  canGoForward() {
+    return navIndex < navMax;
+  },
+
+  goBack() {
+    if (navIndex <= 0) return false;
+    history.back();
+    return true;
+  },
+
+  goForward() {
+    if (navIndex >= navMax) return false;
+    history.forward();
+    return true;
+  },
+
+  openLightbox(image: LightboxImage) {
+    const previous = get().lightbox;
+    if (previous?.revokeOnClose && previous.src !== image.src) URL.revokeObjectURL(previous.src);
+    set({ lightbox: image });
+  },
+
+  closeLightbox() {
+    const previous = get().lightbox;
+    if (previous?.revokeOnClose) URL.revokeObjectURL(previous.src);
+    set({ lightbox: null });
   },
 
   /** Alt+ArrowUp/Down: previous/next sidebar-listed thread (Active first, then recent). */
@@ -1304,9 +1470,26 @@ export const actions = {
   },
 
   async cancelQueued(threadId: string, queueId: string) {
-    await client()
-      .request("threads.cancelQueued", { threadId, queueId })
-      .catch((error) => toast.error(errorMessage(error)));
+    const inflightKey = `${threadId}\n${queueId}`;
+    if (cancellingQueue.has(inflightKey)) return;
+    cancellingQueue.add(inflightKey);
+    try {
+      const { cancelled } = await client().request("threads.cancelQueued", { threadId, queueId });
+      if (cancelled && cancelled.content.length > 0) {
+        actions.restoreDraft(threadId, cancelled.content);
+        requestAnimationFrame(() => {
+          const area = document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${CSS.escape(threadId)}"]`);
+          if (area && !area.disabled) {
+            area.focus();
+            area.setSelectionRange(area.value.length, area.value.length);
+          }
+        });
+      }
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      cancellingQueue.delete(inflightKey);
+    }
   },
 
   async start(agentId: string, cwd: string, content: ContentBlock[], options: Record<string, string>) {
@@ -1638,7 +1821,7 @@ export const actions = {
     } else {
       set({ drafts });
     }
-    persistPairedDrafts();
+    persistPairedDrafts(key);
   },
 
   /** Puts a sent message back in the composer, above whatever is already there. Returns false when
@@ -1667,7 +1850,7 @@ export const actions = {
 
   confirmVerbatimResend(key: string) {
     sendAttempts.delete(key);
-    persistPairedDrafts();
+    persistPairedDrafts(key);
     if (get().unconfirmedDrafts[key]) {
       const unconfirmedDrafts = { ...get().unconfirmedDrafts };
       delete unconfirmedDrafts[key];

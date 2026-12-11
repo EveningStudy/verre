@@ -39,6 +39,13 @@ function quotableRange(scroller: HTMLElement): { range: Range; text: string } | 
   return text.trim() ? { range, text } : null;
 }
 
+const activeQuoters = new Map<string, () => boolean>();
+
+/** Triggered by the remappable quoteSelection shortcut. Returns true when a valid selection was quoted. */
+export function quoteActiveSelection(threadId: string): boolean {
+  return activeQuoters.get(threadId)?.() ?? false;
+}
+
 /** Floating actions for text selected inside one agent answer: quote it into the composer, or ask a
  * side question about it where the agent has side questions. */
 export function SelectionActions({ threadId, scrollerRef }: { threadId: string; scrollerRef: RefObject<HTMLDivElement | null> }) {
@@ -119,12 +126,33 @@ export function SelectionActions({ threadId, scrollerRef }: { threadId: string; 
       placeFrame = requestAnimationFrame(place);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || !visibleRef.current || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      const active = document.activeElement;
-      if (active && active !== document.body && !scroller.contains(active) && !barRef.current?.contains(active)) return;
-      event.preventDefault();
-      cancel();
-      hide();
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Escape" && visibleRef.current) {
+        const active = document.activeElement;
+        if (active && active !== document.body && !scroller.contains(active) && !barRef.current?.contains(active)) return;
+        event.preventDefault();
+        cancel();
+        hide();
+        return;
+      }
+      if (
+        event.key === "Tab" &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        visibleRef.current &&
+        barRef.current &&
+        !barRef.current.contains(event.target as Node)
+      ) {
+        const active = document.activeElement;
+        if (active && active !== document.body && active.closest("input, textarea, select, [contenteditable='true']")) return;
+        const firstButton = barRef.current.querySelector<HTMLButtonElement>("button:not(:disabled)");
+        if (!firstButton) return;
+        event.preventDefault();
+        event.stopPropagation();
+        firstButton.focus({ preventScroll: true });
+      }
     };
     // The timeline also shrinks without scrolling, e.g. when an approval card opens below it.
     const resized = new ResizeObserver(onMove);
@@ -137,7 +165,7 @@ export function SelectionActions({ threadId, scrollerRef }: { threadId: string; 
     document.addEventListener("selectionchange", onSelectionChange);
     scroller.addEventListener("scroll", onMove, { capture: true, passive: true });
     window.addEventListener("resize", onMove);
-    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
     return () => {
       cancel();
       resized.disconnect();
@@ -147,10 +175,27 @@ export function SelectionActions({ threadId, scrollerRef }: { threadId: string; 
       document.removeEventListener("selectionchange", onSelectionChange);
       scroller.removeEventListener("scroll", onMove, { capture: true });
       window.removeEventListener("resize", onMove);
-      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("keydown", onKeyDown, true);
       setShown(null);
     };
   }, [enabled, scrollerRef]);
+
+  useEffect(() => {
+    if (!canQuote) return;
+    const run = () => {
+      const scroller = scrollerRef.current;
+      const quotable = scroller ? quotableRange(scroller) : null;
+      if (!quotable) return false;
+      window.getSelection()?.removeAllRanges();
+      setShown(null);
+      insertComposerBlock(threadId, quoteMarkdown(quotable.text));
+      return true;
+    };
+    activeQuoters.set(threadId, run);
+    return () => {
+      if (activeQuoters.get(threadId) === run) activeQuoters.delete(threadId);
+    };
+  }, [canQuote, scrollerRef, threadId]);
 
   useLayoutEffect(() => {
     const bar = barRef.current;

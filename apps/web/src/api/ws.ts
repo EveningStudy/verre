@@ -13,7 +13,7 @@ import {
   type Transport,
 } from "./protocol";
 
-type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void };
+type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void; cleanup?: () => void };
 
 const MAX_BACKOFF_MS = 10_000;
 const CONNECT_TIMEOUT_MS = 12_000;
@@ -55,11 +55,35 @@ export class WsTransport implements Transport {
     return this.current;
   }
 
-  request<M extends Method>(method: M, params: Params<M>): Promise<Result<M>> {
+  request<M extends Method>(method: M, params: Params<M>, options?: { signal?: AbortSignal }): Promise<Result<M>> {
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      return Promise.reject(new DOMException("Request aborted", "AbortError"));
+    }
     const id = this.nextId++;
     const frame = JSON.stringify({ id, method, params: params ?? {} });
     return new Promise<Result<M>>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
+      const onAbort = () => {
+        const entry = this.pending.get(id);
+        if (!entry) return;
+        this.pending.delete(id);
+        this.queue = this.queue.filter((item) => item.id !== id);
+        entry.cleanup?.();
+        reject(new DOMException("Request aborted", "AbortError"));
+      };
+      const cleanup = signal ? () => signal.removeEventListener("abort", onAbort) : undefined;
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.pending.set(id, {
+        resolve: (value) => {
+          cleanup?.();
+          resolve(value as Result<M>);
+        },
+        reject: (error) => {
+          cleanup?.();
+          reject(error);
+        },
+        cleanup,
+      });
       if (this.current === "open" && this.socket) this.socket.send(frame);
       else this.queue.push({ id, frame });
     });
@@ -206,6 +230,21 @@ export class WsTransport implements Transport {
 export function wsUrl() {
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
   return `${scheme}//${location.host}/api/ws`;
+}
+
+export async function fetchWorkspacePdf(cwd: string, path: string, signal?: AbortSignal): Promise<Blob> {
+  const query = new URLSearchParams({ cwd, path });
+  const session = getSession();
+  const response = await fetch(`/api/workspace/file?${query.toString()}`, {
+    credentials: "same-origin",
+    headers: session ? { authorization: `Bearer ${session}` } : {},
+    signal,
+  });
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(text.trim() || `HTTP ${response.status}`);
+  }
+  return response.blob();
 }
 
 async function authRequest<T>(path: string, init: RequestInit, read: (response: Response) => Promise<T>) {

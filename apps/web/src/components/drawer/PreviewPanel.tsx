@@ -1,6 +1,6 @@
-import { CodeIcon, CopyIcon, EyeIcon, FileIcon, FolderOpenIcon, MoreHorizontalIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { CodeIcon, CopyIcon, DownloadIcon, EyeIcon, FileIcon, FolderOpenIcon, MoreHorizontalIcon, RefreshCwIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { client } from "~/api/client";
+import { client, fetchWorkspacePdf } from "~/api/client";
 import type { WorkspaceFileResult } from "~/api/types";
 import { useT } from "~/i18n";
 import { basename, formatBytes } from "~/lib/format";
@@ -16,6 +16,143 @@ import { DrawerHeader } from "./DrawerHeader";
 
 const EXECUTABLE = /\.(?:exe|msi|dll|dmg|appimage|so|dylib|pkg|deb|rpm|iso)$/i;
 const PER_LINE_LIMIT = 4000;
+
+function supportsInlinePdf(): boolean {
+  if (typeof navigator === "undefined") return false;
+  if ("pdfViewerEnabled" in navigator && navigator.pdfViewerEnabled === false) return false;
+  if (window.matchMedia?.("(pointer: coarse)").matches) return false;
+  // WebKitGTK on Linux renders blank or triggers download for inline PDFs in iframes.
+  if (/Linux/i.test(navigator.userAgent) && /AppleWebKit/i.test(navigator.userAgent) && !/Chrome|Edg/i.test(navigator.userAgent)) {
+    return false;
+  }
+  return true;
+}
+
+function SvgPreview({ text, name }: { text: string; name: string }) {
+  const t = useT();
+  const [safeSvg, setSafeSvg] = useState<string | null>(null);
+  const [url, setUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let blobUrl: string | null = null;
+    setUrl(null);
+    setSafeSvg(null);
+    void import("dompurify").then(({ default: DOMPurify }) => {
+      if (cancelled) return;
+      const sanitized = DOMPurify.sanitize(text, {
+        USE_PROFILES: { svg: true, svgFilters: true },
+        FORBID_TAGS: ["script", "foreignObject", "iframe", "object", "embed"],
+        FORBID_ATTR: ["href", "xlink:href"],
+      });
+      if (!sanitized.trim()) return;
+      blobUrl = URL.createObjectURL(new Blob([sanitized], { type: "image/svg+xml" }));
+      setSafeSvg(sanitized);
+      setUrl(blobUrl);
+    });
+    return () => {
+      cancelled = true;
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+    };
+  }, [text]);
+
+  if (!url || !safeSvg) return null;
+  return (
+    <div className="flex min-h-full items-center justify-center p-4">
+      <button
+        type="button"
+        aria-label={t("image.expand")}
+        onClick={() => {
+          const copyUrl = URL.createObjectURL(new Blob([safeSvg], { type: "image/svg+xml" }));
+          actions.openLightbox({ src: copyUrl, alt: name, filename: name, revokeOnClose: true });
+        }}
+        className="cursor-zoom-in rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <img src={url} alt={name} className="max-h-[75vh] max-w-full rounded-lg border bg-card/60 p-4 object-contain" />
+      </button>
+    </div>
+  );
+}
+
+function PdfPreview({ cwd, path, name, local }: { cwd: string; path: string; name: string; local: boolean }) {
+  const t = useT();
+  const [state, setState] = useState<{ loading: true } | { loading: false; url: string; error: null } | { loading: false; url: null; error: string }>({ loading: true });
+  const [attempt, setAttempt] = useState(0);
+  const inline = useMemo(() => supportsInlinePdf(), []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let blobUrl: string | null = null;
+    setState({ loading: true });
+    fetchWorkspacePdf(cwd, path, controller.signal)
+      .then((blob) => {
+        if (controller.signal.aborted) return;
+        blobUrl = URL.createObjectURL(blob);
+        setState({ loading: false, url: blobUrl, error: null });
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setState({ loading: false, url: null, error: errorMessage(error) });
+      });
+    return () => {
+      controller.abort();
+      if (blobUrl) URL.revokeObjectURL(blobUrl);
+    };
+  }, [cwd, path, attempt]);
+
+  if (state.loading) {
+    return (
+      <div className="flex justify-center py-10">
+        <Spinner className="text-muted-foreground" />
+      </div>
+    );
+  }
+  if (state.error !== null) {
+    return (
+      <div className="flex flex-col items-center gap-3 px-6 py-10 text-center">
+        <p className="text-sm text-muted-foreground">{t("preview.loadFailed")}</p>
+        <p className="max-w-full break-words text-xs text-destructive-foreground">{state.error}</p>
+        <Button size="xs" variant="outline" onClick={() => setAttempt((n) => n + 1)}>
+          <RefreshCwIcon />
+          {t("common.retry")}
+        </Button>
+      </div>
+    );
+  }
+  if (!inline) {
+    return (
+      <div className="flex min-h-full items-center justify-center p-6">
+        <div className="flex max-w-sm flex-col items-center gap-3 rounded-xl border bg-muted/40 px-5 py-6 text-center">
+          <p className="text-sm text-muted-foreground">{t("preview.pdfFallback")}</p>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                const link = document.createElement("a");
+                link.href = state.url;
+                link.download = name;
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+              }}
+            >
+              <DownloadIcon />
+              {t("preview.downloadPdf")}
+            </Button>
+            {local ? (
+              <Button size="sm" variant="default" onClick={() => void actions.openExternal(cwd, "editor", path)}>
+                <FolderOpenIcon />
+                {t("open.editor")}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    );
+  }
+  return <iframe src={state.url} title={name} className="block h-full min-h-[70vh] w-full border-0 bg-background" />;
+}
 
 type LoadState = { loading: true } | { loading: false; result: WorkspaceFileResult; error: null } | { loading: false; result: null; error: string };
 
@@ -126,6 +263,8 @@ export function PreviewPanel({ cwd, path, line }: { cwd: string; path: string; l
     actions.closeDrawer();
   }, [folder, local, cwd, path]);
   const isMarkdown = content?.kind === "text" && content.language === "markdown";
+  const isSvg = content?.kind === "text" && /\.svg$/i.test(path) && !content.truncated;
+  const hasRenderedView = isMarkdown || isSvg;
   const name = basename(path) || path;
   const copyPath = () => void copyText(result?.resolvedPath ?? path).then((ok) => ok && toast.success(t("common.copied")));
   const language = content?.kind === "text" ? (content.language ?? path.split(".").at(-1)) : undefined;
@@ -141,8 +280,8 @@ export function PreviewPanel({ cwd, path, line }: { cwd: string; path: string; l
   const rendered = mode === "preview";
 
   useEffect(() => {
-    if (isMarkdown && line) setMode("source");
-  }, [isMarkdown, line]);
+    if (hasRenderedView && line) setMode("source");
+  }, [hasRenderedView, line]);
 
   return (
     <>
@@ -157,7 +296,7 @@ export function PreviewPanel({ cwd, path, line }: { cwd: string; path: string; l
           </span>
         ) : null}
         <div className="ms-auto flex shrink-0 items-center gap-0.5">
-          {isMarkdown ? (
+          {hasRenderedView ? (
             <Tip label={t("preview.rendered")}>
               <Button
                 size="icon-sm"
@@ -222,6 +361,8 @@ export function PreviewPanel({ cwd, path, line }: { cwd: string; path: string; l
               <div className="px-5 py-4 text-sm leading-relaxed">
                 <Markdown text={content.text} />
               </div>
+            ) : isSvg && mode === "preview" ? (
+              <SvgPreview text={content.text} name={name} />
             ) : (
               <SourceView text={content.text} language={language} line={line} />
             )}
@@ -231,12 +372,27 @@ export function PreviewPanel({ cwd, path, line }: { cwd: string; path: string; l
           </>
         ) : content?.kind === "image" ? (
           <div className="flex min-h-full items-center justify-center p-4">
-            <img
-              src={`data:${content.mimeType};base64,${content.base64}`}
-              alt={path}
-              className="max-h-[75vh] max-w-full rounded-lg border object-contain"
-            />
+            <button
+              type="button"
+              aria-label={t("image.expand")}
+              onClick={() =>
+                actions.openLightbox({
+                  src: `data:${content.mimeType};base64,${content.base64}`,
+                  alt: name,
+                  filename: name,
+                })
+              }
+              className="cursor-zoom-in rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <img
+                src={`data:${content.mimeType};base64,${content.base64}`}
+                alt={path}
+                className="max-h-[75vh] max-w-full rounded-lg border object-contain"
+              />
+            </button>
           </div>
+        ) : content?.kind === "pdf" ? (
+          <PdfPreview cwd={cwd} path={path} name={name} local={local} />
         ) : folder ? (
           <div className="flex min-h-full items-center justify-center p-6">
             <div className="max-w-sm rounded-xl border bg-muted/40 px-4 py-6 text-center text-sm text-muted-foreground">{t("preview.folder")}</div>

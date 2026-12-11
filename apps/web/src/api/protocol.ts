@@ -52,6 +52,7 @@ import type { ThreadItemsResult } from "./bindings/ThreadItemsResult";
 import type { ThreadOpenParams } from "./bindings/ThreadOpenParams";
 import type { ThreadOpenResult } from "./bindings/ThreadOpenResult";
 import type { ThreadQueueCancelParams } from "./bindings/ThreadQueueCancelParams";
+import type { ThreadQueueCancelResult } from "./bindings/ThreadQueueCancelResult";
 import type { ThreadRawParams } from "./bindings/ThreadRawParams";
 import type { ThreadRawResult } from "./bindings/ThreadRawResult";
 import type { ThreadRespondParams } from "./bindings/ThreadRespondParams";
@@ -103,7 +104,7 @@ export interface Methods {
   "threads.find": [ThreadFindParams, ThreadFindResult];
   "threads.start": [ThreadStartParams, ThreadResult];
   "threads.send": [ThreadSendParams, Empty];
-  "threads.cancelQueued": [ThreadQueueCancelParams, Empty];
+  "threads.cancelQueued": [ThreadQueueCancelParams, ThreadQueueCancelResult];
   "threads.fork": [ThreadForkParams, ThreadResult];
   "threads.interrupt": [ThreadIdParams, Empty];
   "threads.setOption": [ThreadSetOptionParams, OptionsResult];
@@ -172,7 +173,7 @@ export class RpcFailure extends Error {
 
 /** One connection to a Verre core, real or mocked. */
 export interface Transport {
-  request<M extends Method>(method: M, params: Params<M>): Promise<Result<M>>;
+  request<M extends Method>(method: M, params: Params<M>, options?: { signal?: AbortSignal }): Promise<Result<M>>;
   onEvent(listener: (event: ServerEvent) => void): () => void;
   onStatus(listener: StatusListener): () => void;
   status(): ConnectionStatus;

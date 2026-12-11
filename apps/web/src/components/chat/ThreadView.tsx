@@ -6,6 +6,7 @@ import {
   CopyIcon,
   CornerDownRightIcon,
   CornerLeftUpIcon,
+  DownloadIcon,
   FileDiffIcon,
   FolderGit2Icon,
   FolderOpenIcon,
@@ -26,11 +27,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ContentBlock, ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { basename, tildePath } from "~/lib/format";
+import { copyThreadAsMarkdown, exportThreadAsMarkdown } from "~/lib/exportThread";
 import { formatShortcut, useBinding } from "~/lib/keyboard";
 import { cn, copyText } from "~/lib/utils";
 import { type OpenThread, actions, canAskSide, useIsLocalDesktop, useStore } from "~/state/store";
 import { rememberAgentOption, usePrefs } from "~/state/prefs";
-import { toast } from "~/state/toast";
+import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { useEditedFiles } from "../drawer/ChangesPanel";
 import { RightDrawer } from "../RightDrawer";
@@ -483,6 +485,29 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
               </MenuItem>
             ) : null}
             <MenuSeparator />
+            {thread && thread.items.length > 0 ? (
+              <>
+                <MenuItem
+                  onClick={() => {
+                    void copyThreadAsMarkdown(summary, agent?.name ?? summary.agentId)
+                      .then((ok) => ok && toast.success(t("common.copied")))
+                      .catch((error) => toast.error(errorMessage(error)));
+                  }}
+                >
+                  <CopyIcon />
+                  {t("thread.copyMarkdown")}
+                </MenuItem>
+                <MenuItem
+                  onClick={() => {
+                    void exportThreadAsMarkdown(summary, agent?.name ?? summary.agentId).catch((error) => toast.error(errorMessage(error)));
+                  }}
+                >
+                  <DownloadIcon />
+                  {t("thread.exportMarkdown")}
+                </MenuItem>
+                <MenuSeparator />
+              </>
+            ) : null}
             <MenuItem onClick={() => void copyText(summary.nativeId).then(() => toast.success(t("common.copied")))}>
               <CopyIcon />
               {t("thread.copyId")}

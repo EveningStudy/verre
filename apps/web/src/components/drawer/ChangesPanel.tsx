@@ -1,11 +1,12 @@
-import { ChevronRightIcon, FileDiffIcon, GitBranchIcon, RefreshCwIcon, XIcon } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { AtSignIcon, ChevronRightIcon, ChevronsDownUpIcon, ChevronsUpDownIcon, CopyIcon, FileDiffIcon, GitBranchIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { GitDiffResult, GitFileChange, Item, ToolContent } from "~/api/types";
 import { type MessageKey, useT } from "~/i18n";
-import { cn } from "~/lib/utils";
+import { cn, copyText } from "~/lib/utils";
 import { actions, useStore } from "~/state/store";
-import { errorMessage } from "~/state/toast";
+import { errorMessage, toast } from "~/state/toast";
+import { mentionComposerPath } from "../chat/Composer";
 import { ThreadCwdContext } from "../chat/threadContext";
 import { DiffBlock, diffStats } from "../chat/ToolDetails";
 import { OpenFileButton } from "../OpenFileButton";
@@ -13,6 +14,29 @@ import { Button } from "../ui/button";
 import { Tip } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
 import { DrawerHeader } from "./DrawerHeader";
+
+const MAX_DIFF_CONCURRENCY = 4;
+
+/** Converts a repo-root-relative path into a path relative to the thread's working directory. */
+function relativePathForCwd(repoRoot: string | null | undefined, threadCwd: string | null, repoRelPath: string): string {
+  if (!repoRoot || !threadCwd) return repoRelPath;
+  const isWin = /^(?:[a-z]:[\\/]|\\\\)/i.test(repoRoot);
+  const sep = (s: string) => (isWin ? s.replace(/^\\\\\?\\/, "").replace(/\\/g, "/") : s).replace(/\/+$/, "");
+  const cleanRoot = sep(repoRoot);
+  const cleanCwd = sep(threadCwd);
+  const rel = (isWin ? repoRelPath.replace(/\\/g, "/") : repoRelPath).replace(/^\/+/, "");
+  const norm = (s: string) => (isWin ? s.toLowerCase() : s);
+  if (norm(cleanRoot) === norm(cleanCwd)) return rel;
+  if (!norm(cleanCwd).startsWith(`${norm(cleanRoot)}/`)) return rel;
+  const cwdSub = cleanCwd.slice(cleanRoot.length + 1).split("/").filter(Boolean);
+  const targetParts = rel.split("/").filter(Boolean);
+  let common = 0;
+  while (common < cwdSub.length && common < targetParts.length && norm(cwdSub[common]!) === norm(targetParts[common]!)) {
+    common += 1;
+  }
+  const ups = Array.from({ length: cwdSub.length - common }, () => "..");
+  return [...ups, ...targetParts.slice(common)].join("/") || ".";
+}
 
 type DiffContent = Extract<ToolContent, { type: "diff" }>;
 
@@ -92,6 +116,7 @@ function FileRow({
   open,
   onToggle,
   openCwd,
+  onMention,
 }: {
   path: string;
   status?: string;
@@ -100,6 +125,7 @@ function FileRow({
   open: boolean;
   onToggle: () => void;
   openCwd: string | null;
+  onMention?: () => void;
 }) {
   const t = useT();
   const { dir, name } = splitPath(path);
@@ -132,7 +158,30 @@ function FileRow({
         <span className="shrink-0 text-foreground">{name}</span>
       </span>
       <Counts additions={additions} deletions={deletions} />
-      <OpenFileButton cwd={openCwd} path={path} className="opacity-0 group-hover/file:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100" />
+      <div
+        className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/file:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100"
+        onClick={(event) => event.stopPropagation()}
+      >
+        {onMention ? (
+          <Tip label={t("changes.mentionFile")}>
+            <Button size="icon-xs" variant="ghost-muted" className="size-6" aria-label={t("changes.mentionFile")} onClick={onMention}>
+              <AtSignIcon className="size-3.5" />
+            </Button>
+          </Tip>
+        ) : null}
+        <Tip label={t("open.copyFilePath")}>
+          <Button
+            size="icon-xs"
+            variant="ghost-muted"
+            className="size-6"
+            aria-label={t("open.copyFilePath")}
+            onClick={() => void copyText(path).then((ok) => ok && toast.success(t("common.copied")))}
+          >
+            <CopyIcon className="size-3.5" />
+          </Button>
+        </Tip>
+        <OpenFileButton cwd={openCwd} path={path} />
+      </div>
     </div>
   );
 }
@@ -170,15 +219,67 @@ function Expanded({ children }: { children: React.ReactNode }) {
  * edits when the folder is not a repository. */
 export function ChangesPanel({ threadId }: { threadId: string }) {
   const t = useT();
-  const cwd = useStore((s) => (s.threads[threadId] ?? s.open[threadId]?.summary)?.cwd ?? null);
+  const summary = useStore((s) => s.threads[threadId] ?? s.open[threadId]?.summary);
+  const cwd = summary?.cwd ?? null;
+  const canMention = !!summary?.resumable;
   const status = useStore((s) => (cwd ? s.gitStatus[cwd] : undefined));
   const edited = useEditedFiles(threadId);
   const [refreshing, setRefreshing] = useState(false);
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [diffs, setDiffs] = useState<Record<string, DiffState>>({});
+  const seqRef = useRef(0);
+  const cwdRef = useRef<string | null>(cwd);
+  cwdRef.current = cwd;
+  const queueRef = useRef<GitFileChange[]>([]);
+  const activeLoadsRef = useRef(0);
+
+  const pumpQueue = () => {
+    const seq = seqRef.current;
+    const targetCwd = cwdRef.current;
+    if (!targetCwd) return;
+    while (activeLoadsRef.current < MAX_DIFF_CONCURRENCY && queueRef.current.length > 0) {
+      const file = queueRef.current.shift()!;
+      activeLoadsRef.current += 1;
+      client()
+        .request("workspace.gitDiff", { cwd: targetCwd, path: file.path })
+        .then((result) => {
+          if (seqRef.current !== seq) return;
+          setDiffs((current) => ({ ...current, [file.path]: { loading: false, result, error: null } }));
+        })
+        .catch((error: unknown) => {
+          if (seqRef.current !== seq) return;
+          setDiffs((current) => ({ ...current, [file.path]: { loading: false, result: null, error: errorMessage(error) } }));
+        })
+        .finally(() => {
+          activeLoadsRef.current = Math.max(0, activeLoadsRef.current - 1);
+          pumpQueue();
+        });
+    }
+  };
+
+  const enqueueDiffs = (targets: GitFileChange[]) => {
+    if (!cwd || targets.length === 0) return;
+    const pending: GitFileChange[] = [];
+    for (const file of targets) {
+      const existing = diffs[file.path];
+      if (existing?.loading || (existing && !existing.error)) continue;
+      if (queueRef.current.some((queued) => queued.path === file.path)) continue;
+      pending.push(file);
+    }
+    if (pending.length === 0) return;
+    setDiffs((current) => {
+      const next = { ...current };
+      for (const file of pending) next[file.path] = { loading: true };
+      return next;
+    });
+    queueRef.current.push(...pending);
+    pumpQueue();
+  };
 
   const refresh = () => {
     if (!cwd) return;
+    seqRef.current += 1;
+    queueRef.current = [];
     setRefreshing(true);
     setOpen({});
     setDiffs({});
@@ -187,27 +288,34 @@ export function ChangesPanel({ threadId }: { threadId: string }) {
 
   useEffect(() => {
     refresh();
+    return () => {
+      seqRef.current += 1;
+      queueRef.current = [];
+    };
   }, [cwd]);
-
-  const loadDiff = (file: GitFileChange) => {
-    if (!cwd) return;
-    setDiffs((current) => ({ ...current, [file.path]: { loading: true } }));
-    client()
-      .request("workspace.gitDiff", { cwd, path: file.path })
-      .then((result) => setDiffs((current) => ({ ...current, [file.path]: { loading: false, result, error: null } })))
-      .catch((error: unknown) => setDiffs((current) => ({ ...current, [file.path]: { loading: false, result: null, error: errorMessage(error) } })));
-  };
 
   const toggleGit = (file: GitFileChange) => {
     const next = !open[`g:${file.path}`];
     setOpen((current) => ({ ...current, [`g:${file.path}`]: next }));
-    if (next && !diffs[file.path]) loadDiff(file);
+    if (next) enqueueDiffs([file]);
   };
 
   const repo = status?.isRepo ? status : null;
   const files = repo?.files ?? [];
   const showEdited = edited.length > 0 && files.length === 0;
   const openCwd = repo?.root ?? cwd;
+  const activeKeys = showEdited ? edited.map((file) => `e:${file.path}`) : files.map((file) => `g:${file.path}`);
+  const allExpanded = activeKeys.length > 0 && activeKeys.every((key) => open[key]);
+  const toggleAll = () => {
+    if (allExpanded) {
+      setOpen({});
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    for (const key of activeKeys) next[key] = true;
+    setOpen(next);
+    if (!showEdited) enqueueDiffs(files);
+  };
 
   return (
     <>
@@ -220,16 +328,30 @@ export function ChangesPanel({ threadId }: { threadId: string }) {
             <span className="truncate font-mono">{repo.branch}</span>
           </span>
         ) : null}
-        <Tip label={t("changes.refresh")}>
-          <Button size="icon-sm" variant="ghost" className="ms-auto" aria-label={t("changes.refresh")} disabled={!cwd || refreshing} onClick={refresh}>
-            {refreshing ? <Spinner className="size-3.5" /> : <RefreshCwIcon />}
-          </Button>
-        </Tip>
-        <Tip label={t("common.close")}>
-          <Button size="icon-sm" variant="ghost" aria-label={t("common.close")} onClick={actions.closeDrawer}>
-            <XIcon />
-          </Button>
-        </Tip>
+        <div className="ms-auto flex shrink-0 items-center gap-0.5">
+          {activeKeys.length > 1 ? (
+            <Tip label={allExpanded ? t("changes.collapseAll") : t("changes.expandAll")}>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={allExpanded ? t("changes.collapseAll") : t("changes.expandAll")}
+                onClick={toggleAll}
+              >
+                {allExpanded ? <ChevronsDownUpIcon /> : <ChevronsUpDownIcon />}
+              </Button>
+            </Tip>
+          ) : null}
+          <Tip label={t("changes.refresh")}>
+            <Button size="icon-sm" variant="ghost" aria-label={t("changes.refresh")} disabled={!cwd || refreshing} onClick={refresh}>
+              {refreshing ? <Spinner className="size-3.5" /> : <RefreshCwIcon />}
+            </Button>
+          </Tip>
+          <Tip label={t("common.close")}>
+            <Button size="icon-sm" variant="ghost" aria-label={t("common.close")} onClick={actions.closeDrawer}>
+              <XIcon />
+            </Button>
+          </Tip>
+        </div>
       </DrawerHeader>
       <ThreadCwdContext value={openCwd}>
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
@@ -254,6 +376,7 @@ export function ChangesPanel({ threadId }: { threadId: string }) {
                     open={!!open[`g:${file.path}`]}
                     onToggle={() => toggleGit(file)}
                     openCwd={openCwd}
+                    onMention={canMention ? () => mentionComposerPath(threadId, relativePathForCwd(repo?.root, cwd, file.path)) : undefined}
                   />
                   {open[`g:${file.path}`] ? (
                     <Expanded>
@@ -276,6 +399,7 @@ export function ChangesPanel({ threadId }: { threadId: string }) {
                         open={!!open[`e:${file.path}`]}
                         onToggle={() => setOpen((current) => ({ ...current, [`e:${file.path}`]: !current[`e:${file.path}`] }))}
                         openCwd={cwd}
+                        onMention={canMention ? () => mentionComposerPath(threadId, file.path) : undefined}
                       />
                       {open[`e:${file.path}`] ? (
                         <Expanded>

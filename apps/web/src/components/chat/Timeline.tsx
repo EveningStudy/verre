@@ -99,7 +99,7 @@ function isStartupConfigNotice(text: string) {
  * Intermediate agent narration superseded by later work in the same turn. While a turn runs its
  * narration stays on the timeline as progress; it folds once the turn has ended.
  */
-function foldedPreambleIds(items: Item[], running: boolean): Set<string> {
+export function foldedPreambleIds(items: Item[], running: boolean): Set<string> {
   const folded = new Set<string>();
   const spans: Item[][] = [];
   const seenTurnIds = new Set<string>();

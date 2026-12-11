@@ -69,6 +69,7 @@ export function VoiceButton({
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const sessionIdRef = useRef(0);
   const queueRef = useRef<Promise<void>>(Promise.resolve());
+  const emittedAnyRef = useRef(false);
   const insertedAnyRef = useRef(false);
   const hadErrorRef = useRef(false);
   const skipCleanupRef = useRef<(() => void) | null>(null);
@@ -83,6 +84,7 @@ export function VoiceButton({
 
   const releaseRecording = useCallback(() => {
     sessionIdRef.current += 1;
+    skipCleanupRef.current?.();
     requestRef.current?.abort();
     requestRef.current = null;
     stopTimer();
@@ -100,14 +102,24 @@ export function VoiceButton({
 
   const cleanUp = useCallback(async (sessionId: number, text: string) => {
     setCleaning(true);
+    const controller = new AbortController();
     try {
       const skipped = new Promise<null>((resolve) => {
-        skipCleanupRef.current = () => resolve(null);
+        skipCleanupRef.current = () => {
+          controller.abort();
+          resolve(null);
+        };
       });
-      const result = await Promise.race([client().request("voice.cleanup", { text }), skipped]);
+      const request = client()
+        .request("voice.cleanup", { text }, { signal: controller.signal })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return null;
+          throw error;
+        });
+      const result = await Promise.race([request, skipped]);
       return result?.text.trim() || text;
     } catch (error) {
-      if (sessionIdRef.current === sessionId) toast.error(errorMessage(error));
+      if (sessionIdRef.current === sessionId && !controller.signal.aborted) toast.error(errorMessage(error));
       return text;
     } finally {
       skipCleanupRef.current = null;
@@ -159,7 +171,8 @@ export function VoiceButton({
     try {
       const recording = await active.stop();
       if (!recording.complete) toast.info(t("voice.cutShort"));
-      if (recording.durationMs >= 250 && recording.base64) {
+      // Keep voiced trailing fragments after an earlier cut; only apply the 250ms minimum to whole clips.
+      if (recording.base64 && (emittedAnyRef.current || recording.durationMs >= 250)) {
         enqueueSegment(sessionId, recording.base64);
       }
       await queueRef.current;
@@ -183,6 +196,7 @@ export function VoiceButton({
     if (disabled || phase !== "idle" || requestRef.current) return;
     const sessionId = sessionIdRef.current + 1;
     sessionIdRef.current = sessionId;
+    emittedAnyRef.current = false;
     insertedAnyRef.current = false;
     hadErrorRef.current = false;
     queueRef.current = Promise.resolve();
@@ -198,6 +212,7 @@ export function VoiceButton({
     try {
       const session = await startRecording(request.signal, setLevel, (segment) => {
         if (segment.base64 && segment.durationMs >= 250) {
+          emittedAnyRef.current = true;
           enqueueSegment(sessionId, segment.base64);
         }
       });

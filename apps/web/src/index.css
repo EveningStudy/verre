@@ -584,9 +584,29 @@ html.dark[data-paper-grain="true"]::after {
   font-size: var(--chat-code-size, 0.9em);
   line-height: 1.55;
 }
-html[data-code-wrap="true"] .chat-markdown-codeblock pre {
+html[data-code-wrap="true"] .chat-markdown-codeblock:not([data-wrap]) pre,
+html .chat-markdown-codeblock[data-wrap="true"] pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+html .chat-markdown-codeblock[data-wrap="false"] pre {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.chat-mermaid-canvas {
+  --pele-bg: transparent;
+  --pele-fg: var(--foreground);
+  --pele-muted: var(--muted-foreground);
+  --pele-line: var(--muted-foreground);
+  --pele-surface: var(--card);
+  --pele-surface-alt: var(--muted);
+  --pele-border: var(--border);
+  --pele-accent: var(--primary);
+  --pele-critical: var(--destructive);
+}
+.chat-mermaid-canvas svg {
+  max-width: 100%;
+  height: auto;
 }
 html[data-code-wrap="true"] .code-wrap-block {
   min-width: 0;

@@ -132,16 +132,23 @@ export const UserMessage = memo(function UserMessage({
     <div className="group flex flex-col items-end gap-1">
       {images.length > 0 ? (
         <div className="flex max-w-[80%] flex-wrap justify-end gap-1.5">
-          {images.map((image, index) =>
-            image.type === "image" ? (
-              <img
+          {images.map((image, index) => {
+            if (image.type !== "image") return null;
+            const uri = image.uri && /^(?:https?:|data:image\/)/i.test(image.uri) ? image.uri : undefined;
+            const src = image.data ? `data:${image.mimeType};base64,${image.data}` : uri;
+            if (!src) return null;
+            return (
+              <button
                 key={index}
-                alt={t("item.image")}
-                src={image.data ? `data:${image.mimeType};base64,${image.data}` : (image.uri ?? undefined)}
-                className="max-h-40 max-w-56 rounded-xl border object-cover"
-              />
-            ) : null,
-          )}
+                type="button"
+                aria-label={t("image.expand")}
+                onClick={() => actions.openLightbox({ src, alt: t("item.image") })}
+                className="cursor-zoom-in rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <img alt={t("item.image")} src={src} className="max-h-40 max-w-56 rounded-xl border object-cover" />
+              </button>
+            );
+          })}
         </div>
       ) : null}
       {text ? (
@@ -201,7 +208,7 @@ export const AgentMessage = memo(function AgentMessage({ item }: { item: ItemOf<
   const text = useDeferredValue(item.text);
   return (
     <div data-find-text data-quote-source className="min-w-0 px-0.5 text-sm leading-relaxed text-foreground">
-      {text ? <Markdown text={text} className={item.streaming ? "streaming" : undefined} /> : null}
+      {text ? <Markdown text={text} streaming={item.streaming} className={item.streaming ? "streaming" : undefined} /> : null}
       {item.streaming && !item.text ? <span className="inline-block h-3.5 w-1.5 animate-pulse rounded-[1px] bg-foreground/55" /> : null}
     </div>
   );
@@ -353,8 +360,20 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
                   return <DiffBlock key={index} block={block} />;
                 case "text":
                   return <TextBlock key={index} text={block.text} />;
-                case "image":
-                  return <img key={index} alt="" src={`data:${block.mimeType};base64,${block.data}`} className="max-h-64 max-w-full rounded-lg border" />;
+                case "image": {
+                  const src = `data:${block.mimeType};base64,${block.data}`;
+                  return (
+                    <button
+                      key={index}
+                      type="button"
+                      aria-label={t("image.expand")}
+                      onClick={() => actions.openLightbox({ src, alt: t("item.image") })}
+                      className="self-start cursor-zoom-in rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <img alt="" src={src} className="max-h-64 max-w-full rounded-lg border" />
+                    </button>
+                  );
+                }
               }
             })}
             {item.input !== null || item.output !== null ? (
