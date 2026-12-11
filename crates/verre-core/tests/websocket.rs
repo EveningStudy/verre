@@ -558,6 +558,57 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
             "unauthorized"
         );
     }
+    let encode_q = |text: &str| -> String {
+        text.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect()
+    };
+    let pdf_bytes = b"%PDF-1.4\n%%EOF\n";
+    fs::write(cwd.join("guide.pdf"), pdf_bytes).unwrap();
+    let pdf_query = format!(
+        "/api/workspace/file?cwd={}&path=guide.pdf",
+        encode_q(&cwd.to_string_lossy())
+    );
+    assert_eq!(http(addr, "GET", &pdf_query, &[], None).await.status, 401);
+    let remote_auth = format!("Bearer {paired_session}");
+    let remote_pdf_headers = [
+        ("Host", REMOTE_HOST),
+        ("Origin", REMOTE_ORIGIN),
+        ("Authorization", remote_auth.as_str()),
+    ];
+    let pdf_reply = http(addr, "GET", &pdf_query, &remote_pdf_headers, None).await;
+    assert_eq!(pdf_reply.status, 200);
+    assert!(pdf_reply
+        .headers
+        .to_ascii_lowercase()
+        .contains("content-type: application/pdf"));
+    assert_eq!(pdf_reply.raw_body, "%PDF-1.4\n%%EOF\n");
+    let bad_pdf_query = format!(
+        "/api/workspace/file?cwd={}&path=file.rs",
+        encode_q(&cwd.to_string_lossy())
+    );
+    assert_eq!(
+        http(addr, "GET", &bad_pdf_query, &remote_pdf_headers, None)
+            .await
+            .status,
+        400
+    );
+    let outside_pdf_query = format!(
+        "/api/workspace/file?cwd={}&path=guide.pdf",
+        encode_q(&path.to_string_lossy())
+    );
+    assert_eq!(
+        http(addr, "GET", &outside_pdf_query, &remote_pdf_headers, None)
+            .await
+            .status,
+        403
+    );
+    fs::remove_file(cwd.join("guide.pdf")).unwrap();
     let spare = path.join("spare-project");
     fs::create_dir(&spare).unwrap();
     navigator.emit_navigate("fake:clicked".into());
@@ -1910,6 +1961,8 @@ async fn socket_error(addr: SocketAddr, origin: &str) -> u16 {
 
 struct HttpReply {
     status: u16,
+    headers: String,
+    raw_body: String,
     body: Value,
 }
 
@@ -1945,6 +1998,8 @@ async fn http(
     assert!(!headers.to_ascii_lowercase().contains("\r\nset-cookie:"));
     HttpReply {
         status,
+        headers: headers.to_owned(),
+        raw_body: body.to_owned(),
         body: serde_json::from_str(body).unwrap_or(Value::Null),
     }
 }

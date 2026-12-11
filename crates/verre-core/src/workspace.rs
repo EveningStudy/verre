@@ -1,7 +1,7 @@
 use std::{
     ffi::OsString,
     fs,
-    io::{self, Read},
+    io::{self, Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -26,6 +26,7 @@ use system_open::open_in_system;
 
 const TEXT_LIMIT: usize = 256 * 1024;
 const IMAGE_LIMIT: usize = 4 * 1024 * 1024;
+pub(crate) const PDF_LIMIT: usize = 16 * 1024 * 1024;
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct Repository {
@@ -373,7 +374,14 @@ pub(crate) fn read_file(
         return Err(bad_request("Invalid file preview path"));
     }
     let target = match cwd {
-        Some(cwd) => cwd.join(path),
+        Some(cwd) => {
+            let joined = cwd.join(path);
+            if remote {
+                files::reject_links_under(cwd, &joined)?
+            } else {
+                joined
+            }
+        }
         None if !remote && path.is_absolute() => path,
         None => return Err(bad_request("File preview requires a workspace directory")),
     };
@@ -427,7 +435,10 @@ pub(crate) fn read_file(
         "gif" => Some(("image/gif", b"GIF".as_slice())),
         _ => None,
     };
-    let limit = if image.is_some() {
+    let is_pdf = extension == "pdf";
+    let limit = if is_pdf {
+        5
+    } else if image.is_some() {
         IMAGE_LIMIT
     } else {
         TEXT_LIMIT
@@ -437,7 +448,15 @@ pub(crate) fn read_file(
         .read_to_end(&mut data)
         .map_err(internal)?;
     let size_bytes = metadata.len().max(data.len() as u64);
-    let content = if let Some((mime_type, magic)) = image {
+    let content = if is_pdf {
+        if size_bytes > PDF_LIMIT as u64 {
+            unsupported("PDF exceeds 16 MB preview limit")
+        } else if data.starts_with(b"%PDF-") {
+            FilePreviewContent::Pdf {}
+        } else {
+            unsupported("Binary file cannot be previewed")
+        }
+    } else if let Some((mime_type, magic)) = image {
         if size_bytes > IMAGE_LIMIT as u64 {
             unsupported("Image exceeds 4 MB preview limit")
         } else if data.starts_with(magic)
@@ -470,6 +489,89 @@ pub(crate) fn read_file(
         size_bytes,
         content,
     })
+}
+
+pub(crate) fn open_pdf(
+    cwd: Option<&Path>,
+    raw: &str,
+    remote: bool,
+) -> Result<(fs::File, u64, String)> {
+    let relative = if remote {
+        Some(relative_path(raw)?)
+    } else {
+        None
+    };
+    let path = match &relative {
+        Some(path) => path.clone(),
+        None => expand_tilde(raw)?,
+    };
+    if !valid_preview_path(&path) {
+        return Err(bad_request("Invalid file preview path"));
+    }
+    let target = match cwd {
+        Some(cwd) => {
+            let joined = cwd.join(path);
+            if remote {
+                files::reject_links_under(cwd, &joined)?
+            } else {
+                joined
+            }
+        }
+        None if !remote && path.is_absolute() => path,
+        None => return Err(bad_request("File preview requires a workspace directory")),
+    };
+    let extension = target
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if extension != "pdf" {
+        return Err(bad_request("Only PDF files can be streamed here"));
+    }
+    let canonical = fs::canonicalize(&target)
+        .map(files::display_path)
+        .map_err(|_| bad_request("File does not exist or cannot be opened"))?;
+    check_preview_target(&canonical, cwd)?;
+    if !canonical.is_file() {
+        return Err(bad_request("Expected a regular file"));
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let mut file = options.open(&canonical).map_err(internal)?;
+    let metadata = file.metadata().map_err(internal)?;
+    if !metadata.is_file() {
+        return Err(bad_request("Expected a regular file"));
+    }
+    let resolved = files::display_path(opened_file_path(&file).map_err(internal)?);
+    check_preview_target(&resolved, cwd)?;
+    let size = metadata.len();
+    if size > PDF_LIMIT as u64 {
+        return Err(bad_request("PDF exceeds 16 MB preview limit"));
+    }
+    let mut header = [0u8; 5];
+    let mut read = 0;
+    while read < header.len() {
+        let n = file.read(&mut header[read..]).map_err(internal)?;
+        if n == 0 {
+            break;
+        }
+        read += n;
+    }
+    if read < 5 || &header != b"%PDF-" {
+        return Err(bad_request("File is not a valid PDF"));
+    }
+    file.seek(SeekFrom::Start(0)).map_err(internal)?;
+    let name = resolved
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("document.pdf")
+        .to_owned();
+    Ok((file, size, name))
 }
 
 fn preview_relative(path: &Path) -> String {
@@ -1222,6 +1324,38 @@ mod tests {
             read_file(Some(&cwd), "image.png", true).unwrap().content,
             unsupported("Image exceeds 4 MB preview limit"),
         );
+
+        let pdf_bytes = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n";
+        fs::write(cwd.join("doc.pdf"), pdf_bytes).unwrap();
+        assert_eq!(
+            read_file(Some(&cwd), "doc.pdf", true).unwrap().content,
+            FilePreviewContent::Pdf {}
+        );
+        let (mut file, size, name) = open_pdf(Some(&cwd), "doc.pdf", true).unwrap();
+        let mut streamed = Vec::new();
+        file.read_to_end(&mut streamed).unwrap();
+        assert_eq!(streamed, pdf_bytes);
+        assert_eq!(size, pdf_bytes.len() as u64);
+        assert_eq!(name, "doc.pdf");
+
+        fs::write(cwd.join("fake.pdf"), b"not a pdf").unwrap();
+        assert_eq!(
+            read_file(Some(&cwd), "fake.pdf", true).unwrap().content,
+            unsupported("Binary file cannot be previewed")
+        );
+        assert!(open_pdf(Some(&cwd), "fake.pdf", true).is_err());
+
+        let big_pdf = fs::OpenOptions::new()
+            .write(true)
+            .open(cwd.join("doc.pdf"))
+            .unwrap();
+        big_pdf.set_len(PDF_LIMIT as u64 + 1).unwrap();
+        drop(big_pdf);
+        assert_eq!(
+            read_file(Some(&cwd), "doc.pdf", true).unwrap().content,
+            unsupported("PDF exceeds 16 MB preview limit")
+        );
+        assert!(open_pdf(Some(&cwd), "doc.pdf", true).is_err());
     }
 
     #[test]

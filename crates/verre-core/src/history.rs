@@ -283,6 +283,7 @@ impl Core {
                 installed = agent.snapshot().is_none_or(|info| info.installed);
             }
             if enabled {
+                let presence = self.presence.snapshot(id);
                 let input = WatchInput {
                     disk_store,
                     installed,
@@ -290,9 +291,9 @@ impl Core {
                     requested,
                     explicit,
                     runtime_running: agent.runtime_running(),
-                    visible: self.presence.any_visible(),
-                    returned_at: self.presence.returned_at(),
-                    has_open: self.presence.agent_open(id),
+                    visible: presence.visible,
+                    returned_at: presence.returned_at,
+                    has_open: presence.has_open,
                 };
                 match state.step(&input, Instant::now()) {
                     Step::Idle => {}
@@ -988,19 +989,28 @@ impl Core {
 
     /// The history a thread shows when it is opened. An agent that cannot replay past messages
     /// gets a notice instead of an error; the index keeps what it already holds for the thread.
+    /// When a known thread is missing from the agent (`NotFound`), it opens read-only with a
+    /// notice and reports `became_read_only = true`.
     pub(crate) async fn read_history_for_view(
         &self,
         agent: &Arc<dyn Agent>,
         summary: &ThreadSummary,
-    ) -> Result<Transcript> {
+        known: bool,
+    ) -> Result<(Transcript, bool)> {
         match self.read_history_items(agent, summary).await {
             Err(error) if error.code == ErrorCode::NotResumable => {
                 let name = agent
                     .snapshot()
                     .map_or_else(|| summary.agent_id.clone(), |info| info.name);
-                Ok(history_unavailable(&name, summary.resumable))
+                Ok((history_unavailable(&name, summary.resumable), false))
             }
-            result => result,
+            Err(error) if known && error.code == ErrorCode::NotFound => {
+                let name = agent
+                    .snapshot()
+                    .map_or_else(|| summary.agent_id.clone(), |info| info.name);
+                Ok((history_unavailable(&name, false), true))
+            }
+            result => result.map(|transcript| (transcript, false)),
         }
     }
 
@@ -2617,6 +2627,9 @@ mod tests {
             if id.starts_with("no-replay") {
                 return Err(AgentError::new(ErrorCode::NotResumable, "no replay"));
             }
+            if id.starts_with("missing") {
+                return Err(AgentError::new(ErrorCode::NotFound, "session not found"));
+            }
             Ok(Transcript::default())
         }
 
@@ -2649,7 +2662,11 @@ mod tests {
         let saved = core.store.get("kiro:no-replay-1").unwrap().unwrap();
         assert_eq!(saved.title, UNTITLED);
         let agent: Arc<dyn Agent> = agent;
-        let transcript = core.read_history_for_view(&agent, &saved).await.unwrap();
+        let (transcript, became_read_only) = core
+            .read_history_for_view(&agent, &saved, true)
+            .await
+            .unwrap();
+        assert!(!became_read_only);
         assert_eq!(
             core.read_history_items(&agent, &saved)
                 .await
@@ -2663,6 +2680,31 @@ mod tests {
             [item] if matches!(&item.kind, ItemKind::Notice { text, .. }
                 if text.contains("You can still continue"))
         ));
+    }
+
+    #[tokio::test]
+    async fn known_acp_thread_returning_not_found_opens_read_only_while_unknown_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = CountingAgent::new("kiro", vec![record("missing-1")]);
+        let registry = Registry::new([agent.clone() as Arc<dyn Agent>]).unwrap();
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let core = Core::new(home, registry);
+        core.refresh_history().await;
+
+        let opened = core.open_thread("kiro:missing-1", None).await.unwrap();
+        assert!(!opened.thread.resumable);
+        assert!(matches!(
+            &opened.items[..],
+            [item] if matches!(&item.kind, ItemKind::Notice { text, .. }
+                if !text.contains("You can still continue"))
+        ));
+        assert!(!core.store.get("kiro:missing-1").unwrap().unwrap().resumable);
+
+        let unknown_err = core
+            .open_thread("kiro:missing-unknown", None)
+            .await
+            .unwrap_err();
+        assert_eq!(unknown_err.code, ErrorCode::NotFound);
     }
 
     #[cfg(feature = "antigravity-store")]

@@ -62,6 +62,7 @@ the user changes it.
 | Fast mode | `apply_flag_settings` `fastMode`, right after `initialize` or when changed; per model `supportsFastMode` | Composer → more options → Speed. Print mode needs this opt-in (`fast_mode_disabled_reason: sdk_opt_in_required`). Hidden when Claude reports any other block, unless Fast is already chosen; then the Fast choice shows the reason |
 | Fallback model | `--fallback-model` | Not offered; follows the Claude settings |
 | Thinking off | per model `supportsThinkingOff` | Not offered |
+| Account switch | `--allow-account-switch` | Not offered; account boundaries stay with Claude |
 
 `node scripts/check-native-options.mjs claude` compares the installed `claude --help` flags and
 the model fields of `initialize` with the decision recorded for each. Run it after Claude Code

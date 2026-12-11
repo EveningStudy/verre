@@ -12,7 +12,7 @@ use axum::{
     body::Body,
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Request, State,
+        Query, Request, State,
     },
     http::{header, uri::Authority, HeaderMap, HeaderValue, Method, StatusCode, Uri},
     middleware::{self, Next},
@@ -20,10 +20,13 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use futures_util::stream;
+use serde::Deserialize;
 use serde_json::json;
 use tokio::{
+    io::AsyncReadExt,
     net::TcpListener,
-    sync::{broadcast, watch},
+    sync::{broadcast, watch, Semaphore},
 };
 use verre_agent_api::Result;
 use verre_proto::rpc::{ErrorCode, HelloParams, RpcRequest, RpcResponse};
@@ -41,6 +44,8 @@ const PLACEHOLDER: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-
     <title>Verre</title><h1>Verre</h1><p>The web UI has not been built yet.</p></html>";
 const DEFAULT_PORT: u16 = 47600;
 const HEARTBEAT_TIMEOUT_CLOSE_CODE: u16 = 4000;
+const MAX_CONCURRENT_PDF_STREAMS: usize = 4;
+const PDF_STREAM_CHUNK: usize = 64 * 1024;
 
 pub struct Server {
     listener: TcpListener,
@@ -55,6 +60,7 @@ struct HttpState {
     web_dir: Option<PathBuf>,
     stopping: watch::Receiver<bool>,
     starts: rpc::StartReceipts,
+    pdf_streams: Arc<Semaphore>,
     /// The app as served on the LAN listener while serving. It holds this state, so it is
     /// taken out at shutdown to break the cycle.
     lan_router: Mutex<Option<Router>>,
@@ -85,6 +91,7 @@ impl Server {
             web_dir: std::env::var_os("VERRE_WEB_DIR").map(PathBuf::from),
             stopping,
             starts: rpc::StartReceipts::default(),
+            pdf_streams: Arc::new(Semaphore::new(MAX_CONCURRENT_PDF_STREAMS)),
             lan_router: Mutex::new(None),
         });
         Ok(Self {
@@ -121,6 +128,7 @@ impl Server {
             .route("/api/auth/local", post(auth::local))
             .route("/api/auth/pair", post(auth::pair))
             .route("/api/auth/session", get(auth::session))
+            .route("/api/workspace/file", get(workspace_file))
             .route("/api/ws", get(upgrade))
             .fallback(static_ui)
             .layer(middleware::from_fn_with_state(state.clone(), check_origin))
@@ -491,6 +499,94 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
                 .home
                 .log(&format!("{transport} WebSocket {failure}"));
             return;
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct WorkspaceFileQuery {
+    #[serde(default)]
+    cwd: String,
+    path: String,
+}
+
+async fn workspace_file(
+    State(state): State<Arc<HttpState>>,
+    axum::Extension(host): axum::Extension<RequestHost>,
+    headers: HeaderMap,
+    Query(query): Query<WorkspaceFileQuery>,
+) -> Response {
+    let Some(client) = auth::bearer_client(&state, &host, &headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Ok(permit) = Arc::clone(&state.pdf_streams).try_acquire_owned() else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many concurrent PDF previews",
+        )
+            .into_response();
+    };
+    let params = verre_proto::rpc::WorkspaceFileParams {
+        cwd: query.cwd,
+        path: query.path,
+    };
+    match state.core.open_workspace_pdf(params, client.remote()).await {
+        Ok((file, size, name)) => {
+            let safe_name: String = name
+                .chars()
+                .filter(|ch| ch.is_ascii_graphic() && !matches!(ch, '"' | '\\' | ';'))
+                .collect();
+            let filename = if safe_name.is_empty() {
+                "document.pdf"
+            } else {
+                &safe_name
+            };
+            let max_bytes = size.min(crate::workspace::PDF_LIMIT as u64);
+            let reader = tokio::fs::File::from_std(file).take(max_bytes);
+            let body_stream = stream::unfold((reader, permit), |(mut reader, permit)| async move {
+                let mut buf = vec![0u8; PDF_STREAM_CHUNK];
+                match reader.read(&mut buf).await {
+                    Ok(0) => None,
+                    Ok(n) => {
+                        buf.truncate(n);
+                        Some((Ok::<Vec<u8>, io::Error>(buf), (reader, permit)))
+                    }
+                    Err(error) => Some((Err(error), (reader, permit))),
+                }
+            });
+            let mut response = Response::new(Body::from_stream(body_stream));
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/pdf"),
+            );
+            response.headers_mut().insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            );
+            if let Ok(len) = HeaderValue::from_str(&max_bytes.to_string()) {
+                response.headers_mut().insert(header::CONTENT_LENGTH, len);
+            }
+            if let Ok(disposition) =
+                HeaderValue::from_str(&format!("inline; filename=\"{filename}\""))
+            {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_DISPOSITION, disposition);
+            }
+            response
+        }
+        Err(error) => {
+            let status = match error.code {
+                ErrorCode::Unauthorized => StatusCode::FORBIDDEN,
+                ErrorCode::NotFound => StatusCode::NOT_FOUND,
+                ErrorCode::BadRequest => StatusCode::BAD_REQUEST,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            (status, error.message).into_response()
         }
     }
 }

@@ -63,6 +63,7 @@ const CODEX_REQUEST_FIELDS = {
   threadSource: "unused: analytics",
   toolOutput: "unused",
   turnTrigger: "unused: analytics",
+  useSearchMcp: "unused: follows the Codex config",
 };
 
 // The fields Verre sends or reads in each request; losing one from that request is a break.
@@ -108,6 +109,7 @@ const CLAUDE_FLAGS = {
   "--add-dir": "unused: the project folder is the workspace",
   "--agent": "unused: agents follow the Claude settings",
   "--agents": "never: zero injection",
+  "--allow-account-switch": "unused: account boundaries stay with Claude",
   "--allow-dangerously-skip-permissions": "verre",
   "--allowedTools": "unused: permissions follow the Claude settings",
   "--append-system-prompt": "never: zero injection",

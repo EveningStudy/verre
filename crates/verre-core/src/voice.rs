@@ -868,10 +868,34 @@ fn validate_url(name: &str, value: &Option<String>) -> Result<()> {
     Ok(())
 }
 
+fn escape_term_spoken(spoken: &str) -> String {
+    spoken.replace('=', "\\=")
+}
+
+/// Splits a term line on the first unescaped `=`. Only `\=` is unescaped on the spoken side so
+/// legacy replacement keys containing `=` round-trip without altering literal backslashes in
+/// existing user `terms`.
+fn split_term_line(line: &str) -> Option<(String, String)> {
+    let mut spoken = String::new();
+    let mut chars = line.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if ch == '\\' && matches!(chars.peek(), Some(&(_, '='))) {
+            chars.next();
+            spoken.push('=');
+        } else if ch == '=' {
+            let written = line[index + 1..].trim().to_owned();
+            return Some((spoken.trim().to_owned(), written));
+        } else {
+            spoken.push(ch);
+        }
+    }
+    None
+}
+
 /// Moves the spoken -> written map of older versions into `terms`.
 pub(crate) fn fold_legacy_terms(voice: &mut VoiceSettings) {
     for (spoken, written) in std::mem::take(&mut voice.replacements) {
-        let line = format!("{} = {}", spoken.trim(), written.trim());
+        let line = format!("{} = {}", escape_term_spoken(spoken.trim()), written.trim());
         if !voice.terms.contains(&line) {
             voice.terms.push(line);
         }
@@ -1242,24 +1266,24 @@ const DEVELOPER_HOTWORDS: &[&str] = &[
 ];
 
 /// The user's terms: words to favour, and spoken -> written replacements.
-struct Terms<'a> {
-    words: Vec<&'a str>,
+struct Terms {
+    words: Vec<String>,
     replacements: BTreeMap<String, String>,
 }
 
-impl<'a> Terms<'a> {
-    fn parse(lines: &'a [String]) -> Self {
+impl Terms {
+    fn parse(lines: &[String]) -> Self {
         let mut terms = Terms {
             words: Vec::new(),
             replacements: BTreeMap::new(),
         };
         for line in lines {
-            let (spoken, written) = match line.split_once('=') {
-                Some((spoken, written)) => (spoken.trim(), written.trim()),
-                None => ("", line.trim()),
+            let (spoken, written) = match split_term_line(line) {
+                Some((spoken, written)) => (spoken, written),
+                None => (String::new(), line.trim().to_owned()),
             };
             if !spoken.is_empty() {
-                terms.replacements.insert(spoken.into(), written.into());
+                terms.replacements.insert(spoken, written.clone());
             }
             if !written.is_empty() {
                 terms.words.push(written);
@@ -1277,7 +1301,8 @@ fn model_hotwords(files: &ModelFiles, settings: &VoiceSettings) -> String {
     let terms = Terms::parse(&settings.terms);
     let user = terms
         .words
-        .into_iter()
+        .iter()
+        .map(String::as_str)
         .filter(|word| word.len() <= 96 && !word.contains([',', '\r', '\n', '\0']))
         .take(48);
     unique_words(user.chain(defaults.iter().copied())).join(",")
@@ -1368,7 +1393,13 @@ fn cleanup_prompt(settings: &VoiceSettings, terms: &Terms) -> String {
     } else {
         &[]
     };
-    let spellings = unique_words(terms.words.iter().copied().chain(defaults.iter().copied()));
+    let spellings = unique_words(
+        terms
+            .words
+            .iter()
+            .map(String::as_str)
+            .chain(defaults.iter().copied()),
+    );
     if !spellings.is_empty() {
         prompt.push_str("\nSpell these terms exactly like this: ");
         prompt.push_str(&spellings.join(", "));
@@ -1950,18 +1981,30 @@ mod tests {
         );
 
         let mut voice: VoiceSettings = serde_json::from_value(serde_json::json!({
-            "terms": ["Kiro"],
-            "replacements": { "维尔": "Verre" },
+            "terms": ["Kiro", "C:\\\\foo = bar"],
+            "replacements": { "维尔": "Verre", "a = b": "c = d" },
         }))
         .unwrap();
         assert!(voice.developer_terms);
         fold_legacy_terms(&mut voice);
-        assert_eq!(voice.terms, ["Kiro", "维尔 = Verre"]);
         assert!(voice.replacements.is_empty());
         assert!(serde_json::to_value(&voice)
             .unwrap()
             .get("replacements")
             .is_none());
+        let migrated = Terms::parse(&voice.terms);
+        assert_eq!(
+            migrated.replacements.get("维尔").map(String::as_str),
+            Some("Verre")
+        );
+        assert_eq!(
+            migrated.replacements.get("a = b").map(String::as_str),
+            Some("c = d")
+        );
+        assert_eq!(
+            migrated.replacements.get("C:\\\\foo").map(String::as_str),
+            Some("bar")
+        );
     }
 
     #[test]

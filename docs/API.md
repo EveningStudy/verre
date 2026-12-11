@@ -8,6 +8,7 @@ Types are defined in `crates/verre-proto` and generated for TypeScript into `app
 - `POST /api/auth/local` `{ "token": "..." }` -> `AuthSession`. Loopback only; used by the desktop window and by `verre serve`'s printed link, which carry the local token in the URL fragment (`/#token=...`); the page removes it from the address bar.
 - `POST /api/auth/pair` `{ "code": "...", "deviceName": "...", "proposedSession": "..." }` -> `AuthSession` for a new or recovered device. `proposedSession` is optional. Clients that supply it must use cryptographically random 16-byte and 32-byte values for the ID and secret, respectively, written as lowercase hexadecimal and separated by a dot. Keep it private like any session credential. Clients that omit it receive a server-generated session.
 - `GET /api/auth/session` with `Authorization: Bearer <session>` -> `200 { "authenticated": true, "remoteClient": bool }` or `401`.
+- `GET /api/workspace/file?cwd=...&path=...` with `Authorization: Bearer <session>` -> streams a validated PDF file (up to 16 MiB, `%PDF-` header checked) with `Content-Type: application/pdf` and `Cache-Control: private, no-store`. Enforces the same known-project root and no-link rules as `workspace.readFile` for paired devices.
 - `GET /api/ws` -> WebSocket, JSON text frames:
   - request `{ "id": 1, "method": "threads.list", "params": { ... } }`
   - response `{ "id": 1, "result": { ... } }` or `{ "id": 1, "error": { "code": "not_found", "message": "..." } }`
@@ -48,6 +49,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `threads.start` | `ThreadStartParams` | `ThreadResult` | Creates the native session, sends the first message, subscribes. |
 | `threads.fork` | `ThreadForkParams` | `ThreadResult` | Forks an idle native session and subscribes to the new one. The new session reports its own effective options. A checkpoint requires native support. |
 | `threads.send` | `ThreadSendParams` | `Empty` | Resumes the native session if needed. During a running turn: steers when the agent supports it, otherwise queues. |
+| `threads.cancelQueued` | `ThreadQueueCancelParams` | `ThreadQueueCancelResult` | Removes a queued message if it has not already started and returns it in `cancelled`. |
 | `threads.interrupt` | `ThreadIdParams` | `Empty` | |
 | `threads.setOption` | `ThreadSetOptionParams` | `OptionsResult` | Model, mode, thinking level, ... |
 | `threads.respond` | `ThreadRespondParams` | `Empty` | Answers a permission request or question. |
@@ -64,7 +66,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `fs.find` | `FsFindParams` | `FsFindResult` | Read-only file mentions. File-name matches rank first. Inside a Git repository hidden entries are listed and `.gitignore` decides what is left out; elsewhere hidden entries are skipped. `.git` is never listed, and a search stops after 100,000 entries that pass those rules. Remote clients are limited to known project roots. |
 | `workspace.gitStatus` | `WorkspacePathParams` | `GitStatusResult` | Read-only Git branch and changed-file summary (`--no-optional-locks`). Remote clients are limited to known project roots. |
 | `workspace.gitDiff` | `GitDiffParams` | `GitDiffResult` | Read-only Git diff for one changed file. Remote clients are limited to known project roots. |
-| `workspace.readFile` | `WorkspaceFileParams` | `WorkspaceFileResult` | Read-only preview of a regular file. A folder returns content `directory`: the desktop opens it in the file manager, and paired devices say it is a folder. UTF-8 source (including SVG) is capped at 256 KiB. Supported raster images are capped at 4 MiB. Remote clients supply a known workspace and relative file path and receive relative paths. On desktop, an empty `cwd` allows an absolute or `~`-expanded path. |
+| `workspace.readFile` | `WorkspaceFileParams` | `WorkspaceFileResult` | Read-only preview of a regular file. A folder returns content `directory`: the desktop opens it in the file manager, and paired devices say it is a folder. UTF-8 source (including SVG) is capped at 256 KiB. Supported raster images are capped at 4 MiB. Valid PDF files up to 16 MiB return content `pdf`, which clients stream via `GET /api/workspace/file`. Remote clients supply a known workspace and relative file path (with no symlinks or junctions) and receive relative paths. On desktop, an empty `cwd` allows an absolute or `~`-expanded path. |
 | `workspace.worktrees` | `WorkspacePathParams` | `WorktreesResult` | Read-only list of registered Git worktrees. Remote clients are limited to known project roots for the requested checkout. |
 | `workspace.openExternal` | `OpenExternalParams` | `Empty` | Desktop local client only. Opens a workspace folder, terminal, or file in the user's configured external app. |
 | `app.notify` | `NotifyParams` | `Empty` | Desktop local client only. Requests a native OS desktop notification when enabled in settings. |

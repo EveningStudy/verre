@@ -743,18 +743,25 @@ pub(super) async fn pair(
     }
 }
 
+pub(super) fn bearer_client(
+    state: &HttpState,
+    host: &RequestHost,
+    headers: &HeaderMap,
+) -> Option<Client> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .and_then(|(_, token)| state.auth.client(state, token, host))
+}
+
 pub(super) async fn session(
     State(state): State<std::sync::Arc<HttpState>>,
     axum::Extension(host): axum::Extension<RequestHost>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(client) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split_once(' '))
-        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-        .and_then(|(_, token)| state.auth.client(&state, token, &host))
-    else {
+    let Some(client) = bearer_client(&state, &host, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     with_no_store(

@@ -357,10 +357,11 @@ async fn call(
         }
         "threads.cancelQueued" => {
             let params: ThreadQueueCancelParams = parse(params)?;
-            core.thread(&params.thread_id)
+            let cancelled = core
+                .thread(&params.thread_id)
                 .await?
                 .cancel_queued(&params.queue_id);
-            empty()
+            output(ThreadQueueCancelResult { cancelled })
         }
         "threads.interrupt" => {
             let params: ThreadIdParams = parse(params)?;
@@ -421,9 +422,10 @@ async fn call(
             if client.remote() {
                 let path = remote_path(state, &path)?;
                 let roots = core.projects()?;
-                let mut result = tokio::task::spawn_blocking(move || files::list(&path))
-                    .await
-                    .map_err(internal)??;
+                let mut result =
+                    tokio::task::spawn_blocking(move || files::list_with_options(&path, false))
+                        .await
+                        .map_err(internal)??;
                 if result
                     .parent
                     .as_ref()

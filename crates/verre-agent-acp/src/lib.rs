@@ -378,8 +378,13 @@ impl AcpAgent {
         runtime.connection.observe_auth("session/load", &reply);
         if let Err(error) = reply {
             runtime.connection.unregister(native_id);
-            return Err(session_error(error, &self.id, native_id));
+            let error = session_error(error, &self.id, native_id);
+            if error.code == ErrorCode::NotFound {
+                self.refused.lock().unwrap().insert(native_id.to_owned());
+            }
+            return Err(error);
         }
+        self.refused.lock().unwrap().remove(native_id);
         runtime.close_session(native_id).await;
         let result = transcript.lock().unwrap().take().unwrap_or_default();
         Ok(result)

@@ -1,6 +1,6 @@
 use std::{
-    fs,
-    path::{Path, PathBuf},
+    fs, io,
+    path::{Component, Path, PathBuf},
 };
 
 use ignore::WalkBuilder;
@@ -8,6 +8,114 @@ use verre_agent_api::Result;
 use verre_proto::rpc::{FsEntry, FsFindParams, FsFindResult, FsListResult};
 
 use crate::{bad_request, internal, page_limit};
+
+/// Whether `path` itself is a symlink or (on Windows) a reparse point such as a directory junction.
+/// Checks the entry without following it, so a link to a network share never triggers network I/O.
+pub(crate) fn is_link_or_reparse(path: &Path) -> io::Result<bool> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Walks every path segment beneath `root` leading to `target` without following symlinks or
+/// Windows directory junctions, rejecting the request before any operation can follow a link to a
+/// network share or outside the workspace. Returns the lexically flattened path so later calls
+/// never traverse a skipped `link/..` segment either.
+pub(crate) fn reject_links_under(root: &Path, target: &Path) -> Result<PathBuf> {
+    let root_parts = lexical(root).ok_or_else(|| bad_request("Invalid root path"))?;
+    let target_parts = lexical(target).ok_or_else(|| bad_request("Invalid target path"))?;
+    if !target_parts.starts_with(&root_parts) {
+        return Err(bad_request("Path is outside the workspace"));
+    }
+    let mut cur = flatten_lexical(root);
+    if is_link_or_reparse(&cur).unwrap_or(true) {
+        return Err(bad_request(
+            "Symbolic links and directory junctions cannot be accessed remotely",
+        ));
+    }
+    let prefix_len = root_parts.len();
+    let mut depth = 0usize;
+    let mut root_depth = 0usize;
+    let mut normalized_rel: Vec<std::ffi::OsString> = Vec::new();
+    for component in target.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => {
+                depth += 1;
+                root_depth = depth;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if depth > root_depth {
+                    depth -= 1;
+                    if depth >= prefix_len {
+                        normalized_rel.pop();
+                    }
+                }
+            }
+            Component::Normal(name) => {
+                if depth >= prefix_len {
+                    normalized_rel.push(name.to_os_string());
+                }
+                depth += 1;
+            }
+        }
+    }
+    for segment in normalized_rel {
+        cur.push(segment);
+        match is_link_or_reparse(&cur) {
+            Ok(true) => {
+                return Err(bad_request(
+                    "Symbolic links and directory junctions cannot be accessed remotely",
+                ));
+            }
+            Ok(false) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(_) => {
+                return Err(bad_request("Path cannot be inspected"));
+            }
+        }
+    }
+    Ok(cur)
+}
+
+fn flatten_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    let mut normal_depth = 0usize;
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => {
+                out.push(prefix.as_os_str());
+                normal_depth = 0;
+            }
+            Component::RootDir => {
+                out.push(component.as_os_str());
+                normal_depth = 0;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if normal_depth > 0 {
+                    out.pop();
+                    normal_depth -= 1;
+                }
+            }
+            Component::Normal(name) => {
+                out.push(name);
+                normal_depth += 1;
+            }
+        }
+    }
+    out
+}
 
 pub(crate) fn normalize(path: &Path) -> PathBuf {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
@@ -90,6 +198,10 @@ pub(crate) fn directory(path: &Path) -> Result<PathBuf> {
 }
 
 pub fn list(path: &Path) -> Result<FsListResult> {
+    list_with_options(path, true)
+}
+
+pub fn list_with_options(path: &Path, follow_links: bool) -> Result<FsListResult> {
     #[cfg(windows)]
     if path.as_os_str().is_empty() {
         return Ok(FsListResult {
@@ -110,10 +222,17 @@ pub fn list(path: &Path) -> Result<FsListResult> {
     let mut entries = Vec::new();
     for entry in fs::read_dir(&path).map_err(internal)? {
         let entry = entry.map_err(internal)?;
+        let entry_path = entry.path();
+        let is_dir = if follow_links {
+            entry_path.is_dir()
+        } else {
+            let link = is_link_or_reparse(&entry_path).unwrap_or(true);
+            !link && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        };
         entries.push(FsEntry {
             name: entry.file_name().to_string_lossy().into_owned(),
-            path: entry.path().to_string_lossy().into_owned(),
-            is_dir: entry.path().is_dir(),
+            path: entry_path.to_string_lossy().into_owned(),
+            is_dir,
         });
     }
     entries
@@ -281,4 +400,46 @@ fn lexical_paths_compare_as_written() {
         assert_eq!(lexical(Path::new("/../..")), lexical(Path::new("/")));
     }
     assert!(lexical(Path::new("relative/path")).is_none());
+}
+
+#[test]
+fn reject_links_under_blocks_directory_links_and_flattens_parent_segments() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = normalize(temp.path()).join("proj");
+    let sub = root.join("sub");
+    let outside = normalize(temp.path()).join("outside");
+    fs::create_dir_all(&sub).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+
+    assert_eq!(
+        reject_links_under(&root, &root.join("sub")).unwrap(),
+        root.join("sub")
+    );
+    assert_eq!(
+        reject_links_under(&root, &root.join("sub").join("..").join("sub")).unwrap(),
+        root.join("sub")
+    );
+    assert!(reject_links_under(&root, &outside).is_err());
+
+    let link = root.join("linked");
+    #[cfg(windows)]
+    let created = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&outside)
+        .output()
+        .is_ok_and(|out| out.status.success());
+    #[cfg(unix)]
+    let created = std::os::unix::fs::symlink(&outside, &link).is_ok();
+    if created {
+        assert!(reject_links_under(&root, &link).is_err());
+        assert!(reject_links_under(&root, &link.join("nested.txt")).is_err());
+        let listed = list_with_options(&root, false).unwrap();
+        let entry = listed
+            .entries
+            .iter()
+            .find(|entry| entry.name == "linked")
+            .unwrap();
+        assert!(!entry.is_dir);
+    }
 }

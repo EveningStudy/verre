@@ -148,17 +148,14 @@ impl Projection {
                                 || end.is_none_or(|end| end.saturating_sub(start) >= LAUNCH_MIN_RUN)
                         });
                     if allow_bare || !ids.is_empty() || shell.is_some() || launch {
-                        let cwd = terminal
+                        let raw_cwd = terminal
                             .and_then(|(_, cwd)| cwd)
                             .or_else(|| {
                                 string(input, &["cwd", "workdir", "workingDirectory", "Cwd"])
                             })
-                            .or(summary.cwd.as_deref())
-                            .map(|path| {
-                                files::normalize(Path::new(path))
-                                    .to_string_lossy()
-                                    .into_owned()
-                            });
+                            .or(summary.cwd.as_deref());
+                        let cwd = raw_cwd
+                            .and_then(|path| normalize_call_cwd(path, summary.cwd.as_deref()));
                         if allow_bare {
                             for child in native_children
                                 .and_then(|children| children.get(&tool.call_id))
@@ -722,9 +719,132 @@ fn stdin(command: &str, cwd: Option<&str>) -> Option<String> {
     Some(text)
 }
 
+/// Normalizes a working directory reported in tool call evidence without ever joining relative or
+/// `file:` URI strings onto Verre's own process current directory.
+fn normalize_call_cwd(raw: &str, fallback_cwd: Option<&str>) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let decoded = decode_file_uri(trimmed).unwrap_or_else(|| trimmed.to_owned());
+    let path = Path::new(&decoded);
+    if path.is_absolute() {
+        return Some(files::normalize(path).to_string_lossy().into_owned());
+    }
+    if decoded.contains("://")
+        || path.components().any(|part| {
+            matches!(
+                part,
+                std::path::Component::Prefix(_) | std::path::Component::RootDir
+            )
+        })
+    {
+        return None;
+    }
+    let base = fallback_cwd
+        .map(str::trim)
+        .filter(|base| !base.is_empty())
+        .map(|base| decode_file_uri(base).unwrap_or_else(|| base.to_owned()))
+        .filter(|base| Path::new(base).is_absolute())?;
+    let joined = Path::new(&base).join(path);
+    Some(files::normalize(&joined).to_string_lossy().into_owned())
+}
+
+fn decode_file_uri(raw: &str) -> Option<String> {
+    let rest = raw
+        .strip_prefix("file:")
+        .or_else(|| raw.strip_prefix("FILE:"))?;
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let mut path = if let Some(after) = rest.strip_prefix("//") {
+        let slash = after.find(['/', '\\'])?;
+        let host = &after[..slash];
+        let tail = &after[slash..];
+        if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
+            tail.to_owned()
+        } else {
+            format!("//{host}{tail}")
+        }
+    } else {
+        rest.to_owned()
+    };
+    path = percent_decode_path(&path);
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3
+        && matches!(bytes[0], b'/' | b'\\')
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+    {
+        path.remove(0);
+    }
+    if cfg!(windows) && (path.starts_with("//") || path.as_bytes().get(1) == Some(&b':')) {
+        path = path.replace('/', "\\");
+    }
+    (!path.is_empty()).then_some(path)
+}
+
+fn percent_decode_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
+}
+
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalizes_file_uri_and_relative_call_cwds_without_process_cwd() {
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                normalize_call_cwd(r"file:\C:\Users\demo\My%20Repo", None).as_deref(),
+                Some(r"C:\Users\demo\My Repo")
+            );
+            assert_eq!(
+                normalize_call_cwd("file:///C:/Users/demo/repo", None).as_deref(),
+                Some(r"C:\Users\demo\repo")
+            );
+            assert_eq!(
+                normalize_call_cwd("sub", Some(r"C:\Users\demo")).as_deref(),
+                Some(r"C:\Users\demo\sub")
+            );
+            assert_eq!(normalize_call_cwd("C:sub", Some(r"D:\base")), None);
+        }
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                normalize_call_cwd("file:///home/demo/my%20repo", None).as_deref(),
+                Some("/home/demo/my repo")
+            );
+            assert_eq!(
+                normalize_call_cwd("sub", Some("/home/demo")).as_deref(),
+                Some("/home/demo/sub")
+            );
+        }
+        assert_eq!(normalize_call_cwd("relative/only", None), None);
+        assert_eq!(normalize_call_cwd("https://example.com/repo", None), None);
+    }
 
     fn child(agent: &str) -> ThreadSummary {
         ThreadSummary {

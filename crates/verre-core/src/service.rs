@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
     path::Path,
     sync::{
@@ -55,6 +55,7 @@ pub struct Core {
     voice: VoiceManager,
     storage_change: Mutex<()>,
     pub(crate) idle_options: std::sync::Mutex<crate::sessions::IdleOptionReads>,
+    agent_config_epochs: std::sync::Mutex<HashMap<String, u64>>,
     updater: RwLock<Arc<dyn UpdateDriver>>,
     pub home: Home,
 }
@@ -126,8 +127,18 @@ impl Core {
             voice: VoiceManager::default(),
             storage_change: Mutex::new(()),
             idle_options: Default::default(),
+            agent_config_epochs: Default::default(),
             updater: RwLock::new(Arc::new(GithubReleasesUpdater)),
         })
+    }
+
+    pub(crate) fn agent_config_epoch(&self, agent_id: &str) -> u64 {
+        self.agent_config_epochs
+            .lock()
+            .unwrap()
+            .get(agent_id)
+            .copied()
+            .unwrap_or(0)
     }
 
     pub(crate) fn is_shutting_down(&self) -> bool {
@@ -228,6 +239,27 @@ impl Core {
                 Some(files::directory(Path::new(raw_cwd))?)
             };
             workspace::read_file(cwd.as_deref(), &params.path, remote)
+        })
+        .await
+        .map_err(internal)?
+    }
+
+    pub(crate) async fn open_workspace_pdf(
+        &self,
+        params: WorkspaceFileParams,
+        remote: bool,
+    ) -> Result<(std::fs::File, u64, String)> {
+        let projects = remote.then(|| self.projects()).transpose()?;
+        tokio::task::spawn_blocking(move || {
+            let raw_cwd = params.cwd.trim();
+            let cwd = if let Some(projects) = projects {
+                Some(project_directory(Path::new(raw_cwd), &projects)?)
+            } else if raw_cwd.is_empty() {
+                None
+            } else {
+                Some(files::directory(Path::new(raw_cwd))?)
+            };
+            workspace::open_pdf(cwd.as_deref(), &params.path, remote)
         })
         .await
         .map_err(internal)?
@@ -852,6 +884,7 @@ impl Core {
         params: AgentOptionsParams,
     ) -> Result<AgentOptionsResult> {
         self.check_agent_enabled(&params.agent_id)?;
+        let epoch = self.agent_config_epoch(&params.agent_id);
         let registry = self.registry();
         let agent = registry.get(&params.agent_id)?;
         let cwd = match params
@@ -942,8 +975,14 @@ impl Core {
             needs_session: false,
         };
         normalize_agent_options(agent.id(), &mut result.options);
-        self.home
-            .change_state(|state| state.options.insert(key, result.clone()))?;
+        {
+            let epochs = self.agent_config_epochs.lock().unwrap();
+            let current = epochs.get(agent.id()).copied().unwrap_or(0);
+            if current == epoch {
+                self.home
+                    .change_state(|state| state.options.insert(key, result.clone()))?;
+            }
+        }
         Ok(result)
     }
 
@@ -1127,6 +1166,23 @@ impl Core {
         if let Some((next, retired)) = replacement {
             let prior_agents = self.detection.read().unwrap().agents.clone();
             retired.retire();
+            {
+                let mut epochs = self.agent_config_epochs.lock().unwrap();
+                for agent_id in &reconfigured {
+                    *epochs.entry(agent_id.clone()).or_default() += 1;
+                }
+                self.home.change_state(|state| {
+                    state.options.retain(|key, _| {
+                        option_key_agent(key).is_none_or(|agent| !reconfigured.contains(&agent))
+                    })
+                })?;
+            }
+            {
+                let mut reads = self.idle_options.lock().unwrap();
+                reads
+                    .retry
+                    .retain(|(agent_id, _), _| !reconfigured.contains(agent_id));
+            }
             *self.registry.write().unwrap() = Arc::new(next);
             {
                 let mut detection = self.detection.write().unwrap();
@@ -1137,11 +1193,6 @@ impl Core {
                 };
             }
             self.registry_changed.send_replace(());
-            self.home.change_state(|state| {
-                state.options.retain(|key, _| {
-                    option_key_agent(key).is_none_or(|agent| !reconfigured.contains(&agent))
-                })
-            })?;
             tokio::spawn(async move { retired.shutdown().await });
             drop(refresh);
             self.agents(true).await;
@@ -1914,7 +1965,9 @@ pub(crate) fn in_project(path: &Path, projects: &[Project]) -> bool {
         return false;
     };
     projects.iter().any(|project| {
-        std::fs::canonicalize(&project.path).is_ok_and(|root| path.starts_with(root))
+        let root_path = Path::new(&project.path);
+        !files::is_link_or_reparse(root_path).unwrap_or(true)
+            && std::fs::canonicalize(root_path).is_ok_and(|root| path.starts_with(root))
     })
 }
 
@@ -1937,12 +1990,19 @@ fn outside_projects() -> AgentError {
 /// share, never touches the file system; links are then resolved and checked again.
 pub(crate) fn project_directory(path: &Path, projects: &[Project]) -> Result<std::path::PathBuf> {
     let written = files::lexical(path).ok_or_else(outside_projects)?;
-    if !projects.iter().any(|project| {
-        files::lexical(Path::new(&project.path)).is_some_and(|root| written.starts_with(&root))
-    }) {
-        return Err(outside_projects());
-    }
-    let path = files::directory(path).map_err(|_| outside_projects())?;
+    let root = projects
+        .iter()
+        .filter_map(|project| {
+            let root_parts = files::lexical(Path::new(&project.path))?;
+            written
+                .starts_with(&root_parts)
+                .then_some((root_parts.len(), Path::new(&project.path)))
+        })
+        .max_by_key(|(len, _)| *len)
+        .map(|(_, root)| root)
+        .ok_or_else(outside_projects)?;
+    let safe_path = files::reject_links_under(root, path).map_err(|_| outside_projects())?;
+    let path = files::directory(&safe_path).map_err(|_| outside_projects())?;
     check_project_path(&path, projects)?;
     Ok(path)
 }

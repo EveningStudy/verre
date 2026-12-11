@@ -27,13 +27,15 @@ const IDLE_OPTIONS_RETRY_MAX: Duration = Duration::from_secs(30 * 60);
 
 /// Option reads for idle threads in progress, and when an agent may be asked again after one
 /// failed.
-/// An agent and the folder its options are read for.
-type OptionsFor = (String, Option<String>);
+/// An agent, folder, and config epoch its idle options are read for.
+type OptionsFor = (String, Option<String>, u64);
+/// Backoff key for idle option reads: `(agent_id, model_value)`. `None` tracks the default read.
+type RetryFor = (String, Option<String>);
 
 #[derive(Default)]
 pub(crate) struct IdleOptionReads {
     waiting: HashMap<OptionsFor, Vec<(Arc<Thread>, ThreadSummary)>>,
-    retry: HashMap<String, (Instant, Duration)>,
+    pub(crate) retry: HashMap<RetryFor, (Instant, Duration)>,
 }
 static NEXT_FAILURE: AtomicU64 = AtomicU64::new(0);
 
@@ -225,12 +227,14 @@ impl Core {
             return;
         }
         let cwd = summary.cwd.clone().filter(|cwd| Path::new(cwd).is_dir());
-        let key = (summary.agent_id.clone(), cwd.clone());
+        let epoch = self.agent_config_epoch(&summary.agent_id);
+        let key = (summary.agent_id.clone(), cwd.clone(), epoch);
+        let default_retry_key = (summary.agent_id.clone(), None);
         {
             let mut reads = self.idle_options.lock().unwrap();
             if reads
                 .retry
-                .get(&summary.agent_id)
+                .get(&default_retry_key)
                 .is_some_and(|(at, _)| Instant::now() < *at)
             {
                 return;
@@ -246,6 +250,26 @@ impl Core {
         let core = self.clone();
         let summary = summary.clone();
         tokio::spawn(async move {
+            let record_backoff = |retry_key: RetryFor, ok: bool| {
+                // Check config epoch before acquiring `idle_options` to keep lock ordering single-directional.
+                if core.agent_config_epoch(&summary.agent_id) != epoch {
+                    return;
+                }
+                let mut reads = core.idle_options.lock().unwrap();
+                if ok {
+                    reads.retry.remove(&retry_key);
+                } else {
+                    let delay = reads
+                        .retry
+                        .get(&retry_key)
+                        .map_or(IDLE_OPTIONS_RETRY, |(_, delay)| {
+                            (*delay * 2).min(IDLE_OPTIONS_RETRY_MAX)
+                        });
+                    reads
+                        .retry
+                        .insert(retry_key, (Instant::now() + delay, delay));
+                }
+            };
             let read = |selected: Option<BTreeMap<String, String>>| {
                 core.agent_options(AgentOptionsParams {
                     agent_id: summary.agent_id.clone(),
@@ -255,7 +279,7 @@ impl Core {
                 })
             };
             let result = read(None).await;
-            let mut failed = result.is_err();
+            record_backoff((summary.agent_id.clone(), None), result.is_ok());
             // Choices such as effort depend on the model, so each waiting thread's own model is
             // read too, including those of threads that join while the reads run.
             let model = result.as_ref().ok().and_then(|defaults| {
@@ -269,6 +293,7 @@ impl Core {
             let waiting = loop {
                 let models = {
                     let mut reads = core.idle_options.lock().unwrap();
+                    let now = Instant::now();
                     let models: BTreeSet<_> = model
                         .iter()
                         .flat_map(|option| {
@@ -292,37 +317,29 @@ impl Core {
                                             .choices
                                             .iter()
                                             .any(|choice| &choice.value == model)
+                                        && !reads
+                                            .retry
+                                            .get(&(summary.agent_id.clone(), Some(model.clone())))
+                                            .is_some_and(|(at, _)| now < *at)
                                 })
                                 .map(|model| (option.id.clone(), model))
                         })
                         .filter(|choice| !asked.contains(choice))
                         .collect();
                     if models.is_empty() {
-                        if !failed {
-                            reads.retry.remove(&summary.agent_id);
-                        } else {
-                            let delay = reads
-                                .retry
-                                .get(&summary.agent_id)
-                                .map_or(IDLE_OPTIONS_RETRY, |(_, delay)| {
-                                    (*delay * 2).min(IDLE_OPTIONS_RETRY_MAX)
-                                });
-                            reads
-                                .retry
-                                .insert(summary.agent_id.clone(), (Instant::now() + delay, delay));
-                        }
                         break reads.waiting.remove(&key).unwrap_or_default();
                     }
                     models
                 };
                 for (id, value) in models {
-                    failed |= read(Some(BTreeMap::from([(id.clone(), value.clone())])))
+                    let ok = read(Some(BTreeMap::from([(id.clone(), value.clone())])))
                         .await
-                        .is_err();
+                        .is_ok();
+                    record_backoff((summary.agent_id.clone(), Some(value.clone())), ok);
                     asked.insert((id, value));
                 }
             };
-            if result.is_ok() {
+            if result.is_ok() && core.agent_config_epoch(&summary.agent_id) == epoch {
                 for (thread, summary) in waiting {
                     let (cached, from) = core.cached_thread_options(&summary);
                     if from != CachedOptions::Own {
@@ -349,9 +366,9 @@ impl Core {
             summary.source = ThreadSource::Unknown;
             summary
         });
-        let transcript = self
+        let (transcript, became_read_only) = self
             .user_agent_call_on(&registry, agent_id, || {
-                self.read_history_for_view(&agent, &summary)
+                self.read_history_for_view(&agent, &summary, !unknown)
             })
             .await?;
         let (cached, _) = self.cached_thread_options(&summary);
@@ -359,7 +376,9 @@ impl Core {
         state.options = cached.options;
         state.commands = cached.commands;
         state.set_children(self.store.children(id)?);
-        if unknown && !matches!(agent_id, "claude" | "codex") {
+        if became_read_only {
+            state.summary.resumable = false;
+        } else if unknown && !matches!(agent_id, "claude" | "codex") {
             state.summary.resumable = self.agent_info(agent_id).await?.capabilities.resume;
         }
         if transcript
@@ -374,9 +393,16 @@ impl Core {
         }
         state.merge_history_usage(transcript.usage);
         state.update_status();
+        let read_only_summary = became_read_only.then(|| state.summary.clone());
         let candidate = Arc::new(Thread::new(self, state));
-        let thread = self.sessions.insert(candidate);
-        thread.refresh_listing();
+        let thread = self.sessions.insert(Arc::clone(&candidate));
+        if Arc::ptr_eq(&thread, &candidate) {
+            if let Some(updated) = read_only_summary {
+                self.thread_changed(updated);
+            } else {
+                thread.refresh_listing();
+            }
+        }
         Ok(thread)
     }
 
@@ -1396,17 +1422,14 @@ impl Thread {
         }
     }
 
-    pub(crate) fn cancel_queued(&self, queue_id: &str) -> bool {
+    pub(crate) fn cancel_queued(&self, queue_id: &str) -> Option<QueuedMessage> {
         let core = self.core();
         let mut state = self.state.lock().unwrap();
-        let before = state.queue.len();
-        state.queue.retain(|entry| entry.id != queue_id);
-        let removed = state.queue.len() != before;
-        if removed {
-            let messages = state.queue.iter().cloned().collect();
-            state.emit(&core, ThreadEvent::Queue { messages });
-        }
-        removed
+        let index = state.queue.iter().position(|entry| entry.id == queue_id)?;
+        let cancelled = state.queue.remove(index)?;
+        let messages = state.queue.iter().cloned().collect();
+        state.emit(&core, ThreadEvent::Queue { messages });
+        Some(cancelled)
     }
 
     pub(crate) async fn interrupt(&self) -> Result<()> {

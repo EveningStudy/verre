@@ -71,6 +71,13 @@ impl PresenceGuard {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PresenceSnapshot {
+    pub(crate) visible: bool,
+    pub(crate) returned_at: Option<Instant>,
+    pub(crate) has_open: bool,
+}
+
 impl Presence {
     /// Returns true when this makes the first client visible after none were.
     pub(crate) fn set(&self, id: u64, visible: bool) -> bool {
@@ -113,11 +120,13 @@ impl Presence {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn any_visible(&self) -> bool {
         self.inner.lock().unwrap().any_on_screen(Instant::now())
     }
 
     /// Whether a client on screen has a thread of this agent open.
+    #[cfg(test)]
     pub(crate) fn agent_open(&self, agent_id: &str) -> bool {
         let now = Instant::now();
         let prefix = format!("{agent_id}:");
@@ -137,8 +146,26 @@ impl Presence {
     }
 
     /// When a client last came on screen while none was.
+    #[cfg(test)]
     pub(crate) fn returned_at(&self) -> Option<Instant> {
         self.inner.lock().unwrap().returned_at
+    }
+
+    /// Reads visibility, the latest return timestamp and whether `agent_id` has an open thread
+    /// under a single lock and clock reading.
+    pub(crate) fn snapshot(&self, agent_id: &str) -> PresenceSnapshot {
+        let now = Instant::now();
+        let prefix = format!("{agent_id}:");
+        let inner = self.inner.lock().unwrap();
+        let visible = inner.any_on_screen(now);
+        let has_open = inner.clients.values().any(|client| {
+            client.may_be_on_screen(now) && client.open.iter().any(|id| id.starts_with(&prefix))
+        });
+        PresenceSnapshot {
+            visible,
+            returned_at: inner.returned_at,
+            has_open,
+        }
     }
 }
 
@@ -270,5 +297,8 @@ mod tests {
         presence.set_open(1, &["kiro:a".to_owned()]);
         assert!(presence.any_visible());
         assert!(!presence.agent_open("kiro"));
+        let snap = presence.snapshot("kiro");
+        assert!(snap.visible);
+        assert!(!snap.has_open);
     }
 }
