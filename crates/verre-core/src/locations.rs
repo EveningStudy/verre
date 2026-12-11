@@ -345,10 +345,10 @@ pub(crate) fn settle_voice_move(home: &Home) -> Result<()> {
     };
     let dir = (record.to != home.default_dir("voice")).then(|| record.to.clone());
     if !record.committed {
-        if same(&record.to, record.staging_born).map_err(internal)? {
+        if !record.staging.exists() && same(&record.to, record.staging_born).map_err(internal)? {
             record.committed = true;
             home.commit_voice_move(dir, record.clone())?;
-        } else if same(&record.to, record.from_born).map_err(internal)?
+        } else if !record.from.exists() && same(&record.to, record.from_born).map_err(internal)?
             || (record.from_born.is_none()
                 && entries(&record.from).map_err(internal)?.is_none()
                 && entries(&record.to).map_err(internal)? == Some(true))
