@@ -13,18 +13,17 @@ use crate::{bad_request, internal, page_limit};
 /// Checks the entry without following it, so a link to a network share never triggers network I/O.
 pub(crate) fn is_link_or_reparse(path: &Path) -> io::Result<bool> {
     let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() {
-        return Ok(true);
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Ok(true);
-        }
+        Ok(meta.file_type().is_symlink()
+            || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
     }
-    Ok(false)
+    #[cfg(not(windows))]
+    {
+        Ok(meta.file_type().is_symlink())
+    }
 }
 
 /// Walks every path segment beneath `root` leading to `target` without following symlinks or
