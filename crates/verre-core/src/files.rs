@@ -73,9 +73,26 @@ pub(crate) fn reject_links_under(root: &Path, target: &Path) -> Result<PathBuf> 
         cur.push(segment);
         match is_link_or_reparse(&cur) {
             Ok(true) => {
-                return Err(bad_request(
-                    "Symbolic links and directory junctions cannot be accessed remotely",
-                ));
+                // Read the link target without traversing it (no network I/O) and allow only
+                // links whose lexical target stays inside `root`.
+                let Ok(link_target) = fs::read_link(&cur) else {
+                    return Err(bad_request(
+                        "Symbolic links and directory junctions cannot be accessed remotely",
+                    ));
+                };
+                let resolved_target = if link_target.is_absolute() {
+                    link_target
+                } else {
+                    cur.parent()
+                        .map_or(link_target.clone(), |p| p.join(&link_target))
+                };
+                let stays_inside =
+                    lexical(&resolved_target).is_some_and(|parts| parts.starts_with(&root_parts));
+                if !stays_inside {
+                    return Err(bad_request(
+                        "Symbolic links and directory junctions cannot be accessed remotely",
+                    ));
+                }
             }
             Ok(false) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => break,
