@@ -1567,7 +1567,9 @@ mod tests {
         let inv = inventory(root.path()).unwrap();
         let entry = &inv.files[id];
         assert_eq!(entry.paths, vec![file1.clone(), file2.clone()]);
-        assert!(entry.mark.contains(&file2.display().to_string()));
+        assert!(entry
+            .mark
+            .contains(&crate::files::normalize(&file2).display().to_string()));
         assert!(entry.mark.contains(":split"));
 
         let transcript = fallback(root.path(), id).unwrap().unwrap();
@@ -1661,7 +1663,12 @@ mod tests {
     fn merges_rollout_segments_across_archived_sessions_and_state_path_chronologically() {
         let root = tempfile::tempdir().unwrap();
         let archived = root.path().join("archived_sessions");
-        let active = root.path().join("sessions/2026/12/13");
+        let active = root
+            .path()
+            .join("sessions")
+            .join("2026")
+            .join("12")
+            .join("13");
         let external = root.path().join("custom");
         fs::create_dir_all(&archived).unwrap();
         fs::create_dir_all(&active).unwrap();
