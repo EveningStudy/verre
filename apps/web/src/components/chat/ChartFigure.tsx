@@ -14,10 +14,13 @@ export function ChartFigure({ chart }: { chart: Chart }) {
   const [width, setWidth] = useState(0);
   const [selected, setSelected] = useState(labels.length - 1);
   useLayoutEffect(() => {
+    const element = host.current;
+    if (!element) return;
+    setWidth(Math.floor(element.clientWidth));
     const observer = new ResizeObserver(([entry]) => {
       if (entry) setWidth(Math.floor(entry.contentRect.width));
     });
-    observer.observe(host.current!);
+    observer.observe(element);
     return () => observer.disconnect();
   }, []);
 

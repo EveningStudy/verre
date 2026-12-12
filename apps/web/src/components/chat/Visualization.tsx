@@ -9,11 +9,17 @@ import { useThreadCwd } from "./threadContext";
 function relativeHtml(cwd: string, path: string) {
   const windows = /^[A-Za-z]:[\\/]/.test(cwd);
   if (!windows && (!cwd.startsWith("/") || cwd.startsWith("//"))) return null;
-  const root = (windows ? cwd.replaceAll("\\", "/") : cwd).replace(/\/+$/, "") + "/";
   const file = windows ? path.replaceAll("\\", "/") : path;
-  if (windows ? !file.toLowerCase().startsWith(root.toLowerCase()) : !file.startsWith(root)) return null;
-  const relative = file.slice(root.length);
-  if (/[\\:]/.test(relative) || relative.split("/").some((part) => !part || part === "." || part === ".." || /^\.git$/i.test(part))) return null;
+  let relative: string;
+  if (windows ? /^[A-Za-z]:\//.test(file) : file.startsWith("/")) {
+    const root = (windows ? cwd.replaceAll("\\", "/") : cwd).replace(/\/+$/, "") + "/";
+    if (windows ? !file.toLowerCase().startsWith(root.toLowerCase()) : !file.startsWith(root)) return null;
+    relative = file.slice(root.length);
+  } else {
+    if (file.startsWith("/") || file.startsWith("~")) return null;
+    relative = file.replace(/^(?:\.\/)+/, "");
+  }
+  if (!relative || /[\\:]/.test(relative) || relative.split("/").some((part) => !part || part === "." || part === ".." || /^\.git$/i.test(part))) return null;
   return relative;
 }
 
@@ -45,16 +51,18 @@ export function Visualization({ visual, streaming, children }: {
   useEffect(() => {
     setPreview(null);
     if (streaming || !path || !cwd) return;
+    const element = host.current;
+    if (!element) return;
     let cancelled = false;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (cancelled || !entry?.isIntersecting) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (cancelled || !entries.some((entry) => entry.isIntersecting)) return;
       observer.disconnect();
       void loadPreview(cwd, path).then(
         (result) => { if (!cancelled) setPreview(result); },
         () => { if (!cancelled) setPreview("preview.loadFailed"); },
       );
-    }, { rootMargin: "300px" });
-    observer.observe(host.current!);
+    }, { root: element.closest(".overflow-y-auto"), rootMargin: "300px" });
+    observer.observe(element);
     return () => {
       cancelled = true;
       observer.disconnect();

@@ -135,7 +135,7 @@ export function visibleRowRange(scroller: HTMLElement): { top: string; bottom: s
   return top && bottom ? { top, bottom } : null;
 }
 
-export function captureVisibleAnchor(scroller: HTMLElement): VisibleAnchor | null {
+export function captureVisibleAnchor(scroller: HTMLElement, accept?: (itemId: string) => boolean): VisibleAnchor | null {
   const rows = scroller.querySelectorAll<HTMLElement>("[data-row-id]");
   if (rows.length === 0) return null;
   const scrollerTop = scroller.getBoundingClientRect().top;
@@ -145,6 +145,7 @@ export function captureVisibleAnchor(scroller: HTMLElement): VisibleAnchor | nul
       const rawId = row.dataset.rowId;
       if (!rawId) continue;
       const itemId = rawId.startsWith("group:") ? rawId.slice(6) : rawId;
+      if (accept && !accept(itemId)) continue;
       return { itemId, offset: rect.top - scrollerTop };
     }
   }
@@ -152,5 +153,6 @@ export function captureVisibleAnchor(scroller: HTMLElement): VisibleAnchor | nul
   const rawId = last.dataset.rowId;
   if (!rawId) return null;
   const itemId = rawId.startsWith("group:") ? rawId.slice(6) : rawId;
+  if (accept && !accept(itemId)) return null;
   return { itemId, offset: last.getBoundingClientRect().top - scrollerTop };
 }

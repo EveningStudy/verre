@@ -873,7 +873,13 @@ function ScrollingTimeline({
   const segmentsRef = useRef(segments);
   segmentsRef.current = segments;
   const anchoredRow = startOrdinal === null ? -1 : segments.findIndex((entry) => last(entry).ordinal >= startOrdinal);
-  const firstRow = anchoredRow >= 0 ? anchoredRow : Math.max(0, segments.length - INITIAL_ROWS);
+  const tailStart = Math.max(0, segments.length - INITIAL_ROWS);
+  const firstRow =
+    anchoredRow < 0
+      ? tailStart
+      : followRef.current === "following" && anchoredRow + WINDOW_ROWS < segments.length
+        ? Math.max(0, segments.length - WINDOW_ROWS)
+        : anchoredRow;
   const firstRowRef = useRef(firstRow);
   firstRowRef.current = firstRow;
   const effectiveStart = segments[firstRow] ? first(segments[firstRow]).ordinal : (items[0]?.ordinal ?? 0);
@@ -956,6 +962,7 @@ function ScrollingTimeline({
       return;
     }
     writeScrollTop(scroller, scroller.scrollHeight);
+    if (startOrdinalRef.current !== null) setStartOrdinal(null);
     persistMemory(scroller, true);
   }, [commitRelease, persistMemory, writeScrollTop]);
 
@@ -963,9 +970,28 @@ function ScrollingTimeline({
     const scroller = scrollerRef.current;
     if (!scroller || !hasNewerRef.current || windowAnchorRef.current) return;
     const current = segmentsRef.current;
-    const next = current[Math.min(firstRowRef.current + PAGE_ROWS, current.length - WINDOW_ROWS)];
-    if (!next) return;
-    windowAnchorRef.current = captureVisibleAnchor(scroller);
+    const curFirst = firstRowRef.current;
+    const target = Math.min(curFirst + PAGE_ROWS, current.length - WINDOW_ROWS);
+    const anchor = captureVisibleAnchor(scroller);
+    const anchorRow = anchor ? rowContaining(current, anchor.itemId) : -1;
+    let nextFirst = target;
+    let chosenAnchor = anchor;
+    if (anchorRow >= 0 && anchorRow < nextFirst) {
+      if (anchorRow > curFirst) {
+        nextFirst = anchorRow;
+      } else {
+        const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        if (maxTop - scroller.scrollTop > BOTTOM_SLACK) return;
+        const fallback = captureVisibleAnchor(scroller, (itemId) => rowContaining(current, itemId) > curFirst);
+        const fallbackRow = fallback ? rowContaining(current, fallback.itemId) : -1;
+        if (fallbackRow <= curFirst) return;
+        nextFirst = Math.min(target, fallbackRow);
+        chosenAnchor = fallback;
+      }
+    }
+    const next = current[nextFirst];
+    if (!next || nextFirst <= curFirst) return;
+    windowAnchorRef.current = chosenAnchor;
     setStartOrdinal(first(next).ordinal);
   }, []);
 
@@ -996,13 +1022,36 @@ function ScrollingTimeline({
     const current = useStore.getState().open[threadId];
     const scroller = scrollerRef.current;
     if (!current || !scroller || loadingOlderRef.current) return;
+    const shiftOlder = (targetScroller: HTMLDivElement, list: Segment[], prevFirst: number) => {
+      const target = Math.max(0, prevFirst - PAGE_ROWS);
+      const anchor = captureVisibleAnchor(targetScroller);
+      const anchorRow = anchor ? rowContaining(list, anchor.itemId) : -1;
+      let nextFirst = target;
+      let chosenAnchor = anchor;
+      if (anchorRow >= nextFirst + WINDOW_ROWS) {
+        const minKeep = anchorRow - WINDOW_ROWS + 1;
+        if (minKeep < prevFirst) {
+          nextFirst = minKeep;
+        } else {
+          if (targetScroller.scrollTop > BOTTOM_SLACK) return;
+          const fallback = captureVisibleAnchor(targetScroller, (itemId) => {
+            const idx = rowContaining(list, itemId);
+            return idx >= 0 && idx < prevFirst + WINDOW_ROWS - 1;
+          });
+          const fallbackRow = fallback ? rowContaining(list, fallback.itemId) : -1;
+          if (fallbackRow < 0) return;
+          nextFirst = Math.max(target, fallbackRow - WINDOW_ROWS + 1);
+          chosenAnchor = fallback;
+        }
+      }
+      const next = list[nextFirst];
+      if (!next || nextFirst >= prevFirst) return;
+      windowAnchorRef.current = chosenAnchor;
+      setStartOrdinal(first(next).ordinal);
+    };
     const row = firstRowRef.current;
     if (row > 0) {
-      const next = segmentsRef.current[Math.max(0, row - PAGE_ROWS)];
-      if (next) {
-        windowAnchorRef.current = captureVisibleAnchor(scroller);
-        setStartOrdinal(first(next).ordinal);
-      }
+      shiftOlder(scroller, segmentsRef.current, row);
       return;
     }
     if (!current.hasMore || current.loadingOlder) return;
@@ -1021,8 +1070,7 @@ function ScrollingTimeline({
     const rows = buildRows(after.items, isRunningStatus(after.summary.status), dockRequests).segments;
     const index = rows.findIndex((entry) => last(entry).ordinal >= start);
     if (index <= 0) return;
-    windowAnchorRef.current = captureVisibleAnchor(currentScroller);
-    setStartOrdinal(first(rows[Math.max(0, index - PAGE_ROWS)]!).ordinal);
+    shiftOlder(currentScroller, rows, index);
   }, [threadId, dockRequests]);
 
   /** Loads older history before the reader reaches the top, and again after each page while the
@@ -1085,7 +1133,10 @@ function ScrollingTimeline({
       if (row < 0) return;
       if (followRef.current === "following") commitRelease(scroller);
       windowAnchorRef.current = null;
-      setStartOrdinal(first(all[Math.max(0, row - PAGE_ROWS)]!).ordinal);
+      const currentFirst = all.findIndex((entry) => last(entry).ordinal >= effectiveStartRef.current);
+      if (currentFirst < 0 || row < currentFirst || row >= currentFirst + WINDOW_ROWS) {
+        setStartOrdinal(first(all[Math.max(0, row - PAGE_ROWS)]!).ordinal);
+      }
       onReady(seq);
     },
     [threadId, dockRequests, commitRelease],
@@ -1596,6 +1647,8 @@ function ScrollingTimeline({
               } else {
                 pinToBottom();
               }
+            } else if (distanceFromBottom <= 2 && startOrdinalRef.current !== null) {
+              setStartOrdinal(null);
             }
             return;
           }

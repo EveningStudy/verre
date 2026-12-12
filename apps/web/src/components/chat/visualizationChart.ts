@@ -85,7 +85,12 @@ export function readCharts(html: string): Chart[] | null {
   if (!blocks.length || blocks.length > 8) return null;
   const charts: Chart[] = [];
   for (const block of blocks) {
-    const data: unknown = JSON.parse(block.textContent ?? "");
+    let data: unknown;
+    try {
+      data = JSON.parse(block.textContent ?? "");
+    } catch {
+      return null;
+    }
     const entries = record(data) && Array.isArray(data.charts) ? data.charts : [data];
     if (entries.length + charts.length > 8) return null;
     for (const entry of entries) {

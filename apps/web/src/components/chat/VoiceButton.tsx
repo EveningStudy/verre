@@ -269,7 +269,8 @@ export function VoiceButton({
     const hold = holdRef.current;
     if (!hold) return;
     holdRef.current = null;
-    if (!interrupted && performance.now() - hold.startedAt < HOLD_MS) return;
+    const held = performance.now() - hold.startedAt >= HOLD_MS;
+    if (!held && (!interrupted || hold.pointerId !== null)) return;
     if (recorderRef.current) void stopAndTranscribe();
     else cancel();
   };
@@ -294,7 +295,7 @@ export function VoiceButton({
       if (holdRef.current?.pointerId === event.pointerId) releaseRef.current();
     };
     const onPointerCancel = (event: PointerEvent) => {
-      if (holdRef.current?.pointerId === event.pointerId) cancel();
+      if (holdRef.current?.pointerId === event.pointerId) releaseRef.current(true);
     };
     const onBlur = () => releaseRef.current(true);
     window.addEventListener("keydown", onKeyDown);
@@ -309,7 +310,7 @@ export function VoiceButton({
       window.removeEventListener("pointercancel", onPointerCancel, true);
       window.removeEventListener("blur", onBlur);
     };
-  }, [cancel]);
+  }, []);
 
   const installing = !!voice?.installing || (!!progress && !progress.done);
   const ready = !!voice?.ready;

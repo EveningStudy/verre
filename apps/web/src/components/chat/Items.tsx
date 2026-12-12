@@ -509,7 +509,7 @@ export const RequestItem = memo(function RequestItem({ item, threadId }: { item:
           className="group/options flex flex-wrap gap-2 px-3.5 pt-3 pb-3 ps-10"
           onKeyDown={(event) => {
             if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing || event.keyCode === 229) return;
-            if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || !/^[1-9]$/.test(event.key)) return;
+            if (event.metaKey || event.ctrlKey || event.altKey || !/^[1-9]$/.test(event.key)) return;
             const option = body.options[Number(event.key) - 1];
             if (!option) return;
             event.preventDefault();
@@ -527,7 +527,7 @@ export const RequestItem = memo(function RequestItem({ item, threadId }: { item:
             >
               {option.label}
               {index < 9 ? (
-                <Kbd className="-me-1 h-4 min-w-4 bg-current/12 px-1 text-[10px] text-current opacity-50 group-focus-within/options:opacity-100 max-sm:hidden">{index + 1}</Kbd>
+                <Kbd className="-me-1 hidden h-4 min-w-4 bg-current/12 px-1 text-[10px] text-current group-focus-within/options:sm:inline-flex">{index + 1}</Kbd>
               ) : null}
             </Button>
           ))}

@@ -416,10 +416,13 @@ try {
   await evaluate(`document.querySelector("textarea[data-composer]").blur()`);
   await press("1", 49);
   await visiblePoint("[data-docked-request] button", "Always allow");
+  assert.equal(await evaluate(`document.querySelector("[data-docked-request] kbd")?.offsetParent`), null, "approval shortcut badges stay hidden until focused");
   await evaluate(`document.querySelector("[data-docked-request] button").focus()`);
-  for (const flag of ["repeat", "isComposing", "ctrlKey", "shiftKey"]) {
+  assert(await evaluate(`document.querySelector("[data-docked-request] kbd")?.offsetParent !== null`), "approval shortcut badges show when focused");
+  for (const flag of ["repeat", "isComposing", "ctrlKey", "altKey", "metaKey"]) {
     assert(await evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true, ${flag}: true }))`));
   }
+  assert(await evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "!", shiftKey: true, bubbles: true, cancelable: true }))`));
   await sendPrompt("Follow-up while approval is pending");
   await textOnScreen("Queued");
   await evaluate(`document.querySelector("[data-docked-request] button").focus()`);
@@ -575,13 +578,16 @@ try {
   await send("Page.navigate", { url: new URL("/t/fake%3Ahistory?lang=en", endpoint).href });
   await textOnScreen("History line 450");
   await textOnScreen("Score by level");
+  await textOnScreen("Relative count");
   await textOnScreen("62%");
   await textOnScreen("Only files in this conversation");
   await textOnScreen("Could not load this file.");
   await textOnScreen("This visualization can’t be previewed offline");
+  assert.equal(await evaluate(`document.body.innerText.split("Could not load this file.").length - 1`), 1, "malformed chart JSON must not show load failure");
+  assert.equal(await evaluate(`document.body.innerText.split("This visualization can’t be previewed offline").length - 1`), 2, "both non-chart HTML and malformed JSON fall back cleanly");
   assert.equal(await evaluate(`document.querySelectorAll('figure[data-chart="line"] circle').length`), 3, "missing measurements stay missing");
-  assert.equal(await evaluate(`document.querySelectorAll('figure[data-chart="bar"] rect').length`), 2);
-  assert.equal(await evaluate(`document.querySelectorAll("[data-chart]").length`), 2, "inline code must stay literal");
+  assert.equal(await evaluate(`document.querySelectorAll('figure[data-chart="bar"] rect').length`), 3);
+  assert.equal(await evaluate(`document.querySelectorAll("[data-chart]").length`), 3, "inline code must stay literal");
   assert.equal(await evaluate(`document.querySelector('sup[title="turn1view0, turn2search1"]')?.textContent`), "[1, 2]");
   assert.equal(await evaluate(`!!window.untrusted || performance.getEntriesByType("resource").some(entry => entry.name.endsWith("/must-not-load"))`), false);
   await evaluate(`document.querySelector('[data-chart="line"] svg').focus()`);
@@ -612,6 +618,21 @@ try {
     assert(await renderedRows() <= 100, "scrolling forward keeps the rendered window bounded");
   }
   await textOnScreen("History line 450");
+  // Advance to the final 100-row window while staying above BOTTOM_SLACK, then test entering
+  // follow inside BOTTOM_SLACK (3-47px above end) and settling to exact bottom.
+  for (let step = 0; step < 5 && !(await evaluate(`document.body.innerText.includes("Relative count")`)); step++) {
+    await evaluate(`(() => { const el = document.querySelector("[data-item-id]").closest(".overflow-y-auto"); el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 160); })()`);
+    await delay(100);
+  }
+  await textOnScreen("Relative count");
+  assert.equal(await renderedRows(), 100, "tail window stays at 100 rows before exact-bottom follow");
+  await evaluate(`(() => { const el = document.querySelector("[data-item-id]").closest(".overflow-y-auto"); el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 24); })()`);
+  await delay(50);
+  await send("Input.dispatchMouseEvent", { type: "mouseWheel", ...timeline, deltaX: 0, deltaY: 8 });
+  await waitFor(() => evaluate(`![...document.querySelectorAll("button")].some((b) => b.innerText.includes("Jump to latest"))`), "re-entered follow inside bottom slack");
+  await send("Input.dispatchMouseEvent", { type: "mouseWheel", ...timeline, deltaX: 0, deltaY: 120 });
+  await waitFor(async () => await renderedRows() === 60, "settling at exact bottom trims the window cleanly");
+  await send("Input.dispatchMouseEvent", { type: "mouseWheel", ...timeline, deltaX: 0, deltaY: -400 });
   await click("button", "Jump to latest");
   await waitFor(async () => await renderedRows() === 60, "jumping to the latest page trims the window");
   await textOnScreen("Score by level");
@@ -874,12 +895,21 @@ try {
   await send("Input.dispatchKeyEvent", { type: "keyDown", ...shortcut });
   await releaseBeforePermission(7, () => evaluate('window.dispatchEvent(new Event("blur"))'));
   await send("Input.dispatchKeyEvent", { type: "keyUp", ...shortcut });
+  const tapMic = await visiblePoint(dictate);
+  await send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...tapMic });
+  await waitFor(() => evaluate(`testMicrophone.length === 9`), "microphone permission pending on quick tap");
+  await evaluate('window.dispatchEvent(new Event("blur"))');
+  await send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...tapMic });
+  await evaluate(`testMicrophone[8].allow()`);
+  await visiblePoint(finish);
+  await press("Escape", 27);
+  await waitFor(() => evaluate(`testMicrophone[8].tracks[0].readyState === "ended"`), "cancelled tap recording released");
   await evaluate(`window.AudioContext = class { constructor() { throw new Error("Audio engine unavailable"); } }`);
   await click(dictate);
-  await waitFor(() => evaluate(`testMicrophone.length === 9`), "microphone request before audio setup failure");
-  await evaluate(`testMicrophone[8].allow()`);
+  await waitFor(() => evaluate(`testMicrophone.length === 10`), "microphone request before audio setup failure");
+  await evaluate(`testMicrophone[9].allow()`);
   await textOnScreen("Audio engine unavailable");
-  assert.equal(await evaluate(`testMicrophone[8].tracks[0].readyState`), "ended", "Audio setup failure must release the microphone");
+  assert.equal(await evaluate(`testMicrophone[9].tracks[0].readyState`), "ended", "Audio setup failure must release the microphone");
   console.log("Production browser smoke passed: options, attachments, draft switching, streaming, approval, queue, stop, copy, release/resume, search, settings, reload, active filters, mobile layout, and voice recording");
 
   if (remoteProxy) {

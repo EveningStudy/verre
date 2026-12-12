@@ -470,9 +470,10 @@ export function CommandPalette() {
   }, [search, commandsOnly, hits, threads, openThreads, route, local, t, visible, showInternal, agents, projects, app, query, themeId, customThemes, previewMode]);
 
   const flat = sections.flatMap((section) => section.entries);
+  const selectedIndex = flat.length === 0 ? 0 : Math.min(active, flat.length - 1);
   useEffect(() => {
-    listRef.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [active, query, hits]);
+    listRef.current?.querySelector(`[data-index="${selectedIndex}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [selectedIndex, query, hits]);
 
   let index = -1;
   return (
@@ -497,10 +498,10 @@ export function CommandPalette() {
                   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                     event.preventDefault();
                     const delta = event.key === "ArrowDown" ? 1 : -1;
-                    setActive((value) => (value + delta + flat.length) % Math.max(1, flat.length));
+                    setActive((selectedIndex + delta + flat.length) % Math.max(1, flat.length));
                   } else if (event.key === "Enter") {
                     event.preventDefault();
-                    if (!event.repeat) flat[active]?.run();
+                    if (!event.repeat) flat[selectedIndex]?.run();
                   }
                 }}
                 className="h-12 min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-placeholder sm:text-sm"
@@ -527,7 +528,7 @@ export function CommandPalette() {
                             data-index={current}
                             onMouseMove={() => setActive(current)}
                             onClick={entry.run}
-                            className={cn("flex w-full min-w-0 items-center gap-3 rounded-lg px-2 py-2 text-left", active === current && "bg-accent")}
+                            className={cn("flex w-full min-w-0 items-center gap-3 rounded-lg px-2 py-2 text-left", selectedIndex === current && "bg-accent")}
                           >
                             <span className="flex size-5 shrink-0 items-center justify-center">{entry.icon}</span>
                             <span className="flex min-w-0 flex-1 flex-col">
@@ -538,7 +539,7 @@ export function CommandPalette() {
                               {entry.detail ? <span className="line-clamp-2 text-xs text-muted-foreground">{entry.detail}</span> : null}
                             </span>
                             {entry.meta ? <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{entry.meta}</span> : null}
-                            {active === current ? <CornerDownLeftIcon className="size-3.5 shrink-0 text-muted-foreground" /> : null}
+                            {selectedIndex === current ? <CornerDownLeftIcon className="size-3.5 shrink-0 text-muted-foreground" /> : null}
                           </button>
                         );
                       })}

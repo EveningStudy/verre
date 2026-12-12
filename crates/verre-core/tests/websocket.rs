@@ -95,6 +95,16 @@ fn main() {
             "<script>window.untrusted=true</script>",
         )
         .unwrap();
+        fs::write(
+            cwd.join("broken.html"),
+            r#"<script type="application/json" data-viz-chart>{broken</script>"#,
+        )
+        .unwrap();
+        fs::write(
+            cwd.join("relative.html"),
+            r#"<script type="application/json" data-viz-chart>{"title":"Relative count","rows":[{"k":"X","n":3}],"spec":{"type":"bar","x":"k","y":"n"}}</script>"#,
+        )
+        .unwrap();
         let marker = |file: &Path| {
             let args = json!({"path": file.to_string_lossy().replace('\\', "/"), "mode": "wide"});
             format!("\u{e200}visualize\u{e202}{args}\u{e201}")
@@ -103,8 +113,10 @@ fn main() {
         let outside = marker(&path.join("outside.html"));
         let missing = marker(&cwd.join("missing.html"));
         let other = marker(&cwd.join("other.html"));
+        let broken = marker(&cwd.join("broken.html"));
+        let relative = "\u{e200}visualize\u{e202}{\"path\":\"relative.html\"}\u{e201}";
         transcript.push_str(&format!(
-            "Source \u{e200}cite\u{e202}turn1view0\u{e201} again \u{e200}cite\u{e202}turn1view0\u{e202}turn2search1\u{e201}\n`{figure}`\n{outside}\n{missing}\n{other}\n{figure}\n"
+            "Source \u{e200}cite\u{e202}turn1view0\u{e201} again \u{e200}cite\u{e202}turn1view0\u{e202}turn2search1\u{e201}\n`{figure}`\n{outside}\n{missing}\n{other}\n{broken}\n{figure}\n{relative}\n"
         ));
         transcript
     } else {
