@@ -185,19 +185,67 @@ impl WatchState {
     }
 }
 
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DirectoryId {
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(unix)]
+fn directory_id(path: &Path) -> Option<DirectoryId> {
+    use std::os::unix::fs::MetadataExt;
+
+    let meta = fs::metadata(path).ok()?;
+    meta.is_dir().then_some(DirectoryId {
+        dev: meta.dev(),
+        ino: meta.ino(),
+    })
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DirectoryId {
+    volume: u32,
+    index: u64,
+    created: u64,
+}
+
+#[cfg(windows)]
+fn directory_id(path: &Path) -> Option<DirectoryId> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_FLAG_BACKUP_SEMANTICS,
+    };
+
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .ok()?;
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0).then_some(DirectoryId {
+        volume: info.dwVolumeSerialNumber,
+        index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        created: (u64::from(info.ftCreationTime.dwHighDateTime) << 32)
+            | u64::from(info.ftCreationTime.dwLowDateTime),
+    })
+}
+
 fn refresh_watches(
     watcher: &mut impl Watcher,
-    watched: &mut HashMap<PathBuf, same_file::Handle>,
+    watched: &mut HashMap<PathBuf, DirectoryId>,
     paths: &[PathBuf],
     enabled: bool,
 ) -> bool {
     let mut changed = false;
     for path in paths {
-        let current = if enabled && path.is_dir() {
-            same_file::Handle::from_path(path).ok()
-        } else {
-            None
-        };
+        let current = if enabled { directory_id(path) } else { None };
         if watched.get(path) == current.as_ref() {
             continue;
         }
@@ -205,9 +253,9 @@ fn refresh_watches(
             let _ = watcher.unwatch(path);
             changed = true;
         }
-        if let Some(handle) = current {
+        if let Some(id) = current {
             if watcher.watch(path, RecursiveMode::Recursive).is_ok() {
-                watched.insert(path.clone(), handle);
+                watched.insert(path.clone(), id);
                 changed = true;
             }
         }
@@ -1219,6 +1267,9 @@ fn history_unavailable(agent: &str, resumable: bool) -> Transcript {
     transcript
 }
 fn legacy_index_matches(indexed: &str, content: &str) -> bool {
+    if content.is_empty() {
+        return false;
+    }
     let mark = indexed.strip_suffix("|verre").unwrap_or(indexed);
     let Some(metadata) = mark.strip_suffix(content) else {
         return false;
@@ -1338,6 +1389,10 @@ mod tests {
         assert!(!refresh(false));
         assert!(refresh(true));
         fs::remove_file(path.join("new")).unwrap();
+        fs::remove_dir(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(refresh(true));
+        assert!(!refresh(true));
         fs::remove_dir(&path).unwrap();
         assert!(refresh(true));
         assert!(!refresh(true));

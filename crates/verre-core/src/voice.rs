@@ -1965,6 +1965,26 @@ mod tests {
             split_term_line(r"folder\="),
             Some(("folder\\".into(), String::new()))
         );
+        let mut settings = VoiceSettings {
+            replacements: BTreeMap::from([
+                (r"folder\".into(), "directory".into()),
+                (r"a=b".into(), "x=y".into()),
+                (r"a\=b".into(), "c".into()),
+                ("a==b".into(), "d".into()),
+            ]),
+            ..Default::default()
+        };
+        fold_legacy_terms(&mut settings);
+        let parsed = Terms::parse(&settings.terms);
+        assert_eq!(
+            parsed.replacements,
+            BTreeMap::from([
+                (r"folder\".into(), "directory".into()),
+                ("a=b".into(), "x=y".into()),
+                (r"a\=b".into(), "c".into()),
+                ("a==b".into(), "d".into()),
+            ])
+        );
     }
 
     #[test]
