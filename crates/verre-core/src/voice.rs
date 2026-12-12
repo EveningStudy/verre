@@ -872,24 +872,14 @@ fn escape_term_spoken(spoken: &str) -> String {
     spoken.replace('=', "\\=")
 }
 
-/// Splits a term line on the first unescaped `=`. Only `\=` is unescaped on the spoken side so
-/// legacy replacement keys containing `=` round-trip without altering literal backslashes in
-/// existing user `terms`.
 fn split_term_line(line: &str) -> Option<(String, String)> {
-    let mut spoken = String::new();
-    let mut chars = line.char_indices().peekable();
-    while let Some((index, ch)) = chars.next() {
-        if ch == '\\' && matches!(chars.peek(), Some(&(_, '='))) {
-            chars.next();
-            spoken.push('=');
-        } else if ch == '=' {
-            let written = line[index + 1..].trim().to_owned();
-            return Some((spoken.trim().to_owned(), written));
-        } else {
-            spoken.push(ch);
-        }
-    }
-    None
+    let separator = line
+        .match_indices('=')
+        .map(|(index, _)| index)
+        .find(|&index| !line[..index].ends_with('\\'))
+        .or_else(|| line.find('='))?;
+    let spoken = line[..separator].trim().replace("\\=", "=");
+    Some((spoken, line[separator + 1..].trim().to_owned()))
 }
 
 /// Moves the spoken -> written map of older versions into `terms`.
@@ -1957,6 +1947,23 @@ mod tests {
         assert_eq!(
             transcription_args(&files, &VoiceSettings::default(), None).len(),
             6
+        );
+    }
+
+    #[test]
+    fn preserves_legacy_trailing_backslashes_and_escaped_equals_in_terms() {
+        assert_eq!(
+            split_term_line(r"folder\=directory"),
+            Some(("folder\\".into(), "directory".into()))
+        );
+        assert_eq!(
+            split_term_line(r"a\=b\=c = x\=y"),
+            Some(("a=b=c".into(), r"x\=y".into()))
+        );
+        assert_eq!(split_term_line(r"folder\"), None);
+        assert_eq!(
+            split_term_line(r"folder\="),
+            Some(("folder\\".into(), String::new()))
         );
     }
 
