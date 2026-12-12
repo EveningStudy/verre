@@ -107,7 +107,7 @@ const shots = [
   ["theme-new-thread-chrome", `/new?theme=light&palette=paper&chrome=windows`, desktop],
   ["theme-editor", `/settings/appearance?theme=light&palette=paper&chrome=windows`, desktop, [{ type: "click", text: "New theme" }, { type: "wait", ms: 500 }]],
   ["theme-import", `/settings/appearance?theme=dark&chrome=windows`, desktop, [{ type: "click", text: "Import JSON" }, { type: "wait", ms: 400 }]],
-  ["theme-palette-search", `/t/${MAIN}?theme=light&palette=1`, desktop, [{ type: "text", text: "paper" }, { type: "wait", ms: 600 }]],
+  ["theme-palette-search", `/t/${MAIN}?theme=light&palette=1`, desktop, [{ type: "text", text: ">paper" }, { type: "wait", ms: 600 }]],
 ].filter(([name]) => !filter || name.includes(filter));
 
 if (!existsSync(edge)) {

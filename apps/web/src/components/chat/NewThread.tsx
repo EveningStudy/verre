@@ -451,10 +451,14 @@ function AgentPicker({
   const t = useT();
   return (
     <Menu>
-      <MenuTrigger className={cn(composerControlClass, "max-w-[8rem]")} aria-label={t("composer.agent")}>
+      <MenuTrigger
+        className={cn(composerControlClass, "max-w-[min(8rem,31vw)] max-[360px]:max-w-[28vw] max-sm:gap-1 max-sm:px-1 sm:max-w-[11rem]")}
+        aria-label={t("composer.agent")}
+        title={current?.name}
+      >
         {current ? <AgentIcon agentId={current.id} className="size-4 shrink-0" /> : loading ? <Spinner className="size-3.5 shrink-0" /> : null}
         <span className="min-w-0 truncate">{current?.name ?? (loading ? t("composer.detectingAgents") : t("composer.agent"))}</span>
-        <ChevronDownIcon className="-me-1 size-3 opacity-70" />
+        <ChevronDownIcon className="-me-1 size-3 opacity-70 max-[360px]:hidden" />
       </MenuTrigger>
       <MenuPopup side="top" align="start" className="w-72">
         <MenuGroupLabel>{t("composer.agent")}</MenuGroupLabel>
