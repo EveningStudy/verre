@@ -275,9 +275,7 @@ impl Core {
         let core = self.clone();
         tokio::spawn(async move {
             let thread = core.thread(&params.thread_id).await?;
-            let snapshot = thread
-                .rollback(&params.before_turn_id, &params.last_seen_user_message_id)
-                .await?;
+            let snapshot = thread.rollback(&params).await?;
             Ok((snapshot, thread))
         })
         .await

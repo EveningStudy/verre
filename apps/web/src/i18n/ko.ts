@@ -458,6 +458,7 @@ export const ko: Record<MessageKey, string> = {
   "history.rollbackTitle": "이 메시지부터 편집할까요?",
   "history.rollbackBody": "이 메시지는 입력창으로 돌아가고, 이후의 모든 턴과 함께 대화에서 빠집니다. 디스크의 파일 편집 내용은 취소되지 않습니다.",
   "history.rollbackConfirm": "편집",
+  "history.releaseAndEdit": "프로세스 해제 후 편집",
   "history.imagesNotRestored": "일부 이미지를 복원하지 못했습니다. 다시 추가해 주세요.",
   "history.rewindTitle": "파일을 되돌릴까요?",
   "history.rewindBody": "추적된 파일이 이 메시지 이전 상태로 돌아갑니다. 대화 내용은 유지됩니다.",

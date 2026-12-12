@@ -682,6 +682,7 @@ export const zh: Record<MessageKey, string> = {
   "history.rollbackTitle": "从这条消息开始编辑？",
   "history.rollbackBody": "这条消息会放回输入框，它和之后的所有轮次会移出对话。磁盘上的文件改动不会撤销。",
   "history.rollbackConfirm": "编辑",
+  "history.releaseAndEdit": "释放进程并编辑",
   "history.imagesNotRestored": "部分图片无法恢复，请重新添加。",
   "history.rewindTitle": "恢复文件？",
   "history.rewindBody": "受跟踪的文件会恢复到此消息之前的状态，对话内容保留。",

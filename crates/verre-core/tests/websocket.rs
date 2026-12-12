@@ -948,6 +948,21 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     );
     let snapshot = second.call("threads.open", json!({"threadId": id})).await;
     assert_eq!(snapshot["queue"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        first
+            .request(
+                "threads.rollback",
+                json!({
+                    "threadId": id,
+                    "beforeTurnId": "turn-1",
+                    "lastSeenUserMessageId": opened["items"][0]["id"],
+                    "allowBackgroundRelease": true,
+                }),
+            )
+            .await["error"]["code"],
+        "busy"
+    );
+    assert_eq!(fake.detaches.load(Ordering::Relaxed), 0);
     assert_eq!(fake.prompts.lock().unwrap().len(), 1);
     second.call("threads.respond", json!({"threadId": id, "requestId": "permission", "resolution": {"type": "selected", "optionId": "allow"}})).await;
     let mut resolved = false;
@@ -990,6 +1005,35 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     let reopened = second.call("threads.open", json!({"threadId": id})).await;
     assert_eq!(original, reopened);
     assert_eq!(reopened["thread"]["model"], "updated");
+    let last_user = reopened["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|item| item["type"] == "user_message")
+        .unwrap();
+    let mut edit = json!({
+        "threadId": id,
+        "beforeTurnId": last_user["turnId"],
+        "lastSeenUserMessageId": last_user["id"],
+    });
+    assert_eq!(
+        first.request("threads.rollback", edit.clone()).await["error"]["code"],
+        "background_work"
+    );
+    edit["allowBackgroundRelease"] = json!(true);
+    let mut stale = edit.clone();
+    stale["lastSeenUserMessageId"] = opened["items"][0]["id"].clone();
+    assert_eq!(
+        first.request("threads.rollback", stale).await["error"]["code"],
+        "bad_request"
+    );
+    edit["beforeTurnId"] = json!("missing");
+    assert_eq!(
+        first.request("threads.rollback", edit).await["error"]["code"],
+        "bad_request"
+    );
+    assert_eq!(fake.detaches.load(Ordering::Relaxed), 0);
+    assert!(!fake.rolled_back.load(Ordering::Relaxed));
     first.call("threads.close", json!({"threadId": id})).await;
     first.events.clear();
     assert_eq!(

@@ -458,6 +458,7 @@ export const zhHant: Record<MessageKey, string> = {
   "history.rollbackTitle": "從這則訊息開始編輯？",
   "history.rollbackBody": "這則訊息會放回輸入框，它與之後的所有輪次會移出對話。磁碟上的檔案編輯不會復原。",
   "history.rollbackConfirm": "編輯",
+  "history.releaseAndEdit": "釋放處理程序並編輯",
   "history.imagesNotRestored": "部分圖片無法還原，請重新加入。",
   "history.rewindTitle": "回溯檔案？",
   "history.rewindBody": "受追蹤的檔案將還原至此訊息之前的狀態，對話內容會保留。",

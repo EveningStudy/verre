@@ -536,6 +536,9 @@ pub struct ThreadRollbackParams {
     pub thread_id: String,
     pub before_turn_id: String,
     pub last_seen_user_message_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub allow_background_release: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

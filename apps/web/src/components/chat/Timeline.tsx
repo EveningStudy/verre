@@ -637,12 +637,14 @@ function turnOpeners(items: Item[], hasMore: boolean) {
 function EditDialog({ threadId, edit, onClose }: { threadId: string; edit: EditTarget; onClose: () => void }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
+  const [background, setBackground] = useState(false);
   const confirm = () => {
     setBusy(true);
-    void actions.rollbackThread(threadId, edit.turnId, edit.lastUserMessageId, edit.content).then(({ keepDraft, restoredImages }) => {
+    void actions.rollbackThread(threadId, edit.turnId, edit.lastUserMessageId, edit.content, background).then((result) => {
       setBusy(false);
-      if (!keepDraft) return;
-      if (!restoredImages) toast.info(t("history.imagesNotRestored"));
+      setBackground(!!result.background);
+      if (!result.keepDraft) return;
+      if (!result.restoredImages) toast.info(t("history.imagesNotRestored"));
       onClose();
       requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${CSS.escape(threadId)}"]`)?.focus());
     });
@@ -652,16 +654,17 @@ function EditDialog({ threadId, edit, onClose }: { threadId: string; edit: EditT
       <DialogPopup className="max-w-md" showClose={!busy}>
         <div className="flex flex-col gap-4 p-5">
           <div className="flex flex-col gap-1.5 pe-8">
-            <DialogTitle>{t("history.rollbackTitle")}</DialogTitle>
+            <DialogTitle>{t(background ? "thread.detachBackgroundTitle" : "history.rollbackTitle")}</DialogTitle>
+            {background ? <p role="alert" className="text-sm text-warning-foreground">{t("thread.detachBackgroundBody")}</p> : null}
             <DialogDescription>{t("history.rollbackBody")}</DialogDescription>
           </div>
           <div className="flex justify-end gap-2">
             <Button variant="ghost" disabled={busy} onClick={onClose}>
               {t("common.cancel")}
             </Button>
-            <Button disabled={busy} onClick={confirm}>
+            <Button key={background ? "release" : "edit"} variant={background ? "destructive" : "default"} disabled={busy} onClick={confirm}>
               {busy ? <Spinner className="size-3.5" /> : null}
-              {t("history.rollbackConfirm")}
+              {t(background ? "history.releaseAndEdit" : "history.rollbackConfirm")}
             </Button>
           </div>
         </div>

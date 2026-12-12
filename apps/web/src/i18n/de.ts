@@ -458,6 +458,7 @@ export const de: Record<MessageKey, string> = {
   "history.rollbackTitle": "Ab dieser Nachricht bearbeiten?",
   "history.rollbackBody": "Diese Nachricht kommt zurück ins Eingabefeld. Sie und alle späteren Züge verlassen die Unterhaltung. Dateiänderungen auf der Festplatte bleiben erhalten.",
   "history.rollbackConfirm": "Bearbeiten",
+  "history.releaseAndEdit": "Freigeben und bearbeiten",
   "history.imagesNotRestored": "Einige Bilder konnten nicht wiederhergestellt werden. Füge sie erneut hinzu.",
   "history.rewindTitle": "Dateien zurückspulen?",
   "history.rewindBody": "Verfolgte Dateien kehren zum Zustand vor dieser Nachricht zurück. Die Unterhaltung bleibt erhalten.",

@@ -458,6 +458,7 @@ export const fr: Record<MessageKey, string> = {
   "history.rollbackTitle": "Modifier à partir de ce message ?",
   "history.rollbackBody": "Ce message revient dans la zone de saisie. Lui et tous les tours suivants quittent la conversation. Les fichiers sur disque ne sont pas modifiés.",
   "history.rollbackConfirm": "Modifier",
+  "history.releaseAndEdit": "Libérer et modifier",
   "history.imagesNotRestored": "Certaines images n’ont pas pu être restaurées. Ajoutez-les de nouveau.",
   "history.rewindTitle": "Rétablir les fichiers ?",
   "history.rewindBody": "Les fichiers suivis reviennent à leur état avant ce message. La conversation est conservée.",

@@ -458,6 +458,7 @@ export const es: Record<MessageKey, string> = {
   "history.rollbackTitle": "¿Editar desde este mensaje?",
   "history.rollbackBody": "Este mensaje vuelve al cuadro de entrada. Él y todos los turnos posteriores salen de la conversación. Los cambios en el disco no se deshacen.",
   "history.rollbackConfirm": "Editar",
+  "history.releaseAndEdit": "Liberar y editar",
   "history.imagesNotRestored": "No se pudieron restaurar algunas imágenes. Vuelve a añadirlas.",
   "history.rewindTitle": "¿Revertir archivos?",
   "history.rewindBody": "Los archivos rastreados vuelven a como estaban antes de este mensaje. La conversación se conserva.",

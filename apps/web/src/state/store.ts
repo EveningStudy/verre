@@ -1579,23 +1579,36 @@ export const actions = {
     return promise;
   },
 
-  async rollbackThread(threadId: string, beforeTurnId: string, lastSeenUserMessageId: string, content: ContentBlock[]) {
+  async rollbackThread(threadId: string, beforeTurnId: string, lastSeenUserMessageId: string, content: ContentBlock[], allowBackgroundRelease: boolean) {
     const previous = get().drafts[threadId] ?? emptyDraft;
+    const previousAttempt = sendAttempts.get(threadId);
+    const wasUnconfirmed = get().unconfirmedDrafts[threadId];
     const restoredImages = actions.restoreDraft(threadId, content);
     const preserved = get().drafts[threadId];
     try {
-      const result = await client().request("threads.rollback", { threadId, beforeTurnId, lastSeenUserMessageId });
+      const result = await client().request("threads.rollback", {
+        threadId, beforeTurnId, lastSeenUserMessageId,
+        ...(allowBackgroundRelease ? { allowBackgroundRelease } : {}),
+      });
       applySnapshot(threadId, result);
       const cwd = result.thread.cwd;
       if (cwd) void actions.refreshGitStatus(cwd);
       return { keepDraft: true, restoredImages };
     } catch (error) {
-      toast.error(errorMessage(error));
+      const background = error instanceof RpcFailure && error.code === "background_work";
+      if (!background) toast.error(errorMessage(error));
       const rejected = error instanceof RpcFailure && [
         "bad_request", "busy", "background_work", "not_found", "not_resumable", "auth_required", "unauthorized",
       ].includes(error.code);
-      if (rejected && get().drafts[threadId] === preserved) actions.updateDraft(threadId, () => previous);
-      return { keepDraft: !rejected, restoredImages };
+      if (rejected && get().drafts[threadId] === preserved) {
+        actions.updateDraft(threadId, () => previous);
+        if (previousAttempt) {
+          sendAttempts.set(threadId, previousAttempt);
+          persistPairedDrafts(threadId);
+        }
+        if (wasUnconfirmed) set({ unconfirmedDrafts: { ...get().unconfirmedDrafts, [threadId]: true } });
+      }
+      return { keepDraft: !rejected, restoredImages, background };
     }
   },
 

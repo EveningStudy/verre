@@ -456,6 +456,7 @@ export const en = {
   "history.rollbackTitle": "Edit from this message?",
   "history.rollbackBody": "This message goes back to the composer. It and every later turn leave the conversation. File edits on disk are not undone.",
   "history.rollbackConfirm": "Edit",
+  "history.releaseAndEdit": "Release and edit",
   "history.imagesNotRestored": "Some images could not be restored. Add them again.",
   "history.rewindTitle": "Rewind files?",
   "history.rewindBody": "Tracked files return to how they were before this message. The conversation is kept.",

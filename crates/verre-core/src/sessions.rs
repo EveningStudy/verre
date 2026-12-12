@@ -42,6 +42,15 @@ static NEXT_FAILURE: AtomicU64 = AtomicU64::new(0);
 #[derive(Default)]
 pub(crate) struct Sessions(Mutex<HashMap<String, Arc<Thread>>>);
 
+#[derive(Clone, Copy)]
+enum Release<'a> {
+    Idle(Duration),
+    Restart,
+    Edit(&'a ThreadRollbackParams),
+    Detach { force: bool },
+    Shutdown,
+}
+
 pub(crate) struct Thread {
     operations: AsyncMutex<()>,
     state: Mutex<Timeline>,
@@ -1162,7 +1171,7 @@ impl Thread {
         let registry = core.registry();
         let agent = registry.get(&summary.agent_id)?;
         if change.is_some_and(|(id, _)| agent.resume_option_requires_detach(id)) {
-            self.release(false, Some(Duration::ZERO)).await?;
+            self.release(Release::Restart).await?;
         }
         let mut saved = core.home.read_state(|state| {
             state
@@ -1710,17 +1719,8 @@ impl Thread {
 
     pub(crate) async fn detach(&self, force: bool) -> Result<()> {
         let _operation = self.operations.lock().await;
-        let background = self.background_processes();
-        if !force && background > 0 {
-            return Err(AgentError::new(
-                ErrorCode::BackgroundWork,
-                format!(
-                    "{background} background process(es) in this agent runtime are still running"
-                ),
-            ));
-        }
         let agent_id = self.state.lock().unwrap().summary.agent_id.clone();
-        self.release(false, None).await?;
+        self.release(Release::Detach { force }).await?;
         let core = self.core();
         core.registry()
             .release_requested(&agent_id, || core.sessions.has_live(&agent_id))
@@ -1728,11 +1728,7 @@ impl Thread {
         Ok(())
     }
 
-    pub(crate) async fn rollback(
-        &self,
-        before_turn_id: &str,
-        last_seen_user_message_id: &str,
-    ) -> Result<ThreadOpenResult> {
+    pub(crate) async fn rollback(&self, params: &ThreadRollbackParams) -> Result<ThreadOpenResult> {
         let _operation = self.operations.lock().await;
         let summary = self.state.lock().unwrap().editable_history()?;
         let core = self.core();
@@ -1743,36 +1739,21 @@ impl Thread {
             return Err(bad_request("Agent does not support conversation rollback"));
         }
         let _history_guard = core.history_edits.write().await;
-        self.release(false, Some(Duration::ZERO)).await?;
+        self.release(Release::Edit(params)).await?;
         let last_seen_native_id = {
             let state = self.state.lock().unwrap();
-            state.editable_history()?;
-            let latest = state
-                .items
-                .iter()
-                .rfind(|item| matches!(item.kind, ItemKind::UserMessage { .. }));
-            if !latest.is_some_and(|item| item.id == last_seen_user_message_id) {
-                return Err(bad_request(
-                    "The conversation changed. Reopen the message and try again",
-                ));
-            }
-            if state.session.is_some() {
-                return Err(AgentError::new(
-                    ErrorCode::Busy,
-                    "Wait for the agent to become idle before editing history",
-                ));
-            }
+            state.check_rollback(params)?;
             state
                 .native_user_ids
-                .get(last_seen_user_message_id)
-                .map_or(last_seen_user_message_id, String::as_str)
+                .get(&params.last_seen_user_message_id)
+                .map_or(params.last_seen_user_message_id.as_str(), String::as_str)
                 .to_owned()
         };
         core.user_agent_call_on(&registry, &summary.agent_id, || {
             agent.rollback_conversation(
                 &summary.native_id,
                 summary.cwd.as_deref().map(Path::new),
-                before_turn_id,
+                &params.before_turn_id,
                 &last_seen_native_id,
             )
         })
@@ -1888,9 +1869,13 @@ impl Thread {
         session.map_or(0, |session| session.background_processes())
     }
 
-    async fn release(&self, force: bool, idle: Option<Duration>) -> Result<()> {
+    async fn release(&self, reason: Release<'_>) -> Result<()> {
         let core = self.core();
-        let automatic = idle.is_some_and(|idle| !idle.is_zero());
+        let idle = match reason {
+            Release::Idle(duration) => Some(duration),
+            Release::Restart => Some(Duration::ZERO),
+            _ => None,
+        };
         let agent_id = {
             let state = self.state.lock().unwrap();
             if state.session.is_none() {
@@ -1908,18 +1893,25 @@ impl Thread {
             None
         };
         let background = self.background_processes();
-        if idle.is_some() && background > 0 {
-            if automatic {
-                return Ok(());
-            }
-            return Err(AgentError::new(
-                ErrorCode::BackgroundWork,
-                "Wait for the agent's background processes before editing history",
-            ));
-        }
         let (session, id) = {
             let mut state = self.state.lock().unwrap();
-            if !force && !state.pending.is_empty() {
+            if let Release::Edit(params) = reason {
+                state.check_rollback(params)?;
+            }
+            if background > 0 {
+                match reason {
+                    Release::Idle(_) => return Ok(()),
+                    Release::Shutdown | Release::Detach { force: true } => {}
+                    Release::Edit(params) if params.allow_background_release == Some(true) => {}
+                    _ => {
+                        return Err(AgentError::new(
+                            ErrorCode::BackgroundWork,
+                            format!("{background} background process(es) in this agent runtime are still running"),
+                        ));
+                    }
+                }
+            }
+            if !matches!(reason, Release::Shutdown) && !state.pending.is_empty() {
                 return Err(AgentError::new(
                     ErrorCode::Busy,
                     "Thread has unanswered requests",
@@ -1949,11 +1941,12 @@ impl Thread {
             (session, state.summary.id.clone())
         };
         self.remember_options(&core);
-        let reason = match (force, idle) {
-            (true, _) => "shutdown",
-            (false, Some(idle)) if idle.is_zero() => "history edit",
-            (false, Some(_)) => "idle",
-            (false, None) => "user detach",
+        let reason = match reason {
+            Release::Shutdown => "shutdown",
+            Release::Edit(_) => "history edit",
+            Release::Restart => "option change",
+            Release::Idle(_) => "idle",
+            Release::Detach { .. } => "user detach",
         };
         core.home.log(&format!(
             "Released {id} ({reason}); {background} background process(es) were running"
@@ -1969,7 +1962,7 @@ impl Thread {
             return;
         };
         if let Some(idle) = idle {
-            let _ = self.release(false, Some(idle)).await;
+            let _ = self.release(Release::Idle(idle)).await;
         }
         let mut state = self.state.lock().unwrap();
         if let Some(session) = &state.session {
@@ -1985,7 +1978,7 @@ impl Thread {
 
     pub(crate) async fn shutdown(&self) {
         let _operation = self.operations.lock().await;
-        let _ = self.release(true, None).await;
+        let _ = self.release(Release::Shutdown).await;
     }
 
     pub(crate) fn raw(&self, params: ThreadRawParams) -> Result<ThreadRawResult> {
@@ -2155,6 +2148,27 @@ impl Timeline {
             ));
         }
         Ok(self.summary.clone())
+    }
+
+    fn check_rollback(&self, params: &ThreadRollbackParams) -> Result<()> {
+        self.editable_history()?;
+        let mut messages = self
+            .items
+            .iter()
+            .rev()
+            .filter(|item| matches!(item.kind, ItemKind::UserMessage { .. }));
+        if !messages
+            .clone()
+            .next()
+            .is_some_and(|item| item.id == params.last_seen_user_message_id)
+            || (self.session.is_some()
+                && !messages.any(|item| item.turn_id.as_ref() == Some(&params.before_turn_id)))
+        {
+            return Err(bad_request(
+                "The conversation changed. Reopen the message and try again",
+            ));
+        }
+        Ok(())
     }
 
     fn can_release_idle(&self, idle: Duration) -> bool {
@@ -3417,7 +3431,7 @@ mod tests {
             .unwrap();
         let (thread, generation) = attached_to(&core, Quiet { stuck: true });
         thread.handle(generation, SessionEvent::Options(options(&["mode"], "")));
-        let release = thread.release(false, None);
+        let release = thread.release(Release::Detach { force: false });
         assert!(tokio::time::timeout(Duration::from_millis(50), release)
             .await
             .is_err());
