@@ -645,7 +645,7 @@ impl Core {
                 let content = file.mark;
                 match indexed {
                     Some(indexed) if indexed == content => synced.scanned += 1,
-                    Some(indexed) if indexed.contains(content.as_str()) => {
+                    Some(indexed) if legacy_index_matches(&indexed, &content) => {
                         retag.push((thread_id, content));
                         synced.scanned += 1;
                     }
@@ -729,7 +729,7 @@ impl Core {
             }
             match previous.1 {
                 Some(indexed) if indexed == content => synced.scanned += 1,
-                Some(indexed) if indexed.contains(content.as_str()) => {
+                Some(indexed) if legacy_index_matches(&indexed, &content) => {
                     retag.push((entry.thread.id.clone(), content));
                     synced.scanned += 1;
                 }
@@ -1218,6 +1218,16 @@ fn history_unavailable(agent: &str, resumable: bool) -> Transcript {
     });
     transcript
 }
+fn legacy_index_matches(indexed: &str, content: &str) -> bool {
+    let mark = indexed.strip_suffix("|verre").unwrap_or(indexed);
+    let Some(metadata) = mark.strip_suffix(content) else {
+        return false;
+    };
+    metadata.is_empty()
+        || (metadata.starts_with('[')
+            && serde_json::from_str::<Vec<serde_json::Value>>(metadata).is_ok())
+}
+
 fn record_mark(record: &SessionRecord) -> String {
     let value = serde_json::json!([
         record.updated_at,
@@ -2818,6 +2828,24 @@ mod tests {
             .find(|(id, _, _)| id == "antigravity:conversation")
             .unwrap();
         assert!(indexed.starts_with("false:"), "{indexed}");
+
+        let wal = conversation.with_extension("db-wal");
+        fs::write(&wal, b"uncheckpointed data").unwrap();
+        core.refresh_history().await;
+        assert_eq!(agent.reads(), 3);
+        core.store.execute_for_test(
+            "UPDATE threads SET indexed = mark || '|verre' WHERE id = 'antigravity:conversation';
+             UPDATE message_items SET mark = (SELECT indexed FROM threads WHERE id = thread);",
+        );
+        fs::remove_file(wal).unwrap();
+        core.refresh_history().await;
+        assert_eq!(
+            agent.reads(),
+            4,
+            "a missing WAL invalidates the legacy index"
+        );
+        core.refresh_history().await;
+        assert_eq!(agent.reads(), 4, "the replacement index stays current");
     }
 
     #[cfg(feature = "antigravity-store")]
