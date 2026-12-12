@@ -168,9 +168,10 @@ try {
   });
   send = (method, params = {}, target = sessionId) => new Promise((resolve, reject) => {
     const id = ++nextId;
+    const timeoutError = new Error(`DevTools timed out on ${method}${params.type ? ` (${params.type})` : ""}`);
     const timeout = setTimeout(() => {
       pending.delete(id);
-      reject(new Error(`DevTools timed out on ${method}`));
+      reject(timeoutError);
     }, 8_000);
     pending.set(id, (frame) => {
       clearTimeout(timeout);
@@ -339,6 +340,39 @@ try {
   await click(backgroundOnly);
   await waitFor(() => evaluate(`document.querySelector(${JSON.stringify(backgroundOnly)})?.getAttribute("aria-checked") === "false"`),
     "notifications enabled for the current thread");
+  const projectDraft = new URL("/new?agent=fake&lang=en", endpoint);
+  projectDraft.searchParams.set("project", profile);
+  const expectDraft = (value) => waitFor(() => evaluate(`document.querySelector("textarea[data-composer]")?.value === ${JSON.stringify(value)}`), `draft: ${value}`);
+  const clearDraft = async () => {
+    await evaluate(`document.querySelector("textarea[data-composer]").select()`);
+    await press("Backspace", 8);
+    await expectDraft("");
+  };
+  const selectQuickChat = async () => {
+    await click('button[aria-label="Project"]');
+    await click('[role="option"]', "Quick chat");
+    await waitFor(() => evaluate(`document.querySelector('textarea[data-composer="new"]') !== null`), "quick chat selected");
+  };
+  await send("Page.navigate", { url: projectDraft.href });
+  await click("textarea");
+  await send("Input.insertText", { text: "Unsent project notes" });
+  await click('button[aria-label="New thread"]');
+  await expectDraft("");
+  await click("textarea");
+  await send("Input.insertText", { text: "Separate quick chat" });
+  await send("Page.navigate", { url: projectDraft.href });
+  await expectDraft("Unsent project notes");
+  await selectQuickChat();
+  await expectDraft("Separate quick chat");
+  await clearDraft();
+  await send("Page.navigate", { url: projectDraft.href });
+  await expectDraft("Unsent project notes");
+  await selectQuickChat();
+  await expectDraft("Unsent project notes");
+  await send("Page.reload");
+  await expectDraft("Unsent project notes");
+  await clearDraft();
+  assert.equal(await evaluate('localStorage.getItem("verre:drafts")'), null, "moving a draft leaves no duplicate");
   await send("Page.navigate", { url: new URL("/new?agent=fake&lang=en", endpoint).href });
   await click("button", "Options…");
   assert.equal(await evaluate(`document.body.innerText.includes("Sign in required")`), false);
@@ -452,6 +486,7 @@ try {
   await click('[role="dialog"] button', "Release and end them");
   await textOnScreen("Agent process released.");
   await click("button", "Missing & temporary folders");
+  const projectPath = await waitFor(() => evaluate(`document.querySelector('[class~="group/project-folder"] button[title]')?.title`), "fixture workspace");
   await click('[class~="group/project-folder"] button[aria-label="More actions"]');
   await click('[role="menuitem"]', "Archive inactive chats");
   await textOnScreen("Archive inactive chats in workspace?");
@@ -833,6 +868,11 @@ try {
       const transmit = prototype.send;
       prototype.send = function (message) {
         window.verreSocket = this;
+        if (window.holdStart) {
+          const request = JSON.parse(message);
+          if (request.method === "threads.start") window.heldRequest = request.id;
+          if (request.method === "threads.close") window.closedThread = request.params.threadId;
+        }
         if (window.dropResponseFor || window.dropRequestFor) {
           const request = JSON.parse(message);
           if (request.method === window.dropRequestFor) {
@@ -853,6 +893,11 @@ try {
         ...onmessage,
         set(listener) {
           onmessage.set.call(this, (event) => {
+            if (window.heldRequest && JSON.parse(event.data).id === window.heldRequest) {
+              window.heldRequest = null;
+              window.deliverStart = () => listener.call(this, event);
+              return;
+            }
             if (pending.has(this) && JSON.parse(event.data).id === pending.get(this)) {
               window.droppedResponse = JSON.parse(event.data);
               this.close();
@@ -1003,14 +1048,16 @@ try {
     await textOnScreen(retryPrompt);
     assert.equal(await evaluate(`document.body.innerText.split(${JSON.stringify(retryPrompt)}).length - 1`), 1);
 
-    const openNewRemoteThread = async () => {
-      await send("Page.navigate", { url: `${origin}/new?agent=fake&lang=en` });
+    const openNewRemoteThread = async (project) => {
+      const url = new URL("/new?agent=fake&lang=en", origin);
+      if (project) url.searchParams.set("project", project);
+      await send("Page.navigate", { url: url.href });
       await waitFor(() => evaluate('location.pathname === "/new" && document.querySelector("main h1") !== null'),
         "new remote conversation loaded");
       await visiblePoint('button[aria-label="Model"]');
     };
     const firstPrompt = "One native session after a lost start response";
-    await openNewRemoteThread();
+    await openNewRemoteThread(projectPath);
     await evaluate('window.dropResponseFor = "threads.start"');
     await sendPrompt(firstPrompt);
     const original = await waitFor(() => evaluate("window.droppedResponse?.result?.thread.id"), "lost start response");
@@ -1020,6 +1067,10 @@ try {
     await send("Page.reload");
     await waitFor(() => evaluate(`document.querySelector("textarea")?.value === ${JSON.stringify(firstPrompt)}`),
       "pending new-thread draft restored after reload");
+    await selectQuickChat();
+    await expectDraft("");
+    await openNewRemoteThread(projectPath);
+    await expectDraft(firstPrompt);
     await click('button[aria-label="Send"]');
     const entered = await waitFor(() => evaluate('location.pathname.startsWith("/t/") && decodeURIComponent(location.pathname.slice(3))'),
       "opened thread after retrying its first message");
@@ -1066,6 +1117,20 @@ try {
     assert.equal(await evaluate(`document.body.innerText.split(${JSON.stringify(verbatimResend)}).length - 1`), 1);
     await click('button[aria-label="Stop"]');
     await waitFor(() => evaluate(`!document.querySelector('button[aria-label="Stop"]')`), "verbatim resend stopped");
+
+    await openNewRemoteThread(projectPath);
+    await evaluate("window.holdStart = true");
+    await sendPrompt("Leave while the new conversation starts");
+    await waitFor(() => evaluate(`!!window.deliverStart`), "start reply in transit");
+    await selectQuickChat();
+    await click("textarea");
+    await send("Input.insertText", { text: "Keep working here" });
+    await evaluate("window.deliverStart()");
+    await waitFor(() => evaluate(`window.closedThread === "fake:live-4"`), "unused subscription closed after a late start");
+    await expectDraft("Keep working here");
+    assert.equal(await evaluate("location.pathname"), "/new", "a delayed response must not steal navigation");
+    await openNewRemoteThread(projectPath);
+    await expectDraft("");
 
     await send("Target.closeTarget", { targetId: remoteTarget }, null);
     const remoteThreadUrl = `${origin}/t/fake%3Alive?lang=en`;

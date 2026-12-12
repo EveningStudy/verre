@@ -85,6 +85,11 @@ interface StoredDraft extends Pick<Draft, "text" | "mentioned"> {
 
 export const emptyDraft: Draft = { text: "", attachments: [], mentioned: [] };
 
+export function newDraftKey(cwd: string | null) {
+  const path = normalizePathKey(cwd);
+  return path ? `new/${path}` : "new";
+}
+
 let attachmentSeq = 0;
 export const nextAttachmentId = () => ++attachmentSeq;
 
@@ -807,7 +812,7 @@ export function startSync() {
   const api = client();
   api.onEvent(handleEvent);
   api.onStatus((status, { info, reconnected }) => {
-    const drafts = info && !get().app ? (info.remoteClient ? restorePairedDrafts() : restoreLocalDrafts()) : undefined;
+    const drafts = info && !get().app ? restoreDrafts(info.remoteClient) : undefined;
     set({ connection: status, ...(info ? { app: info } : {}), ...(drafts ? { drafts } : {}) });
     if (status === "closed") {
       authApi()
@@ -1001,14 +1006,26 @@ const MAX_LOCAL_DRAFT_BYTES = 65_536;
 const MAX_LOCAL_DRAFTS_TOTAL_BYTES = 262_144;
 const utf8Bytes = (text: string) => new TextEncoder().encode(text).length;
 
-function restorePairedDrafts() {
-  draftStorageLocal = false;
-  draftStorageKey = pairedDraftStorageKey(getSession());
+function pendingDraftKey(key: string, pending: StoredDraft["pending"]) {
+  if (key !== "new" || !pending) return key;
+  try {
+    const target = JSON.parse(pending.target);
+    return Array.isArray(target) && typeof target[1] === "string" ? newDraftKey(target[1]) : key;
+  } catch {
+    return key;
+  }
+}
+
+function restoreDrafts(remote: boolean) {
+  draftStorageLocal = !remote;
+  draftStorageKey = remote ? pairedDraftStorageKey(getSession()) : null;
+  if (!remote) return restoreLocalDrafts();
   if (!draftStorageKey) return undefined;
   const drafts = new Map(Object.entries(get().drafts));
   try {
     const stored = JSON.parse(sessionStorage.getItem(draftStorageKey) ?? "{}") as Record<string, StoredDraft>;
-    for (const [key, draft] of Object.entries(stored)) {
+    for (const [storedKey, draft] of Object.entries(stored)) {
+      const key = pendingDraftKey(storedKey, draft?.pending);
       if (!draft || typeof draft.text !== "string" || !draft.text || drafts.has(key)) continue;
       const mentioned = Array.isArray(draft.mentioned)
         ? draft.mentioned.filter((path) => typeof path === "string")
@@ -1025,8 +1042,6 @@ function restorePairedDrafts() {
 }
 
 function restoreLocalDrafts() {
-  draftStorageKey = null;
-  draftStorageLocal = true;
   const drafts = new Map(Object.entries(get().drafts));
   try {
     const stored = JSON.parse(localStorage.getItem(LOCAL_DRAFTS_KEY) ?? "{}") as Record<string, StoredDraft>;
@@ -1050,7 +1065,7 @@ function restoreLocalDrafts() {
   return Object.fromEntries(drafts);
 }
 
-function persistPairedDrafts(changedKey: string) {
+function persistDrafts(changedKey: string, movedFrom?: string) {
   if (draftStorageKey) {
     const stored = Object.entries(get().drafts).filter(([, draft]) => draft.text).map(([key, draft]) => [
       key,
@@ -1069,7 +1084,6 @@ function persistPairedDrafts(changedKey: string) {
     return;
   }
   if (!draftStorageLocal) return;
-  // Merge only `changedKey` against current storage so separate tabs never clobber each other's drafts.
   const merged = new Map<string, Pick<StoredDraft, "text" | "mentioned">>();
   try {
     const existing = JSON.parse(localStorage.getItem(LOCAL_DRAFTS_KEY) ?? "{}") as Record<string, StoredDraft>;
@@ -1084,6 +1098,7 @@ function persistPairedDrafts(changedKey: string) {
     // Ignore malformed prior storage.
   }
   const draft = get().drafts[changedKey];
+  if (movedFrom && merged.get(movedFrom)?.text === draft?.text) merged.delete(movedFrom);
   if (draft?.text) {
     const candidate = { text: draft.text, mentioned: draft.mentioned };
     const candidateBytes = utf8Bytes(JSON.stringify(changedKey)) + utf8Bytes(JSON.stringify(candidate)) + 2;
@@ -1122,7 +1137,7 @@ async function submitDraft<T>(
   const recoverOnly = previous && (previous.restored || previous.target === target);
   const attempt = recoverOnly ? previous : { id: randomId(), target };
   sendAttempts.set(key, attempt);
-  persistPairedDrafts(key);
+  persistDrafts(key);
   let uncertain = false;
   let deliveryUnknown = false;
   try {
@@ -1152,7 +1167,7 @@ async function submitDraft<T>(
     }
     if (!uncertain && sendAttempts.get(key) === attempt) {
       sendAttempts.delete(key);
-      persistPairedDrafts(key);
+      persistDrafts(key);
     }
   }
 }
@@ -1494,12 +1509,17 @@ export const actions = {
 
   async start(agentId: string, cwd: string, content: ContentBlock[], options: Record<string, string>) {
     const target = JSON.stringify([agentId, cwd, Object.entries(options).sort()]);
-    const { thread } = await submitDraft("new", target, (receipt) =>
+    const key = newDraftKey(cwd);
+    const { thread } = await submitDraft(key, target, (receipt) =>
       client().request("threads.start", { agentId, cwd, content, options, ...receipt }),
     );
     mergeSummaries([thread]);
-    await actions.openThread(thread.id, true);
-    actions.navigate({ view: "thread", threadId: thread.id });
+    const route = get().route;
+    if (route.view === "new" && newDraftKey(route.projectPath) === key) {
+      actions.navigate({ view: "thread", threadId: thread.id });
+    } else if (!refs.has(thread.id) && !opening.has(thread.id) && !get().open[thread.id]) {
+      void client().request("threads.close", { threadId: thread.id }).catch(() => undefined);
+    }
     return thread;
   },
 
@@ -1604,7 +1624,7 @@ export const actions = {
         actions.updateDraft(threadId, () => previous);
         if (previousAttempt) {
           sendAttempts.set(threadId, previousAttempt);
-          persistPairedDrafts(threadId);
+          persistDrafts(threadId);
         }
         if (wasUnconfirmed) set({ unconfirmedDrafts: { ...get().unconfirmedDrafts, [threadId]: true } });
       }
@@ -1817,6 +1837,25 @@ export const actions = {
     }
   },
 
+  retargetNewDraft(from: string | null, to: string | null) {
+    const source = newDraftKey(from);
+    const destination = newDraftKey(to);
+    const current = get().drafts;
+    const draft = current[source];
+    if (!draft || source === destination || sendAttempts.has(source) || current[destination]) return;
+    if (draftStorageLocal) {
+      const saved = restoreLocalDrafts()?.[destination];
+      if (saved) {
+        set({ drafts: { ...current, [destination]: saved } });
+        return;
+      }
+    }
+    const drafts = { ...current, [destination]: draft };
+    delete drafts[source];
+    set({ drafts });
+    persistDrafts(destination, source);
+  },
+
   updateDraft(key: string, update: (draft: Draft) => Draft) {
     const drafts = { ...get().drafts };
     const previous = drafts[key] ?? emptyDraft;
@@ -1834,7 +1873,7 @@ export const actions = {
     } else {
       set({ drafts });
     }
-    persistPairedDrafts(key);
+    persistDrafts(key);
   },
 
   /** Puts a sent message back in the composer, above whatever is already there. Returns false when
@@ -1863,7 +1902,7 @@ export const actions = {
 
   confirmVerbatimResend(key: string) {
     sendAttempts.delete(key);
-    persistPairedDrafts(key);
+    persistDrafts(key);
     if (get().unconfirmedDrafts[key]) {
       const unconfirmedDrafts = { ...get().unconfirmedDrafts };
       delete unconfirmedDrafts[key];

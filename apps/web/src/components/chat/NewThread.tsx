@@ -6,7 +6,7 @@ import { useT } from "~/i18n";
 import { basename, samePath, shortVersion, tildePath } from "~/lib/format";
 import { cn } from "~/lib/utils";
 import { getPrefs, rememberAgentOption, resolveSavedAgentOptions, savePrefs, usePrefs } from "~/state/prefs";
-import { actions, useStore } from "~/state/store";
+import { actions, newDraftKey, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { ProjectMonogram } from "../ProjectMonogram";
@@ -52,6 +52,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const reqSeqRef = useRef(0);
 
   const selectCwd = (next: string | null) => {
+    actions.retargetNewDraft(projectPath, next);
     actions.navigate({ view: "new", projectPath: next, agentId: routeAgent }, true);
   };
   useEffect(() => {
@@ -81,6 +82,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     [projectPath, projects],
   );
   const effectiveCwd = selectedProject?.path ?? projectPath;
+  const draftKey = newDraftKey(effectiveCwd);
   const missingFolder = !!selectedProject && !selectedProject.exists;
   const selectedName = effectiveCwd ? (selectedProject?.name ?? (basename(effectiveCwd) || tildePath(effectiveCwd, home))) : null;
   const duplicateProjectName = useMemo(
@@ -357,7 +359,8 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
         </div>
         {needsSignIn && agent ? <SignInCard key={agent.id} agent={agent} /> : null}
         <Composer
-          draftKey="new"
+          key={draftKey}
+          draftKey={draftKey}
           agentName={agentName}
           cwd={effectiveCwd}
           options={options}
