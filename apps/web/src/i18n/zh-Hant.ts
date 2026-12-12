@@ -750,6 +750,8 @@ export const zhHant: Record<MessageKey, string> = {
   "mermaid.showDiagram": "檢視圖表",
   "mermaid.showCode": "檢視原始碼",
   "mermaid.failed": "無法繪製圖表。",
+  "visualization.unavailable": "此視覺化暫不支援離線預覽，可以查看原始檔。",
+  "visualization.outside": "僅自動預覽目前對話工作區內的檔案。",
   "preview.pdfFallback": "此瀏覽器不支援內嵌預覽 PDF。",
   "preview.downloadPdf": "下載 PDF",
   "changes.expandAll": "全部展開",

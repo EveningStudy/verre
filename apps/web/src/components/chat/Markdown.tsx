@@ -9,9 +9,10 @@ import { actions, useIsLocalDesktop, useStore } from "~/state/store";
 import { toast } from "~/state/toast";
 import { ContextMenu, Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, Tip } from "../ui/overlay";
 import { useHighlighter } from "./highlight";
-import { type FileRefToken, isClosedFence, isMathCodeLang, lexMarkdown, type MathRenderFn, type MathToken, tokensContainMath, useMathRenderer } from "./math";
+import { type CitationToken, type FileRefToken, isClosedFence, isMathCodeLang, lexMarkdown, type MathRenderFn, type MathToken, tokensContainMath, useMathRenderer, type VisualizationToken } from "./math";
 import { MermaidBlock } from "./MermaidBlock";
 import { useThreadCwd } from "./threadContext";
+import { Visualization } from "./Visualization";
 
 function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   const t = useT();
@@ -439,6 +440,11 @@ function inline(tokens: Token[] | undefined, renderMath: MathRenderFn | null, ke
         const ref = token as FileRefToken;
         return plain ? <code key={key}>{ref.path}</code> : <TagFileRef key={key} path={ref.path} line={ref.line} endLine={ref.endLine} />;
       }
+      case "citation": {
+        const citation = token as CitationToken;
+        const sources = citation.sources.join(", ");
+        return <sup key={key} title={sources} aria-label={sources} className="cursor-help text-muted-foreground">[{citation.numbers.join(", ")}]</sup>;
+      }
       case "math": {
         const math = token as MathToken;
         return <MathView key={key} tex={math.text} raw={math.raw} display={math.display} renderMath={renderMath} />;
@@ -492,6 +498,14 @@ function blocks(tokens: Token[], renderMath: MathRenderFn | null, keyPrefix = ""
     switch (token.type) {
       case "space":
         return null;
+      case "visualization": {
+        const visual = token as VisualizationToken;
+        return (
+          <Visualization key={`${key}:${visual.path}`} visual={visual} streaming={streaming}>
+            {(path) => <TagFileRef path={path} />}
+          </Visualization>
+        );
+      }
       case "paragraph":
         return <p key={key}>{inline((token as Tokens.Paragraph).tokens, renderMath, `${key}.`)}</p>;
       case "heading": {
@@ -574,13 +588,15 @@ export const Markdown = memo(function Markdown({
   className,
   fileRefs = true,
   streaming = false,
+  agentMessage = false,
 }: {
   text: string;
   className?: string;
   fileRefs?: boolean;
   streaming?: boolean;
+  agentMessage?: boolean;
 }) {
-  const tokens = useMemo(() => lexMarkdown(text), [text]);
+  const tokens = useMemo(() => lexMarkdown(text, agentMessage), [text, agentMessage]);
   const hasMath = useMemo(() => tokensContainMath(tokens), [tokens]);
   const renderMath = useMathRenderer(hasMath);
   return (

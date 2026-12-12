@@ -500,6 +500,23 @@ try {
   await waitFor(() => evaluate(`location.pathname.startsWith("/settings")`), "settings view");
   await send("Page.navigate", { url: new URL("/t/fake%3Ahistory?lang=en", endpoint).href });
   await textOnScreen("History line 450");
+  await textOnScreen("Score by level");
+  await textOnScreen("62%");
+  await textOnScreen("Only files in this conversation");
+  await textOnScreen("Could not load this file.");
+  await textOnScreen("This visualization can’t be previewed offline");
+  assert.equal(await evaluate(`document.querySelectorAll('figure[data-chart="line"] circle').length`), 3, "missing measurements stay missing");
+  assert.equal(await evaluate(`document.querySelectorAll('figure[data-chart="bar"] rect').length`), 2);
+  assert.equal(await evaluate(`document.querySelectorAll("[data-chart]").length`), 2, "inline code must stay literal");
+  assert.equal(await evaluate(`document.querySelector('sup[title="turn1view0, turn2search1"]')?.textContent`), "[1, 2]");
+  assert.equal(await evaluate(`!!window.untrusted || performance.getEntriesByType("resource").some(entry => entry.name.endsWith("/must-not-load"))`), false);
+  await evaluate(`document.querySelector('[data-chart="line"] svg').focus()`);
+  await press("Home", 36);
+  await textOnScreen("40%");
+  await click("button", "View full image");
+  await waitFor(() => evaluate(`document.querySelectorAll('[role="dialog"] [data-chart]').length === 2`), "expanded chart comparison");
+  await press("Escape", 27);
+  await waitFor(() => evaluate(`!document.querySelector('[role="dialog"]')`), "closed chart comparison");
   const timeline = await evaluate(`(() => {
     const box = document.querySelector("[data-item-id]").closest(".overflow-y-auto").getBoundingClientRect();
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };

@@ -135,9 +135,13 @@ Asking an agent for its sessions can launch it, and agents write their own logs 
 
 Historical `TurnEnd` items carry completion metadata supported by the source. A generic ACP replay can infer a boundary when a settled answer is followed by the next user input. Native completion events can also close the final turn. Timestamps, elapsed time and token usage are optional.
 
+### Native response references
+
+The web client recognizes standalone `visualize` references and inline citations in agent messages. When a completed response approaches the viewport, the client can request an HTML file under the conversation's working directory with `workspaceOnly: true`. The same relative-path and link checks apply locally and remotely. Only declarative `data-viz-chart` JSON from an inert template is rendered. Verre draws supported line and bar charts itself, without executing file scripts or loading external resources. Other formats retain a source-file action. Citation numbers identify the original source IDs within a message when no URL is available. Copies and Markdown exports preserve paths and source IDs. Native history and raw events stay unchanged.
+
 ## Background work
 
-An agent's tools can leave processes running after its turn ends (background shells, delegated agents). Each runtime records its existing child processes before the first user prompt. Live descendants that appear after that snapshot count as possible background work across turns and sessions on that runtime. Idle release waits for them because releasing the agent process ends its tree. `threads.detach` refuses with `background_work` until the client confirms with `force`. Every release is logged with its reason. Verre never prompts the agent when background work finishes; whether the agent resumes on its own is native behaviour.
+An agent's tools can leave processes running after its turn ends (background shells, delegated agents). Each runtime records its existing child processes before the first user prompt. Live descendants that appear after that snapshot count as possible background work across turns and sessions on that runtime. Idle release waits for them because releasing the agent process ends its tree. `threads.detach` refuses with `background_work` until the client confirms with `force`. Conversation rollback has its own `allowBackgroundRelease` confirmation and rechecks the conversation before releasing the session. Every release is logged with its reason. Verre never prompts the agent when background work finishes; whether the agent resumes on its own is native behaviour.
 
 ## Links between agents
 

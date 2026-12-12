@@ -1,6 +1,6 @@
 import { client } from "~/api/client";
 import type { Item, ThreadSummary } from "~/api/types";
-import { stripRefTagsToMarkdown } from "~/components/chat/math";
+import { answerMarkdown } from "~/components/chat/math";
 import { copyText } from "./utils";
 import { useStore } from "~/state/store";
 
@@ -95,7 +95,7 @@ export function formatThreadMarkdown(summary: ThreadSummary, items: Item[], agen
       }
       push("user", parts.join("\n\n"));
     } else if (item.type === "agent_message" && !skipped.has(item.id) && item.text.trim()) {
-      push("assistant", stripRefTagsToMarkdown(item.text));
+      push("assistant", answerMarkdown(item.text));
     }
   }
 

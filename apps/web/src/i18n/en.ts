@@ -748,6 +748,8 @@ export const en = {
   "mermaid.showDiagram": "Show diagram",
   "mermaid.showCode": "Show code",
   "mermaid.failed": "Could not render diagram.",
+  "visualization.unavailable": "This visualization can’t be previewed offline. You can inspect the source file.",
+  "visualization.outside": "Only files in this conversation’s workspace can be previewed automatically.",
   "preview.pdfFallback": "Inline PDF preview is not supported in this browser.",
   "preview.downloadPdf": "Download PDF",
   "changes.expandAll": "Expand all",

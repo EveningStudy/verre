@@ -238,7 +238,11 @@ impl Core {
             } else {
                 Some(files::directory(Path::new(raw_cwd))?)
             };
-            workspace::read_file(cwd.as_deref(), &params.path, remote)
+            workspace::read_file(
+                cwd.as_deref(),
+                &params.path,
+                remote || params.workspace_only == Some(true),
+            )
         })
         .await
         .map_err(internal)?

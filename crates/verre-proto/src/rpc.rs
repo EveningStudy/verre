@@ -741,6 +741,9 @@ pub struct WorkspacePathParams {
 pub struct WorkspaceFileParams {
     pub cwd: String,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workspace_only: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -78,9 +78,35 @@ fn main() {
     let browser = std::env::args().nth(1).as_deref() == Some("--browser-fixture");
     // The browser smoke scrolls a history longer than one page back to its first item.
     let transcript = if browser {
-        (1..=450)
+        let mut transcript: String = (1..=450)
             .map(|line| format!("History line {line}\n"))
-            .collect()
+            .collect();
+        fs::write(
+            cwd.join("figure.html"),
+            r#"<img src="/must-not-load" onerror="window.untrusted=true">
+            <script type="application/json" data-viz-chart>{"charts":[
+              {"title":"Score by level","columns":["level","score","prior"],"rows":[["Low",0.4,0.5],["High",0.62,null]],"spec":{"type":"line","x":"level","y":["score","prior"],"valueFormat":{"style":"percent"}}},
+              {"title":"Samples","rows":[{"mode":"A","count":2},{"mode":"B","count":4}],"spec":{"type":"bar","x":"mode","y":"count"}}
+            ]}</script><script>window.untrusted=true</script>"#,
+        )
+        .unwrap();
+        fs::write(
+            cwd.join("other.html"),
+            "<script>window.untrusted=true</script>",
+        )
+        .unwrap();
+        let marker = |file: &Path| {
+            let args = json!({"path": file.to_string_lossy().replace('\\', "/"), "mode": "wide"});
+            format!("\u{e200}visualize\u{e202}{args}\u{e201}")
+        };
+        let figure = marker(&cwd.join("figure.html"));
+        let outside = marker(&path.join("outside.html"));
+        let missing = marker(&cwd.join("missing.html"));
+        let other = marker(&cwd.join("other.html"));
+        transcript.push_str(&format!(
+            "Source \u{e200}cite\u{e202}turn1view0\u{e201} again \u{e200}cite\u{e202}turn1view0\u{e202}turn2search1\u{e201}\n`{figure}`\n{outside}\n{missing}\n{other}\n{figure}\n"
+        ));
+        transcript
     } else {
         "\n\n".to_owned()
     };
@@ -378,6 +404,23 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     let mut second = Client::connect(addr, &session, &origin).await;
     assert_eq!(first.call("app.hello", hello()).await["protocolVersion"], 1);
     second.call("app.hello", hello()).await;
+    let preview = first
+        .call(
+            "workspace.readFile",
+            json!({"cwd": cwd, "path": "file.rs", "workspaceOnly": true}),
+        )
+        .await;
+    assert_eq!(preview["resolvedPath"], "file.rs");
+    for invalid in [
+        json!({"cwd": "", "path": cwd.join("file.rs"), "workspaceOnly": true}),
+        json!({"cwd": cwd, "path": cwd.join("file.rs"), "workspaceOnly": true}),
+        json!({"cwd": cwd, "path": "../workspace/file.rs", "workspaceOnly": true}),
+    ] {
+        assert_eq!(
+            first.request("workspace.readFile", invalid).await["error"]["code"],
+            "bad_request"
+        );
+    }
     first.call("app.presence", json!({"visible": true})).await;
     assert_eq!(first.call("app.ping", json!({})).await, json!({}));
     let agents = first.call("agents.list", json!({})).await;

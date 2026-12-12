@@ -1,4 +1,4 @@
-import { Marked, type Token, type Tokens } from "marked";
+import { Marked, type MarkedExtension, type Token, type Tokens } from "marked";
 import { useEffect, useState } from "react";
 
 export type MathRenderFn = (tex: string, displayMode: boolean) => string | null;
@@ -138,13 +138,18 @@ function formatCodeSpan(content: string): string {
   return `${fence}${pad}${content}${pad}${fence}`;
 }
 
-export function stripRefTagsToMarkdown(text: string): string {
-  if (!/<ref_(?:file|snippet)\b/i.test(text)) return text;
+export function answerMarkdown(text: string): string {
+  if (!/<ref_(?:file|snippet)\b|\uE200/i.test(text)) return text;
   const protectedAndRefs =
-    /(^[ ]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ ]{0,3}\2[ \t]*(?=\r?\n|$)|$))|(`+)([\s\S]*?)\3|\\<|(<ref_(?:file|snippet)\b[^<>]*?\/?>(?:<\/ref_(?:file|snippet)>)?)/gim;
+    /(^[ ]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ ]{0,3}\2[ \t]*(?=\r?\n|$)|$))|(`+)([\s\S]*?)\3|\\<|(<ref_(?:file|snippet)\b[^<>]*?\/?>(?:<\/ref_(?:file|snippet)>)?)|\uE200(?:cite|visualize)\uE202[^\r\n\uE201]{1,8192}\uE201/gim;
   return text.replace(protectedAndRefs, (whole, fence, _fenceMarker, inlineTicks, _inlineBody, refTag) => {
     if (fence || inlineTicks || whole === "\\<") return whole;
-    if (!refTag) return whole;
+    if (!refTag) {
+      const visual = parseVisualization(whole);
+      if (visual) return formatCodeSpan(visual.path);
+      const citation = parseCitation(whole);
+      return citation ? `[${citation.sources.join(", ")}]` : whole;
+    }
     const parsed = parseRefTag(refTag);
     if (!parsed) return whole;
     const suffix = parsed.line ? (parsed.endLine ? `:${parsed.line}-${parsed.endLine}` : `:${parsed.line}`) : "";
@@ -169,7 +174,7 @@ const INLINE_DOUBLE_DOLLAR = /^\$\$(?!\$)((?:(?!\n\s*\n)[\s\S])+?)\$\$(?!\$)/;
 const INLINE_BRACKET = /^\\\[((?:(?!\n\s*\n)[\s\S])+?)\\\]/;
 const INLINE_PAREN = /^\\\(([^\n]+?)\\\)/;
 
-const markdownParser = new Marked({
+const markdownOptions: MarkedExtension = {
   gfm: true,
   breaks: true,
   hooks: {
@@ -253,6 +258,65 @@ const markdownParser = new Marked({
       },
     },
   ],
+};
+
+export interface VisualizationToken extends Tokens.Generic {
+  type: "visualization";
+  path: string;
+  title?: string;
+  wide: boolean;
+}
+
+export interface CitationToken extends Tokens.Generic {
+  type: "citation";
+  sources: string[];
+  numbers: number[];
+}
+
+function parseVisualization(src: string): VisualizationToken | undefined {
+  const match = /^ {0,3}\uE200visualize\uE202([^\r\n\uE201]{1,8192})\uE201[ \t]*(?:\r?\n|$)/.exec(src);
+  if (!match) return undefined;
+  try {
+    const data = JSON.parse(match[1]!);
+    if (typeof data?.path !== "string" || /[\0-\x1f]/.test(data.path) || !/\.html?$/i.test(data.path)) return undefined;
+    return {
+      type: "visualization", raw: match[0], path: data.path,
+      title: typeof data.title === "string" ? data.title.trim().slice(0, 200) : undefined,
+      wide: data.mode === "wide",
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function parseCitation(src: string): CitationToken | undefined {
+  const match = /^\uE200cite((?:\uE202turn[\w-]{1,80}){1,32})\uE201/.exec(src);
+  if (!match) return undefined;
+  return { type: "citation", raw: match[0], sources: match[1]!.split("\uE202").slice(1), numbers: [] };
+}
+
+const markdownParser = new Marked(markdownOptions);
+const agentParser = new Marked(markdownOptions, {
+  extensions: [
+    {
+      name: "visualization",
+      level: "block",
+      start(src) {
+        const index = src.search(/^ {0,3}\uE200visualize\uE202/m);
+        return index < 0 ? undefined : index;
+      },
+      tokenizer: parseVisualization,
+    },
+    {
+      name: "citation",
+      level: "inline",
+      start(src) {
+        const index = src.indexOf("\uE200cite\uE202");
+        return index < 0 ? undefined : index;
+      },
+      tokenizer: parseCitation,
+    },
+  ],
 });
 
 export function isMathCodeLang(lang: string | undefined): boolean {
@@ -291,6 +355,17 @@ export function tokensContainMath(tokens: readonly Token[]): boolean {
   return false;
 }
 
-export function lexMarkdown(text: string): Token[] {
-  return markdownParser.lexer(text);
+export function lexMarkdown(text: string, agentMessage = false): Token[] {
+  if (!agentMessage || !text.includes("\uE200")) return markdownParser.lexer(text);
+  const tokens = agentParser.lexer(text);
+  const sources = new Map<string, number>();
+  agentParser.walkTokens(tokens, (token) => {
+    if (token.type !== "citation") return;
+    const citation = token as CitationToken;
+    citation.numbers = citation.sources.map((source) => {
+      if (!sources.has(source)) sources.set(source, sources.size + 1);
+      return sources.get(source)!;
+    });
+  });
+  return tokens;
 }

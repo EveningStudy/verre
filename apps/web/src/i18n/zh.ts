@@ -750,6 +750,8 @@ export const zh: Record<MessageKey, string> = {
   "mermaid.showDiagram": "查看图表",
   "mermaid.showCode": "查看源码",
   "mermaid.failed": "无法渲染图表。",
+  "visualization.unavailable": "这个可视化暂不支持离线预览，可以查看源文件。",
+  "visualization.outside": "仅自动预览当前会话工作区内的文件。",
   "preview.pdfFallback": "当前浏览器不支持内嵌预览 PDF。",
   "preview.downloadPdf": "下载 PDF",
   "changes.expandAll": "全部展开",

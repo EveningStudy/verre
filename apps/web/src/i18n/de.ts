@@ -750,6 +750,8 @@ export const de: Record<MessageKey, string> = {
   "mermaid.showDiagram": "Diagramm anzeigen",
   "mermaid.showCode": "Code anzeigen",
   "mermaid.failed": "Diagramm konnte nicht gerendert werden.",
+  "visualization.unavailable": "Für diese Visualisierung ist keine Offline-Vorschau verfügbar. Sie können die Quelldatei ansehen.",
+  "visualization.outside": "Die automatische Vorschau ist auf Dateien im Arbeitsbereich dieser Unterhaltung beschränkt.",
   "preview.pdfFallback": "Eingebettete PDF-Vorschau wird in diesem Browser nicht unterstützt.",
   "preview.downloadPdf": "PDF herunterladen",
   "changes.expandAll": "Alle ausklappen",

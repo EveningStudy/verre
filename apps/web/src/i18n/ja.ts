@@ -750,6 +750,8 @@ export const ja: Record<MessageKey, string> = {
   "mermaid.showDiagram": "図を表示",
   "mermaid.showCode": "コードを表示",
   "mermaid.failed": "図を描画できませんでした。",
+  "visualization.unavailable": "この図はオフラインでプレビューできません。ソースファイルを確認できます。",
+  "visualization.outside": "この会話のワークスペース内のファイルのみ自動でプレビューします。",
   "preview.pdfFallback": "このブラウザーではインライン PDF プレビューに対応していません。",
   "preview.downloadPdf": "PDF をダウンロード",
   "changes.expandAll": "すべて展開",

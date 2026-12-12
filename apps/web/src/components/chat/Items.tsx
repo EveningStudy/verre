@@ -208,7 +208,7 @@ export const AgentMessage = memo(function AgentMessage({ item }: { item: ItemOf<
   const text = useDeferredValue(item.text);
   return (
     <div data-find-text data-quote-source className="min-w-0 px-0.5 text-sm leading-relaxed text-foreground">
-      {text ? <Markdown text={text} streaming={item.streaming} className={item.streaming ? "streaming" : undefined} /> : null}
+      {text ? <Markdown text={text} agentMessage streaming={item.streaming || text !== item.text} className={item.streaming ? "streaming" : undefined} /> : null}
       {item.streaming && !item.text ? <span className="inline-block h-3.5 w-1.5 animate-pulse rounded-[1px] bg-foreground/55" /> : null}
     </div>
   );

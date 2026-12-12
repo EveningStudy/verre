@@ -750,6 +750,8 @@ export const es: Record<MessageKey, string> = {
   "mermaid.showDiagram": "Mostrar diagrama",
   "mermaid.showCode": "Mostrar código",
   "mermaid.failed": "No se pudo renderizar el diagrama.",
+  "visualization.unavailable": "Esta visualización no admite la vista previa sin conexión. Puedes consultar el archivo fuente.",
+  "visualization.outside": "Solo se muestra la vista previa automática de los archivos del espacio de trabajo de esta conversación.",
   "preview.pdfFallback": "Este navegador no admite la vista previa integrada de PDF.",
   "preview.downloadPdf": "Descargar PDF",
   "changes.expandAll": "Expandir todo",

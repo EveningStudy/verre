@@ -359,9 +359,9 @@ fn parse_worktrees(data: &[u8], root: &Path) -> WorktreesResult {
 pub(crate) fn read_file(
     cwd: Option<&Path>,
     raw: &str,
-    remote: bool,
+    workspace_only: bool,
 ) -> Result<WorkspaceFileResult> {
-    let relative = if remote {
+    let relative = if workspace_only {
         Some(relative_path(raw)?)
     } else {
         None
@@ -376,13 +376,13 @@ pub(crate) fn read_file(
     let target = match cwd {
         Some(cwd) => {
             let joined = cwd.join(path);
-            if remote {
+            if workspace_only {
                 files::reject_links_under(cwd, &joined)?
             } else {
                 joined
             }
         }
-        None if !remote && path.is_absolute() => path,
+        None if !workspace_only && path.is_absolute() => path,
         None => return Err(bad_request("File preview requires a workspace directory")),
     };
     let canonical = fs::canonicalize(&target)

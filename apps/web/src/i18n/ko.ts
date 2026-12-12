@@ -750,6 +750,8 @@ export const ko: Record<MessageKey, string> = {
   "mermaid.showDiagram": "다이어그램 보기",
   "mermaid.showCode": "코드 보기",
   "mermaid.failed": "다이어그램을 렌더링할 수 없습니다.",
+  "visualization.unavailable": "이 시각화는 오프라인 미리 보기를 지원하지 않습니다. 원본 파일을 확인할 수 있습니다.",
+  "visualization.outside": "이 대화의 작업 공간에 있는 파일만 자동으로 미리 볼 수 있습니다.",
   "preview.pdfFallback": "이 브라우저에서는 인라인 PDF 미리보기를 지원하지 않습니다.",
   "preview.downloadPdf": "PDF 다운로드",
   "changes.expandAll": "모두 펼치기",

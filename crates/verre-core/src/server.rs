@@ -529,6 +529,7 @@ async fn workspace_file(
     let params = verre_proto::rpc::WorkspaceFileParams {
         cwd: query.cwd,
         path: query.path,
+        workspace_only: None,
     };
     match state.core.open_workspace_pdf(params, client.remote()).await {
         Ok((file, size, name)) => {

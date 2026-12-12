@@ -14,7 +14,7 @@ import { Spinner } from "../ui/primitives";
 import { ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
 import { AnswerFooter, AgentMessage, NoticeRow, PlanCard, Reasoning, RequestItem, ToolCallRow, TurnEnd, UserMessage } from "./Items";
 import { SelectionActions } from "./SelectionActions";
-import { stripRefTagsToMarkdown } from "./math";
+import { answerMarkdown } from "./math";
 import { diffStats } from "./ToolDetails";
 import {
   type FollowMode,
@@ -227,7 +227,7 @@ function answersByTurn(items: Item[], running: boolean, preambles: Set<string>) 
     } else {
       if (isUnsettled(item)) unsettled = true;
       if (item.type === "agent_message" && !item.streaming && !preambles.has(item.id) && item.text.trim()) {
-        texts.push(stripRefTagsToMarkdown(item.text));
+        texts.push(answerMarkdown(item.text));
         lastAnswer = item.id;
       }
     }
