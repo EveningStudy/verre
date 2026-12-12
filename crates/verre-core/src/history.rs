@@ -186,20 +186,34 @@ impl WatchState {
 }
 
 #[cfg(unix)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DirectoryId {
     dev: u64,
     ino: u64,
+    // Keeping the descriptor open on Unix prevents the filesystem from recycling the inode between
+    // polls if the directory is deleted and recreated without blocking unlink.
+    _pin: fs::File,
 }
+
+#[cfg(unix)]
+impl PartialEq for DirectoryId {
+    fn eq(&self, other: &Self) -> bool {
+        self.dev == other.dev && self.ino == other.ino
+    }
+}
+
+#[cfg(unix)]
+impl Eq for DirectoryId {}
 
 #[cfg(unix)]
 fn directory_id(path: &Path) -> Option<DirectoryId> {
     use std::os::unix::fs::MetadataExt;
 
-    let meta = fs::metadata(path).ok()?;
+    let file = fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
     meta.is_dir().then_some(DirectoryId {
         dev: meta.dev(),
         ino: meta.ino(),
+        _pin: file,
     })
 }
 
