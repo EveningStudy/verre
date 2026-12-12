@@ -109,7 +109,7 @@ The history readers produce `ThreadSummary` rows for the index and items on dema
 
 | Agent | Listing | Items | Continue |
 |---|---|---|---|
-| Codex | Native state DB, archived and active rollouts, stored history projections, and cached Desktop catalogs. `thread/list` on installations without a readable state DB. | Paged native turns and items, with a read-only projection or rollout fallback, including compressed segments. Catalog-only sessions have titles and no local body. | `thread/resume` for local sessions |
+| Codex | Native state DB, archived and active rollouts, stored history projections, and cached Desktop catalogs. `thread/list` on installations without a readable state DB. | Paged native turns and items, with a read-only projection or rollout fallback, including split and compressed segments. Catalog-only sessions have titles and no local body. | `thread/resume` for local sessions |
 | Claude Code | scan `~/.claude/projects/**/*.jsonl` | parse the JSONL | `--resume <id>` |
 | Antigravity (CLI store) | `~/.gemini/antigravity-cli` read like the desktop store, merged with ACP `session/list` when Verre asks the agent. The CLI's own logs tell print, ACP and interactive runs apart; each log is read again only after it changes. | `conversations/<id>.db`, then ACP `session/load` | same session |
 | Antigravity (desktop app store) | `~/.gemini/antigravity/conversation_summaries.db` | `conversations/<id>.db` (`steps` protobuf, decoded best-effort; text from the FTS tables) | read-only unless ACP can load it |

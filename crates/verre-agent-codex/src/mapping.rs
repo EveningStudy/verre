@@ -18,10 +18,105 @@ pub(crate) fn string(value: &Value, key: &str) -> Option<String> {
 }
 
 pub(crate) fn display_path(path: &str) -> String {
+    let decoded = decode_file_uri(path);
+    let path = decoded.as_deref().unwrap_or(path);
     if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{unc}")
     } else {
         path.strip_prefix(r"\\?\").unwrap_or(path).to_owned()
+    }
+}
+
+fn decode_file_uri(raw: &str) -> Option<String> {
+    let rest = raw
+        .strip_prefix("file:")
+        .or_else(|| raw.strip_prefix("FILE:"))?;
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let mut path = if let Some(after) = rest.strip_prefix("//") {
+        let slash = after.find(['/', '\\'])?;
+        let host = &after[..slash];
+        let tail = &after[slash..];
+        if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
+            tail.to_owned()
+        } else {
+            format!("//{host}{tail}")
+        }
+    } else {
+        rest.to_owned()
+    };
+    path = percent_decode(&path);
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3
+        && matches!(bytes[0], b'/' | b'\\')
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+    {
+        path.remove(0);
+    }
+    if cfg!(windows) && (path.starts_with("//") || path.as_bytes().get(1) == Some(&b':')) {
+        path = path.replace('/', "\\");
+    }
+    (!path.is_empty()).then_some(path)
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_value(bytes[i + 1]), hex_value(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn command_value(raw: &Value) -> Option<String> {
+    if let Some(command) = raw.as_str() {
+        return (!command.is_empty()).then(|| command_text(command));
+    }
+    let parts: Vec<&str> = raw.as_array()?.iter().filter_map(Value::as_str).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let joined = parts
+        .iter()
+        .map(|part| quote_command_part(part))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(command_text(&joined))
+}
+
+fn quote_command_part(part: &str) -> String {
+    if !part.is_empty()
+        && !part
+            .chars()
+            .any(|ch| ch.is_whitespace() || matches!(ch, '"' | '\'' | '|' | ';' | '&' | '<' | '>'))
+    {
+        return part.to_owned();
+    }
+    if !part.contains('"') {
+        format!("\"{part}\"")
+    } else if !part.contains('\'') {
+        format!("'{part}'")
+    } else {
+        let escaped = part.replace('"', r#"\""#);
+        format!("\"{escaped}\"")
     }
 }
 
@@ -96,7 +191,9 @@ fn user_content(input: &Value) -> Option<ContentBlock> {
             text: string(input, "text")?,
         },
         "image" => {
-            let url = string(input, "url").or_else(|| string(input, "fileId"))?;
+            let url = string(input, "url")
+                .or_else(|| string(input, "image_url"))
+                .or_else(|| string(input, "fileId"))?;
             if let Some((mime, data)) = url
                 .strip_prefix("data:")
                 .and_then(|value| value.split_once(";base64,"))
@@ -114,10 +211,10 @@ fn user_content(input: &Value) -> Option<ContentBlock> {
                 }
             }
         }
-        "localImage" => ContentBlock::Image {
+        "localImage" | "local_image" => ContentBlock::Image {
             mime_type: String::new(),
             data: None,
-            uri: string(input, "path"),
+            uri: string(input, "path").map(|path| display_path(&path)),
         },
         "mention" | "skill" => ContentBlock::File {
             path: display_path(input["path"].as_str()?),
@@ -194,6 +291,12 @@ pub(crate) fn transcript(thread: &Value) -> Transcript {
         items,
         ..Transcript::default()
     }
+}
+
+pub fn thread_item(raw: &Value, turn_id: Option<&str>, ts: Option<i64>) -> Option<ItemDraft> {
+    let mut mapped = item(raw, turn_id, false)?;
+    mapped.ts = ts.or(mapped.ts);
+    Some(mapped)
 }
 
 pub(crate) fn item(raw: &Value, turn_id: Option<&str>, streaming: bool) -> Option<ItemDraft> {
@@ -284,7 +387,7 @@ fn tool(item_type: &str, id: &str, raw: &Value, streaming: bool) -> Option<ToolC
         name: string(raw, "tool"),
         title: item_type.into(),
         status: match raw["status"].as_str() {
-            Some("inProgress") => ToolStatus::InProgress,
+            Some("inProgress" | "in_progress") => ToolStatus::InProgress,
             Some("failed" | "declined" | "interrupted") => ToolStatus::Failed,
             Some("completed") => ToolStatus::Completed,
             _ if streaming => ToolStatus::InProgress,
@@ -299,10 +402,15 @@ fn tool(item_type: &str, id: &str, raw: &Value, streaming: bool) -> Option<ToolC
     match item_type {
         "commandExecution" => {
             tool.kind = ToolKind::Execute;
-            let command = raw["command"].as_str().map(command_text);
+            let command = command_value(&raw["command"]);
             let cwd = raw["cwd"].as_str().map(display_path);
             tool.title = command.clone().unwrap_or_else(|| "Run command".into());
-            tool.input = Some(json!({"command": command, "cwd": cwd}));
+            tool.input = Some(match raw["completedAtMs"].as_i64() {
+                Some(completed) => {
+                    json!({"command": command, "cwd": cwd, "completedAtMs": completed})
+                }
+                None => json!({"command": command, "cwd": cwd}),
+            });
             tool.content.push(ToolContent::Terminal {
                 command,
                 cwd,
@@ -332,18 +440,46 @@ fn tool(item_type: &str, id: &str, raw: &Value, streaming: bool) -> Option<ToolC
             tool.title = string(raw, "tool").unwrap_or_else(|| "Tool call".into());
             tool.output = non_null(&raw["contentItems"]);
         }
+        "functionCallOutput" => {
+            let name = string(raw, "name");
+            tool.name.clone_from(&name);
+            tool.title = match (string(raw, "namespace"), name) {
+                (Some(namespace), Some(name)) => format!("{namespace}: {name}"),
+                (_, Some(name)) => name,
+                _ => "Tool output".into(),
+            };
+            tool.output = non_null(&raw["output"]);
+        }
         "webSearch" => {
             tool.kind = ToolKind::Search;
             tool.title = string(raw, "query")
                 .filter(|query| !query.is_empty())
+                .or_else(|| string(&raw["action"], "url").filter(|value| !value.is_empty()))
+                .or_else(|| string(&raw["action"], "query").filter(|value| !value.is_empty()))
+                .or_else(|| {
+                    array(&raw["action"]["queries"])
+                        .first()
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned)
+                })
                 .unwrap_or_else(|| "Web search".into());
             tool.input = Some(json!({"query": raw["query"], "action": raw["action"]}));
+            tool.output = (!array(&raw["results"]).is_empty()).then(|| raw["results"].clone());
         }
         "collabAgentToolCall" => {
             tool.kind = ToolKind::Agent;
             tool.title = string(raw, "tool").unwrap_or_else(|| "Collaborate with agent".into());
-            tool.input = non_null(&raw["prompt"]);
-            tool.output = non_null(&raw["agentsStates"]);
+            tool.input = match raw["completedAtMs"].as_i64() {
+                Some(completed) => {
+                    Some(json!({"prompt": raw["prompt"], "completedAtMs": completed}))
+                }
+                None => non_null(&raw["prompt"]),
+            };
+            tool.output = non_null(&raw["agentsStates"]).or_else(|| {
+                (!array(&raw["receiverThreadIds"]).is_empty())
+                    .then(|| json!({"receiverThreadIds": raw["receiverThreadIds"]}))
+            });
             if raw["tool"] == "spawnAgent" {
                 tool.child_thread_ids = array(&raw["receiverThreadIds"])
                     .iter()
@@ -364,6 +500,35 @@ fn tool(item_type: &str, id: &str, raw: &Value, streaming: bool) -> Option<ToolC
             tool.kind = ToolKind::Read;
             tool.title = "View image".into();
             tool.locations = locations(&json!([raw]));
+            tool.input = string(raw, "path").map(|path| json!({"path": display_path(&path)}));
+        }
+        "sleep" => {
+            let duration_ms = raw["durationMs"].as_u64();
+            tool.name = Some("sleep".into());
+            tool.title = match duration_ms {
+                Some(ms) if ms >= 1000 && ms % 1000 == 0 => format!("Wait {}s", ms / 1000),
+                Some(ms) if ms >= 1000 => format!("Wait {:.1}s", ms as f64 / 1000.0),
+                Some(ms) => format!("Wait {ms}ms"),
+                None => "Wait".into(),
+            };
+            tool.input = duration_ms.map(|ms| json!({"durationMs": ms}));
+            tool.output = None;
+        }
+        "imageGeneration" => {
+            tool.name = Some("imageGeneration".into());
+            tool.title = "Generate image".into();
+            tool.input =
+                non_null(&raw["revisedPrompt"]).map(|prompt| json!({"revisedPrompt": prompt}));
+            // Keep multi-megabyte base64 PNGs in `result` out of timeline JSON payloads.
+            tool.output = non_null(&raw["failure"]);
+            tool.locations = string(raw, "savedPath")
+                .map(|path| {
+                    vec![ToolLocation {
+                        path: display_path(&path),
+                        line: None,
+                    }]
+                })
+                .unwrap_or_default();
         }
         _ => return None,
     }
@@ -769,5 +934,150 @@ mod tests {
             level("guardianWarning", "Blocked shell action"),
             NoticeLevel::Warning
         );
+    }
+
+    #[test]
+    fn maps_modern_thread_items_array_commands_and_file_uris() {
+        let cmd = thread_item(
+            &json!({
+                "id": "cmd-1",
+                "type": "commandExecution",
+                "command": ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-Command", "git status"],
+                "cwd": "file:///D:/Dev/Projects/verre",
+                "aggregatedOutput": "clean",
+                "exitCode": 0,
+                "status": "completed",
+                "completedAtMs": 2000
+            }),
+            Some("turn-1"),
+            Some(1000),
+        )
+        .unwrap();
+        assert_eq!(cmd.ts, Some(1000));
+        let ItemKind::ToolCall(tool) = cmd.kind else {
+            panic!("expected commandExecution tool call");
+        };
+        assert_eq!(tool.kind, ToolKind::Execute);
+        assert_eq!(
+            tool.title,
+            "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -Command \"git status\""
+        );
+        assert_eq!(tool.input.as_ref().unwrap()["completedAtMs"], json!(2000));
+        assert!(matches!(
+            tool.content.first(),
+            Some(ToolContent::Terminal { cwd: Some(cwd), .. })
+                if cwd == if cfg!(windows) { r"D:\Dev\Projects\verre" } else { "D:/Dev/Projects/verre" }
+        ));
+
+        let user = thread_item(
+            &json!({
+                "id": "user-1",
+                "type": "userMessage",
+                "content": [
+                    {"type": "text", "text": "Look"},
+                    {"type": "image", "image_url": "data:image/png;base64,AAAA"},
+                    {"type": "local_image", "path": "file:///C:/tmp/a%20b.png"}
+                ]
+            }),
+            Some("turn-1"),
+            None,
+        )
+        .unwrap();
+        let ItemKind::UserMessage { content } = user.kind else {
+            panic!("expected user message");
+        };
+        assert_eq!(content.len(), 3);
+        assert!(matches!(
+            &content[1],
+            ContentBlock::Image {
+                mime_type,
+                data: Some(data),
+                uri: None,
+            } if mime_type == "image/png" && data == "AAAA"
+        ));
+        assert!(matches!(
+            &content[2],
+            ContentBlock::Image {
+                uri: Some(uri),
+                ..
+            } if uri == if cfg!(windows) { r"C:\tmp\a b.png" } else { "C:/tmp/a b.png" }
+        ));
+
+        let sleep = thread_item(
+            &json!({"id": "sleep-1", "type": "sleep", "durationMs": 45000}),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            sleep.kind,
+            ItemKind::ToolCall(ToolCall { title, .. }) if title == "Wait 45s"
+        ));
+
+        let image_gen = thread_item(
+            &json!({
+                "id": "img-1",
+                "type": "imageGeneration",
+                "status": "completed",
+                "revisedPrompt": "Diagram",
+                "result": "HUGE_BASE64_PAYLOAD",
+                "savedPath": "file:///C:/tmp/out.png",
+                "failure": null
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+        let ItemKind::ToolCall(tool) = image_gen.kind else {
+            panic!("expected imageGeneration tool call");
+        };
+        assert_eq!(tool.title, "Generate image");
+        assert_eq!(tool.output, None);
+        assert_eq!(tool.locations.len(), 1);
+        assert_eq!(
+            tool.locations[0].path,
+            if cfg!(windows) {
+                r"C:\tmp\out.png"
+            } else {
+                "C:/tmp/out.png"
+            }
+        );
+
+        let search = thread_item(
+            &json!({
+                "id": "ws-1",
+                "type": "webSearch",
+                "query": "",
+                "action": {"type": "openPage", "url": "https://example.test/docs"},
+                "results": [{"title": "Docs"}]
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+        let ItemKind::ToolCall(tool) = search.kind else {
+            panic!("expected webSearch tool call");
+        };
+        assert_eq!(tool.kind, ToolKind::Search);
+        assert_eq!(tool.title, "https://example.test/docs");
+        assert!(tool.output.is_some());
+
+        let func = thread_item(
+            &json!({
+                "id": "fn-1",
+                "type": "functionCallOutput",
+                "namespace": "custom",
+                "name": "lookup",
+                "output": "ok"
+            }),
+            None,
+            None,
+        )
+        .unwrap();
+        let ItemKind::ToolCall(tool) = func.kind else {
+            panic!("expected functionCallOutput tool call");
+        };
+        assert_eq!(tool.title, "custom: lookup");
+        assert_eq!(tool.output, Some(json!("ok")));
     }
 }

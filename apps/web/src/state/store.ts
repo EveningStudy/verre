@@ -455,6 +455,9 @@ function applyThreadEvent(threadId: string, event: ThreadEvent) {
     case "item_added":
     case "item_updated":
       patchOpen(threadId, (thread) => ({ items: upsertItem(thread.items, event.item) }));
+      if (event.item.type === "tool_call" && event.item.childThreadIds.length > 0) {
+        syncMissingChildren(threadId, [event.item]);
+      }
       break;
     case "text_delta":
       patchOpen(threadId, (thread) => ({
@@ -465,9 +468,14 @@ function applyThreadEvent(threadId: string, event: ThreadEvent) {
         ),
       }));
       break;
-    case "summary":
+    case "summary": {
+      const previousChildCount = get().open[threadId]?.summary.childCount ?? get().threads[threadId]?.childCount ?? 0;
       mergeSummaries([event.thread]);
+      if (event.thread.childCount > previousChildCount) {
+        syncMissingChildren(threadId, [], event.thread.childCount, previousChildCount);
+      }
       break;
+    }
     case "options":
       patchOpen(threadId, () => ({ options: event.options }));
       break;
@@ -735,17 +743,79 @@ function rootListParams() {
   };
 }
 
-async function loadChildren(threadId: string) {
-  const page = await client().request("threads.list", {
-    parentId: threadId,
-    includeChildren: true,
-    includeInternal: true,
-    includeArchived: true,
-    limit: 100,
+const childrenInflight = new Map<string, Promise<ThreadSummary[]>>();
+const childrenReload = new Set<string>();
+const missingChildrenFetched = new Map<string, Set<string>>();
+
+function loadChildren(threadId: string): Promise<ThreadSummary[]> {
+  const existing = childrenInflight.get(threadId);
+  if (existing) {
+    childrenReload.add(threadId);
+    return existing;
+  }
+  const run = async (): Promise<ThreadSummary[]> => {
+    let latest: ThreadSummary[] = [];
+    for (;;) {
+      childrenReload.delete(threadId);
+      const page = await client().request("threads.list", {
+        parentId: threadId,
+        includeChildren: true,
+        includeInternal: true,
+        includeArchived: true,
+        limit: 100,
+      });
+      latest = page.threads.filter((thread) => !isExcludedCodexThread(thread));
+      mergeSummaries(latest);
+      if (!childrenReload.has(threadId)) return latest;
+    }
+  };
+  const promise = run().finally(() => {
+    childrenReload.delete(threadId);
+    if (childrenInflight.get(threadId) === promise) childrenInflight.delete(threadId);
   });
-  const threads = page.threads.filter((thread) => !isExcludedCodexThread(thread));
-  mergeSummaries(threads);
-  return threads;
+  childrenInflight.set(threadId, promise);
+  return promise;
+}
+
+function syncMissingChildren(
+  parentId: string,
+  items: readonly Item[],
+  childCount?: number,
+  previousChildCount?: number,
+) {
+  const threads = get().threads;
+  const attempted = missingChildrenFetched.get(parentId);
+  const missing: string[] = [];
+  for (const item of items) {
+    if (item.type !== "tool_call") continue;
+    for (const childId of item.childThreadIds) {
+      if (!threads[childId] && !attempted?.has(childId)) missing.push(childId);
+    }
+  }
+  const countGrew =
+    childCount !== undefined &&
+    childCount > (previousChildCount ?? 0) &&
+    Object.values(threads).filter((thread) => thread.parent?.threadId === parentId).length < childCount;
+  if (missing.length === 0 && !countGrew) return;
+  if (missing.length > 0) {
+    const tracked = attempted ?? new Set<string>();
+    for (const id of missing) tracked.add(id);
+    missingChildrenFetched.set(parentId, tracked);
+  }
+  void loadChildren(parentId)
+    .then(() => {
+      const current = get().threads;
+      const tracked = missingChildrenFetched.get(parentId);
+      if (!tracked) return;
+      for (const id of missing) if (current[id]) tracked.delete(id);
+      if (tracked.size === 0) missingChildrenFetched.delete(parentId);
+    })
+    .catch(() => {
+      const tracked = missingChildrenFetched.get(parentId);
+      if (!tracked) return;
+      for (const id of missing) tracked.delete(id);
+      if (tracked.size === 0) missingChildrenFetched.delete(parentId);
+    });
 }
 
 let prefsLoaded = false;
@@ -954,6 +1024,12 @@ function applySnapshot(threadId: string, result: ThreadOpenResult) {
     },
     threads: { ...get().threads, [threadId]: result.thread },
   });
+  missingChildrenFetched.delete(threadId);
+  if (result.thread.childCount > 0) {
+    void loadChildren(threadId).catch(() => undefined);
+  } else {
+    syncMissingChildren(threadId, result.items);
+  }
 }
 
 function threadCwd(threadId: string) {
@@ -1355,7 +1431,12 @@ export const actions = {
           },
           threads: { ...get().threads, [threadId]: result.thread },
         });
-        if (result.thread.childCount > 0) void loadChildren(threadId).catch(() => undefined);
+        missingChildrenFetched.delete(threadId);
+        if (result.thread.childCount > 0) {
+          void loadChildren(threadId).catch(() => undefined);
+        } else {
+          syncMissingChildren(threadId, result.items);
+        }
       })
       .catch((error) => {
         if (generations.get(threadId) !== generation || !abandonResume(threadId, error)) toast.error(errorMessage(error));
@@ -1395,6 +1476,7 @@ export const actions = {
     if (!get().open[threadId]) return;
     const open = { ...get().open };
     delete open[threadId];
+    missingChildrenFetched.delete(threadId);
     set({ open });
     void client().request("threads.close", { threadId }).catch(() => undefined);
   },
@@ -1420,6 +1502,7 @@ export const actions = {
           loadingOlder: false,
         };
       });
+      syncMissingChildren(threadId, result.items);
       return "loaded";
     } catch (error) {
       patchOpen(threadId, () => ({ loadingOlder: false }));
@@ -1448,6 +1531,7 @@ export const actions = {
           hasMore: result.hasMore,
         };
       });
+      syncMissingChildren(threadId, result.items);
       if (result.items.length === 0) return;
     }
   },

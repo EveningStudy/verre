@@ -30,6 +30,7 @@ use verre_proto::{
 };
 
 pub use binary::resolve_binary;
+pub use mapping::thread_item as map_thread_item;
 
 const SOURCE_KINDS: &[&str] = &[
     "cli",

@@ -939,16 +939,27 @@ try {
     await send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
       const prototype = WebSocket.prototype;
       const pending = new WeakMap();
+      const openRequests = new Map();
+      const threadState = window.threadState = {};
+      let activeListener = null;
       const transmit = prototype.send;
       prototype.send = function (message) {
         window.verreSocket = this;
+        const request = JSON.parse(message);
+        if (request.method === "threads.open" && request.params?.threadId) {
+          openRequests.set(request.id, request.params.threadId);
+        }
+        if (window.mockChildrenFor && request.method === "threads.list" && request.params?.parentId === window.mockChildrenFor) {
+          window.childListRequests = (window.childListRequests ?? 0) + 1;
+          const reply = JSON.stringify({ id: request.id, result: { threads: window.mockChildren, nextCursor: null } });
+          queueMicrotask(() => activeListener?.call(this, new MessageEvent("message", { data: reply })));
+          return;
+        }
         if (window.holdStart) {
-          const request = JSON.parse(message);
           if (request.method === "threads.start") window.heldRequest = request.id;
           if (request.method === "threads.close") window.closedThread = request.params.threadId;
         }
         if (window.dropResponseFor || window.dropRequestFor) {
-          const request = JSON.parse(message);
           if (request.method === window.dropRequestFor) {
             window.dropRequestFor = null;
             window.droppedRequest = true;
@@ -966,14 +977,31 @@ try {
       Object.defineProperty(prototype, "onmessage", {
         ...onmessage,
         set(listener) {
+          activeListener = listener;
           onmessage.set.call(this, (event) => {
-            if (window.heldRequest && JSON.parse(event.data).id === window.heldRequest) {
+            const parsed = JSON.parse(event.data);
+            if (openRequests.has(parsed.id) && parsed.result) {
+              const threadId = openRequests.get(parsed.id);
+              openRequests.delete(parsed.id);
+              threadState[threadId] = {
+                seq: parsed.result.seq,
+                maxOrdinal: Math.max(0, ...(parsed.result.items ?? []).map((item) => item.ordinal ?? 0)),
+              };
+            }
+            if (parsed.event === "thread.event" && parsed.data?.threadId) {
+              const current = threadState[parsed.data.threadId] ?? { seq: 0, maxOrdinal: 0 };
+              current.seq = Math.max(current.seq, parsed.data.seq ?? 0);
+              const ordinal = parsed.data.event?.item?.ordinal;
+              if (typeof ordinal === "number") current.maxOrdinal = Math.max(current.maxOrdinal, ordinal);
+              threadState[parsed.data.threadId] = current;
+            }
+            if (window.heldRequest && parsed.id === window.heldRequest) {
               window.heldRequest = null;
               window.deliverStart = () => listener.call(this, event);
               return;
             }
-            if (pending.has(this) && JSON.parse(event.data).id === pending.get(this)) {
-              window.droppedResponse = JSON.parse(event.data);
+            if (pending.has(this) && parsed.id === pending.get(this)) {
+              window.droppedResponse = parsed;
               this.close();
               return;
             }
@@ -981,6 +1009,9 @@ try {
           });
         },
       });
+      window.deliverSocketEvent = (payload) => {
+        activeListener?.call(window.verreSocket, new MessageEvent("message", { data: JSON.stringify(payload) }));
+      };
       window.responseFaultInstalled = true;
     })()` });
     await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
@@ -1191,6 +1222,76 @@ try {
     assert.equal(await evaluate(`document.body.innerText.split(${JSON.stringify(verbatimResend)}).length - 1`), 1);
     await click('button[aria-label="Stop"]');
     await waitFor(() => evaluate(`!document.querySelector('button[aria-label="Stop"]')`), "verbatim resend stopped");
+
+    await evaluate(`(() => {
+      const threadId = decodeURIComponent(location.pathname.slice(3));
+      const state = window.threadState[threadId] ?? { seq: 0, maxOrdinal: 0 };
+      window.childListRequests = 0;
+      window.mockChildrenFor = threadId;
+      window.mockChildren = [{
+        id: "fake:spawned-live", agentId: "fake", nativeId: "spawned-live",
+        title: "Live subagent title", preview: null, cwd: null,
+        createdAt: 1, updatedAt: 2, status: "running", unseenFailureId: null,
+        live: true, source: "exec", origin: null, resumable: true,
+        parent: { threadId, callId: "spawn-live", confidence: "exact" },
+        childCount: 0, model: null, archived: false, pinned: false, internal: true,
+      }];
+      const seq = state.seq + 1;
+      const ordinal = state.maxOrdinal + 1;
+      state.seq = seq;
+      state.maxOrdinal = ordinal;
+      window.threadState[threadId] = state;
+      window.deliverSocketEvent({
+        event: "thread.event",
+        data: {
+          threadId,
+          seq,
+          event: {
+            type: "item_added",
+            item: {
+              id: "spawn-live-item", ordinal, ts: null, turnId: null,
+              type: "tool_call", callId: "spawn-live", kind: "agent",
+              name: "spawnAgent", title: "spawnAgent", status: "in_progress",
+              input: null, output: null, content: [], locations: [],
+              childThreadIds: ["fake:spawned-live"],
+            },
+          },
+        },
+      });
+    })()`);
+    await waitFor(
+      () => evaluate(`document.querySelector('[data-child-capsule="fake:spawned-live"]')?.innerText.includes("Live subagent title")`),
+      "subagent capsule refreshed immediately from item_added childThreadIds",
+    );
+    assert.equal(await evaluate("window.childListRequests"), 1, "fetched children once for newly linked child");
+    await evaluate(`(() => {
+      const threadId = window.mockChildrenFor;
+      const state = window.threadState[threadId];
+      for (let step = 0; step < 2; step++) {
+        state.seq += 1;
+        window.deliverSocketEvent({
+          event: "thread.event",
+          data: {
+            threadId,
+            seq: state.seq,
+            event: {
+              type: "item_updated",
+              item: {
+                id: "spawn-live-item", ordinal: state.maxOrdinal, ts: null, turnId: null,
+                type: "tool_call", callId: "spawn-live", kind: "agent",
+                name: "spawnAgent", title: "spawnAgent", status: step === 0 ? "in_progress" : "completed",
+                input: null, output: null, content: [], locations: [],
+                childThreadIds: ["fake:spawned-live", "fake:missing-child"],
+              },
+            },
+          },
+        });
+      }
+    })()`);
+    await waitFor(() => evaluate("window.childListRequests === 2"), "fetched children once for unresolved child");
+    await delay(100);
+    assert.equal(await evaluate("window.childListRequests"), 2, "unresolved child ID must not loop fetches");
+    await evaluate("window.mockChildrenFor = null; window.mockChildren = null");
 
     await openNewRemoteThread(projectPath);
     await evaluate("window.holdStart = true");

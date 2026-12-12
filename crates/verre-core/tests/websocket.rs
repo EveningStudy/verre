@@ -1423,16 +1423,39 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     first.call("threads.open", json!({"threadId": id})).await;
     let child_store = fake.history_path.with_file_name("fake-child");
     fs::write(&child_store, "Child started\n").unwrap();
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        first.until_event(id, |event| {
-            event["type"] == "item_updated"
-                && event["item"]["id"] == "child-tool"
-                && event["item"]["childThreadIds"] == json!(["fake:external-child"])
-        }),
-    )
+    let saw_child_upsert = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut saw_child_upsert = false;
+        loop {
+            let frame = match first.events.pop_front() {
+                Some(frame) => frame,
+                None => first.recv().await,
+            };
+            if frame["event"] == "threads.upserted"
+                && frame["data"]["threads"].as_array().is_some_and(|threads| {
+                    threads
+                        .iter()
+                        .any(|thread| thread["id"] == "fake:external-child")
+                })
+            {
+                saw_child_upsert = true;
+            }
+            if frame["event"] == "thread.event"
+                && frame["data"]["threadId"] == id
+                && frame["data"]["event"]["type"] == "item_updated"
+                && frame["data"]["event"]["item"]["id"] == "child-tool"
+                && frame["data"]["event"]["item"]["childThreadIds"]
+                    == json!(["fake:external-child"])
+            {
+                return saw_child_upsert;
+            }
+        }
+    })
     .await
     .unwrap();
+    assert!(
+        saw_child_upsert,
+        "child summary upsert must arrive before the parent tool call exposes childThreadIds"
+    );
     let children = first.call("threads.list", json!({"parentId": id})).await;
     assert_eq!(children["threads"][0]["id"], "fake:external-child");
     assert_eq!(children["threads"][0]["parent"]["confidence"], "exact");

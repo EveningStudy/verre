@@ -906,13 +906,13 @@ impl Core {
                         Ok((changes, transcript))
                     })
                     .await?;
+                    self.publish_history(changes);
                     if let Some(actor) = self.sessions.get(&thread.id) {
                         actor.refresh_history(
                             self.store.get(&thread.id)?.unwrap_or(thread),
                             transcript,
                         );
                     }
-                    self.publish_history(changes);
                     synced.indexed += 1;
                 }
                 Ok(Ok(None)) => {}
@@ -1173,10 +1173,11 @@ impl Core {
             return;
         }
         let mut upserted = Vec::new();
+        let mut open_actors = Vec::new();
         let mut projects = !changes.removed.is_empty();
         for summary in changes.upserted {
             if let Some(actor) = self.sessions.get(&summary.id) {
-                actor.refresh_listing();
+                open_actors.push(actor);
             }
             projects |= summary.cwd.is_some();
             upserted.push(self.overlay_with_live(summary));
@@ -1188,6 +1189,9 @@ impl Core {
                 break;
             }
             self.publish(ServerEvent::ThreadsUpserted { threads });
+        }
+        for actor in open_actors {
+            actor.refresh_listing();
         }
         if !changes.removed.is_empty() {
             self.publish(ServerEvent::ThreadsRemoved {
