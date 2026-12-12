@@ -75,7 +75,8 @@ export const en = {
   "sidebar.addProject": "Add project",
   "sidebar.showInternal": "Show internal & automated runs",
 
-  "palette.placeholder": "Search threads by title or message…",
+  "palette.placeholder": "Search threads or type > for actions…",
+  "palette.noActions": "No matching actions",
   "palette.recent": "Recent threads",
   "palette.results": "Results",
   "palette.empty": "No matching threads",

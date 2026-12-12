@@ -77,7 +77,8 @@ export const fr: Record<MessageKey, string> = {
   "sidebar.addProject": "Ajouter un projet",
   "sidebar.showInternal": "Afficher les exécutions internes et automatiques",
 
-  "palette.placeholder": "Rechercher des fils par titre ou message…",
+  "palette.placeholder": "Rechercher des fils ou saisir > pour les actions…",
+  "palette.noActions": "Aucune action correspondante",
   "palette.recent": "Fils récents",
   "palette.results": "Résultats",
   "palette.empty": "Aucun fil correspondant",

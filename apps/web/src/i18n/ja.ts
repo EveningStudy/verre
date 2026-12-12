@@ -77,7 +77,8 @@ export const ja: Record<MessageKey, string> = {
   "sidebar.addProject": "プロジェクトを追加",
   "sidebar.showInternal": "内部・自動実行を表示",
 
-  "palette.placeholder": "タイトルやメッセージでスレッドを検索…",
+  "palette.placeholder": "スレッドを検索、または > で操作を検索…",
+  "palette.noActions": "一致する操作はありません",
   "palette.recent": "最近のスレッド",
   "palette.results": "検索結果",
   "palette.empty": "一致するスレッドがありません",

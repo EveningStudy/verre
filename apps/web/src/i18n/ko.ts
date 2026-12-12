@@ -77,7 +77,8 @@ export const ko: Record<MessageKey, string> = {
   "sidebar.addProject": "프로젝트 추가",
   "sidebar.showInternal": "내부 및 자동화 실행 표시",
 
-  "palette.placeholder": "제목이나 메시지로 스레드 검색…",
+  "palette.placeholder": "스레드 검색 또는 > 입력으로 작업 찾기…",
+  "palette.noActions": "일치하는 작업이 없습니다",
   "palette.recent": "최근 스레드",
   "palette.results": "결과",
   "palette.empty": "일치하는 스레드가 없습니다",

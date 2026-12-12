@@ -77,7 +77,8 @@ export const de: Record<MessageKey, string> = {
   "sidebar.addProject": "Projekt hinzufügen",
   "sidebar.showInternal": "Interne & automatische Läufe zeigen",
 
-  "palette.placeholder": "Threads nach Titel oder Nachricht durchsuchen…",
+  "palette.placeholder": "Threads suchen oder > für Aktionen eingeben…",
+  "palette.noActions": "Keine passenden Aktionen",
   "palette.recent": "Letzte Threads",
   "palette.results": "Ergebnisse",
   "palette.empty": "Keine passenden Threads",

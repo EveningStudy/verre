@@ -81,9 +81,11 @@ function normalizeQuery(text: string) {
 
 /** Themes whose name (in English or any loaded locale), id or category matches the query. */
 function matchThemes(query: string, themes: (BuiltInTheme | CustomTheme)[]) {
-  const q = normalizeQuery(query);
+  const words = normalizeQuery(query).split(/\s+/);
+  const themePrefix = THEME_WORDS.includes(words[0] ?? "");
+  const q = (themePrefix ? words.slice(1) : words).join(" ");
+  if (themePrefix && !q) return themes;
   if (!q || (q.length < 2 && /^[\x20-\x7e]+$/.test(q))) return [];
-  if (THEME_WORDS.some((word) => word.startsWith(q) || q.startsWith(word))) return themes;
   const paperQuery = PAPER_WORDS.some((word) => q.includes(word));
   return themes.filter((theme) => {
     const names = "nameKey" in theme ? loadedTranslations(theme.nameKey) : [theme.name];
@@ -128,57 +130,56 @@ export function CommandPalette() {
   const customThemes = usePrefs((s) => s.customThemes);
   const previewMode = usePreviewMode();
   const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<SearchHit[] | null>(null);
-  const [searching, setSearching] = useState(false);
+  const commandsOnly = /^[>＞]/.test(query.trimStart());
+  const search = open && !commandsOnly ? query.trim() : "";
+  const searchKey = search && JSON.stringify([search, showHidden, showInternal, hiddenKey]);
+  const [results, setResults] = useState<{ key: string; hits: SearchHit[]; error?: string } | null>(null);
+  const currentResults = results?.key === searchKey ? results : null;
+  const hits = currentResults?.hits;
+  const searching = !!search && !currentResults;
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
-  const requestRef = useRef(0);
-  const hitsQueryRef = useRef("");
 
   const close = () => useStore.setState({ paletteOpen: false });
 
   useEffect(() => {
     if (!open) {
       setQuery("");
-      setHits(null);
+      setResults(null);
+      setActive(0);
     }
   }, [open]);
 
   useEffect(() => {
-    const q = query.trim();
-    if (/[\u4e00-\u9fff]/.test(q)) {
+    if (commandsOnly && /[\u4e00-\u9fff]/.test(query)) {
       void ensureLocale("zh");
       void ensureLocale("zh-Hant");
     }
-    const request = ++requestRef.current;
-    if (!q) {
-      setHits(null);
-      setSearching(false);
-      return;
-    }
-    setSearching(true);
+  }, [commandsOnly, query]);
+
+  useEffect(() => {
+    if (!search) return;
+    let cancelled = false;
     const handle = setTimeout(() => {
       client()
-        .request("search.threads", { query: q, limit: 30, includeHidden: showHidden, includeInternal: showInternal })
+        .request("search.threads", { query: search, limit: 30, includeHidden: showHidden, includeInternal: showInternal })
         .then((result) => {
-          if (request !== requestRef.current) return;
-          hitsQueryRef.current = q;
-          setHits(result.hits.filter((hit) => !isExcludedCodexThread(hit.thread)));
+          if (!cancelled) setResults({ key: searchKey, hits: result.hits.filter((hit) => !isExcludedCodexThread(hit.thread)) });
         })
-        .catch(() => {
-          if (request === requestRef.current) setHits([]);
-        })
-        .finally(() => {
-          if (request === requestRef.current) setSearching(false);
+        .catch((error) => {
+          if (!cancelled) setResults({ key: searchKey, hits: [], error: errorMessage(error) });
         });
     }, 120);
-    return () => clearTimeout(handle);
-  }, [query, showHidden, showInternal, hiddenKey]);
+    return () => {
+      cancelled = true;
+      clearTimeout(handle);
+    };
+  }, [search, searchKey, showHidden, showInternal]);
 
   const openThread = (thread: ThreadSummary, itemId?: string) => {
     close();
     actions.navigate({ view: "thread", threadId: thread.id });
-    const term = itemId ? findTerm(hitsQueryRef.current) : "";
+    const term = itemId ? findTerm(search) : "";
     if (itemId && term) actions.openFind(thread.id, term, itemId);
   };
 
@@ -201,6 +202,17 @@ export function CommandPalette() {
       meta: relativeTime(thread.updatedAt, t),
       run: () => openThread(thread, itemId),
     });
+    if (search) {
+      return [
+        {
+          label: t("palette.results"),
+          entries: (hits ?? []).flatMap((hit) => {
+            const thread = threads[hit.thread.id] ?? hit.thread;
+            return visible(thread) ? [threadEntry(thread, <Snippet html={hit.snippet} />, hit.itemId)] : [];
+          }),
+        },
+      ];
+    }
     const activeTheme = resolveTheme(themeId, customThemes).theme.id;
     const themeEntry = (theme: BuiltInTheme | CustomTheme): Entry => ({
       key: `theme:${theme.id}`,
@@ -434,9 +446,9 @@ export function CommandPalette() {
       },
     ];
 
-    const q = normalizeQuery(query);
-    const themeMatches = matchThemes(query, [...BUILT_IN_THEMES, ...customThemes]).map(themeEntry);
-    if (q) {
+    if (commandsOnly) {
+      const q = normalizeQuery(query.trimStart().slice(1));
+      const themeMatches = matchThemes(q, [...BUILT_IN_THEMES, ...customThemes]).map(themeEntry);
       const actionMatches = commands.filter((entry) => {
         const hay = `${typeof entry.title === "string" ? entry.title : ""} ${entry.keywords ?? ""}`.toLowerCase();
         return q.split(/\s+/).every((part) => hay.includes(part));
@@ -444,13 +456,6 @@ export function CommandPalette() {
       return [
         { label: t("palette.actions"), entries: actionMatches },
         { label: t("palette.themes"), entries: themeMatches },
-        {
-          label: t("palette.results"),
-          entries: (hits ?? []).flatMap((hit) => {
-            const thread = threads[hit.thread.id] ?? hit.thread;
-            return visible(thread) ? [threadEntry(thread, <Snippet html={hit.snippet} />, hit.itemId)] : [];
-          }),
-        },
       ];
     }
     const recent = Object.values(threads)
@@ -462,13 +467,12 @@ export function CommandPalette() {
       { label: t("palette.recent"), entries: recent },
       { label: t("palette.actions"), entries: commands },
     ];
-  }, [hits, threads, openThreads, route, local, t, visible, showInternal, agents, projects, app, query, themeId, customThemes, previewMode]);
+  }, [search, commandsOnly, hits, threads, openThreads, route, local, t, visible, showInternal, agents, projects, app, query, themeId, customThemes, previewMode]);
 
   const flat = sections.flatMap((section) => section.entries);
-  useEffect(() => setActive(0), [hits, query]);
   useEffect(() => {
     listRef.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [active]);
+  }, [active, query, hits]);
 
   let index = -1;
   return (
@@ -483,16 +487,20 @@ export function CommandPalette() {
               <input
                 autoFocus
                 value={query}
-                onChange={(event) => setQuery(event.target.value)}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setActive(0);
+                }}
                 placeholder={t("palette.placeholder")}
                 onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                     event.preventDefault();
                     const delta = event.key === "ArrowDown" ? 1 : -1;
                     setActive((value) => (value + delta + flat.length) % Math.max(1, flat.length));
                   } else if (event.key === "Enter") {
                     event.preventDefault();
-                    flat[active]?.run();
+                    if (!event.repeat) flat[active]?.run();
                   }
                 }}
                 className="h-12 min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-placeholder sm:text-sm"
@@ -501,7 +509,9 @@ export function CommandPalette() {
             </div>
             <div ref={listRef} className="min-h-0 overflow-y-auto p-2">
               {flat.length === 0 ? (
-                <div className="px-3 py-8 text-center text-sm text-muted-foreground">{t("palette.empty")}</div>
+                <div role="status" className="px-3 py-8 text-center text-sm wrap-anywhere text-muted-foreground">
+                  {currentResults?.error ?? t(searching ? "common.loading" : commandsOnly ? "palette.noActions" : "palette.empty")}
+                </div>
               ) : (
                 sections.map((section) =>
                   section.entries.length === 0 ? null : (
@@ -523,7 +533,7 @@ export function CommandPalette() {
                             <span className="flex min-w-0 flex-1 flex-col">
                               <span className="flex min-w-0 items-baseline gap-2">
                                 <span className="truncate text-sm text-foreground">{entry.title}</span>
-                                {entry.context ? <span className="shrink-0 text-xs text-muted-foreground">{entry.context}</span> : null}
+                                {entry.context ? <span title={entry.context} className="max-w-1/2 shrink-0 truncate text-xs text-muted-foreground">{entry.context}</span> : null}
                               </span>
                               {entry.detail ? <span className="line-clamp-2 text-xs text-muted-foreground">{entry.detail}</span> : null}
                             </span>
