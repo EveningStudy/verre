@@ -404,11 +404,18 @@ impl FakeSession {
                 title: "Confirm?".into(),
                 detail: None,
                 body: RequestBody::Permission {
-                    options: vec![PermissionOption {
-                        id: "allow".into(),
-                        label: "Allow once".into(),
-                        kind: PermissionOptionKind::AllowOnce,
-                    }],
+                    options: vec![
+                        PermissionOption {
+                            id: "always".into(),
+                            label: "Always allow".into(),
+                            kind: PermissionOptionKind::AllowAlways,
+                        },
+                        PermissionOption {
+                            id: "allow".into(),
+                            label: "Allow once".into(),
+                            kind: PermissionOptionKind::AllowOnce,
+                        },
+                    ],
                 },
                 resolution: None,
             }),

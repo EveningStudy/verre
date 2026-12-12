@@ -372,9 +372,22 @@ try {
   await waitFor(() => evaluate(`Boolean(document.querySelector('[role="img"][aria-label*="5h"][aria-label*="7d"]'))`), "both short rate-limit labels");
   await waitFor(() => evaluate(`document.querySelector('img[alt="Image"]')?.naturalWidth === 1`), "sent attachment");
   await textOnScreen("Fake stream");
+  await click("textarea[data-composer]");
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "1", code: "Digit1", text: "1", windowsVirtualKeyCode: 49 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "1", code: "Digit1", windowsVirtualKeyCode: 49 });
+  assert.equal(await evaluate(`document.querySelector("textarea[data-composer]").value`), "1", "a digit in an empty composer stays in the draft");
+  await press("Backspace", 8);
+  await evaluate(`document.querySelector("textarea[data-composer]").blur()`);
+  await press("1", 49);
+  await visiblePoint("[data-docked-request] button", "Always allow");
+  await evaluate(`document.querySelector("[data-docked-request] button").focus()`);
+  for (const flag of ["repeat", "isComposing", "ctrlKey", "shiftKey"]) {
+    assert(await evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true, ${flag}: true }))`));
+  }
   await sendPrompt("Follow-up while approval is pending");
   await textOnScreen("Queued");
-  await click("button", "Allow once");
+  await evaluate(`document.querySelector("[data-docked-request] button").focus()`);
+  await press("2", 50);
   await waitFor(() => evaluate("window.completionNotifications === 1"), "one completion notification after the response");
   await textOnScreen("Follow-up while approval is pending");
   await waitFor(() => evaluate(`!document.body.innerText.includes("Queued")`), "the queued message to be delivered");

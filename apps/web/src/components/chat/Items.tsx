@@ -466,7 +466,7 @@ function resolutionLabel(item: ItemOf<"request">, t: Translate) {
   return t("request.chosen", { label: option?.label ?? resolution.optionId });
 }
 
-export const RequestItem = memo(function RequestItem({ item, threadId, shortcuts }: { item: ItemOf<"request">; threadId: string; shortcuts?: boolean }) {
+export const RequestItem = memo(function RequestItem({ item, threadId }: { item: ItemOf<"request">; threadId: string }) {
   const t = useT();
   if (item.resolution) {
     const rejected =
@@ -487,6 +487,9 @@ export const RequestItem = memo(function RequestItem({ item, threadId, shortcuts
       />
     );
   }
+  const body = item.body;
+  const primary = body.type === "permission" ? body.options.findIndex((option) => option.kind === "allow_once") : -1;
+  const select = (optionId: string) => void actions.respond(threadId, item.requestId, { type: "selected", optionId });
   return (
     <div className="overflow-hidden rounded-xl border border-warning/40 bg-warning-surface/60 shadow-composer">
       <div className="flex items-start gap-2.5 px-3.5 pt-3">
@@ -501,24 +504,36 @@ export const RequestItem = memo(function RequestItem({ item, threadId, shortcuts
           ) : null}
         </div>
       </div>
-      {item.body.type === "permission" ? (
-        <div className="flex flex-wrap gap-2 px-3.5 pt-3 pb-3 ps-10">
-          {item.body.options.map((option, index) => (
+      {body.type === "permission" ? (
+        <div
+          className="group/options flex flex-wrap gap-2 px-3.5 pt-3 pb-3 ps-10"
+          onKeyDown={(event) => {
+            if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || !/^[1-9]$/.test(event.key)) return;
+            const option = body.options[Number(event.key) - 1];
+            if (!option) return;
+            event.preventDefault();
+            event.stopPropagation();
+            select(option.id);
+          }}
+        >
+          {body.options.map((option, index) => (
             <Button
               key={option.id}
               size="sm"
-              variant={option.kind.startsWith("reject") ? "outline" : index === 0 ? "default" : "outline"}
-              onClick={() => void actions.respond(threadId, item.requestId, { type: "selected", optionId: option.id })}
+              variant={index === primary ? "default" : "outline"}
+              aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
+              onClick={() => select(option.id)}
             >
               {option.label}
-              {shortcuts && index < 9 ? (
-                <Kbd className="-me-1 h-4 min-w-4 bg-current/12 px-1 text-[10px] text-current opacity-70 max-sm:hidden">{index + 1}</Kbd>
+              {index < 9 ? (
+                <Kbd className="-me-1 h-4 min-w-4 bg-current/12 px-1 text-[10px] text-current opacity-50 group-focus-within/options:opacity-100 max-sm:hidden">{index + 1}</Kbd>
               ) : null}
             </Button>
           ))}
         </div>
       ) : (
-        <QuestionsForm item={item} questions={item.body.questions} threadId={threadId} />
+        <QuestionsForm item={item} questions={body.questions} threadId={threadId} />
       )}
     </div>
   );
