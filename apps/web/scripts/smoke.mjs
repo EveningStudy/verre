@@ -369,7 +369,9 @@ try {
   await expectDraft("Unsent project notes");
   await selectQuickChat();
   await expectDraft("Unsent project notes");
+  const beforeDraftReload = await evaluate("performance.timeOrigin");
   await send("Page.reload");
+  await waitFor(() => evaluate(`performance.timeOrigin !== ${beforeDraftReload}`), "new document for draft restoration");
   await expectDraft("Unsent project notes");
   await clearDraft();
   assert.equal(await evaluate('localStorage.getItem("verre:drafts")'), null, "moving a draft leaves no duplicate");
@@ -600,9 +602,24 @@ try {
   }
   await waitFor(() => evaluate(historyStart), "scrolling up reaches the first item without the load button");
   assert.equal(await evaluate(`[...document.querySelectorAll("button")].some((node) => node.innerText.includes("Load older messages"))`), false);
+  const renderedRows = () => evaluate(`document.querySelectorAll("main [data-row-id]").length`);
+  assert(await renderedRows() <= 100, "the earliest page must not render the entire conversation");
+  assert.equal(await evaluate(`document.body.innerText.includes("History line 450")`), false);
+  const historyEnd = `document.body.innerText.includes("History line 450")`;
+  for (let wheel = 0; wheel < 120 && !(await evaluate(historyEnd)); wheel++) {
+    await send("Input.dispatchMouseEvent", { type: "mouseWheel", ...timeline, deltaX: 0, deltaY: 900 });
+    await delay(40);
+    assert(await renderedRows() <= 100, "scrolling forward keeps the rendered window bounded");
+  }
+  await textOnScreen("History line 450");
+  await click("button", "Jump to latest");
+  await waitFor(async () => await renderedRows() === 60, "jumping to the latest page trims the window");
+  await textOnScreen("Score by level");
   await send("Page.navigate", { url: new URL("/t/fake%3Alive?lang=en", endpoint).href });
   await textOnScreen("Resume after releasing");
+  const beforeHistoryReload = await evaluate("performance.timeOrigin");
   await send("Page.reload");
+  await waitFor(() => evaluate(`performance.timeOrigin !== ${beforeHistoryReload}`), "reloaded live history");
   await textOnScreen("Fake stream");
   await textOnScreen("Follow-up while approval is pending");
   assert.equal(await evaluate(`document.body.innerText.split("Browser regression prompt").length - 1`), 1);
@@ -628,7 +645,12 @@ try {
     "overflowing running thread pinned to bottom after switching back",
   );
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await click('button[aria-label="More actions"]');
+  await waitFor(() => evaluate("innerHeight === 900 && document.documentElement.clientHeight === 900"), "restored desktop viewport");
+  await click('main header button[aria-label="More actions"]');
+  await waitFor(() => evaluate(`(() => {
+    const menu = document.querySelector('[role="menu"][data-open]:not([data-starting-style])');
+    return menu?.contains(document.activeElement) && !menu.getAnimations().length;
+  })()`), "opened More actions menu");
   await click('[role="menuitem"]', "Archive");
   await waitFor(() => evaluate(`!document.querySelector('[role="menu"]')`), "closed More actions menu");
   await textOnScreen("Archived");

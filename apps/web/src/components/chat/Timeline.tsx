@@ -45,6 +45,7 @@ import { WorkLogRow } from "./WorkLog";
 /** The window counts rendered rows, not items: a long run of tool calls folds into one row. */
 const INITIAL_ROWS = 60;
 const PAGE_ROWS = 40;
+const WINDOW_ROWS = INITIAL_ROWS + PAGE_ROWS;
 /** Older history starts loading this far (or one screen, if taller) before the reader reaches it. */
 const AUTO_LOAD_PX = 600;
 const BOTTOM_SLACK = 48;
@@ -556,7 +557,7 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
     };
   }, [items]);
 
-  const showWorkingRow = working && !hasVisibleLive;
+  const showWorkingRow = working && !hasVisibleLive && rows.at(-1) === model.segments.at(-1);
 
   return (
     <ThreadCwdContext value={cwd}>
@@ -840,7 +841,7 @@ function ScrollingTimeline({
   const followRef = useRef<FollowMode>(initialFollowing ? "following" : "released");
   const atBottomRef = useRef(initialFollowing);
   const restoredRef = useRef(false);
-  const prependAnchorRef = useRef<VisibleAnchor | null>(null);
+  const windowAnchorRef = useRef<VisibleAnchor | null>(null);
   const loadingOlderRef = useRef(false);
   const [stalled, setStalled] = useState(false);
   const stalledRef = useRef(stalled);
@@ -878,7 +879,10 @@ function ScrollingTimeline({
   const effectiveStart = segments[firstRow] ? first(segments[firstRow]).ordinal : (items[0]?.ordinal ?? 0);
   const effectiveStartRef = useRef(effectiveStart);
   effectiveStartRef.current = effectiveStart;
-  const rows = useMemo(() => segments.slice(firstRow), [segments, firstRow]);
+  const rows = useMemo(() => segments.slice(firstRow, firstRow + WINDOW_ROWS), [segments, firstRow]);
+  const hasNewer = firstRow + rows.length < segments.length;
+  const hasNewerRef = useRef(hasNewer);
+  hasNewerRef.current = hasNewer;
   const canLoadMore = firstRow > 0 || !!thread?.hasMore;
 
   useEffect(() => {
@@ -955,10 +959,23 @@ function ScrollingTimeline({
     persistMemory(scroller, true);
   }, [commitRelease, persistMemory, writeScrollTop]);
 
-  /** The only place the window returns to the tail: the reader explicitly came back to the latest
-   * messages. Pinning and scrolling never trim, so loading older rows cannot be undone in a loop. */
+  const revealNewer = useCallback(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller || !hasNewerRef.current || windowAnchorRef.current) return;
+    const current = segmentsRef.current;
+    const next = current[Math.min(firstRowRef.current + PAGE_ROWS, current.length - WINDOW_ROWS)];
+    if (!next) return;
+    windowAnchorRef.current = captureVisibleAnchor(scroller);
+    setStartOrdinal(first(next).ordinal);
+  }, []);
+
   const enterFollow = useCallback(
     (scrollNow: boolean) => {
+      if (!scrollNow && hasNewerRef.current) {
+        revealNewer();
+        return;
+      }
+      windowAnchorRef.current = null;
       followRef.current = "following";
       middleAutoscrollRef.current = false;
       syncAtBottom(true);
@@ -972,7 +989,7 @@ function ScrollingTimeline({
         persistMemory(scroller, true);
       }
     },
-    [persistMemory, syncAtBottom, writeScrollTop],
+    [persistMemory, revealNewer, syncAtBottom, writeScrollTop],
   );
 
   const revealOlder = useCallback(async () => {
@@ -983,7 +1000,7 @@ function ScrollingTimeline({
     if (row > 0) {
       const next = segmentsRef.current[Math.max(0, row - PAGE_ROWS)];
       if (next) {
-        prependAnchorRef.current = captureVisibleAnchor(scroller);
+        windowAnchorRef.current = captureVisibleAnchor(scroller);
         setStartOrdinal(first(next).ordinal);
       }
       return;
@@ -996,7 +1013,7 @@ function ScrollingTimeline({
     loadingOlderRef.current = false;
     const currentScroller = scrollerRef.current;
     const after = useStore.getState().open[threadId];
-    if (!mountedRef.current || !currentScroller || !after || fetched === "skipped") return;
+    if (!mountedRef.current || !currentScroller || !after || fetched === "skipped" || effectiveStartRef.current !== start) return;
     if (fetched === "failed" || after.items.length <= before) {
       setStalled(true);
       return;
@@ -1004,7 +1021,7 @@ function ScrollingTimeline({
     const rows = buildRows(after.items, isRunningStatus(after.summary.status), dockRequests).segments;
     const index = rows.findIndex((entry) => last(entry).ordinal >= start);
     if (index <= 0) return;
-    prependAnchorRef.current = captureVisibleAnchor(currentScroller);
+    windowAnchorRef.current = captureVisibleAnchor(currentScroller);
     setStartOrdinal(first(rows[Math.max(0, index - PAGE_ROWS)]!).ordinal);
   }, [threadId, dockRequests]);
 
@@ -1013,7 +1030,7 @@ function ScrollingTimeline({
    * after a failed or empty page, leaving the button to retry. */
   const continueUpward = useCallback(() => {
     const scroller = scrollerRef.current;
-    if (!scroller || !restoredRef.current || prependAnchorRef.current || loadingOlderRef.current || stalledRef.current) return;
+    if (!scroller || !restoredRef.current || windowAnchorRef.current || loadingOlderRef.current || stalledRef.current) return;
     if (followRef.current === "following" && scroller.scrollHeight > scroller.clientHeight + 1) return;
     if (scroller.scrollTop > Math.max(AUTO_LOAD_PX, scroller.clientHeight)) return;
     void revealOlder();
@@ -1051,34 +1068,34 @@ function ScrollingTimeline({
     return (anchor && current.find((item) => item.id === anchor.itemId)?.ordinal) ?? Number.MAX_SAFE_INTEGER;
   }, [threadId]);
 
-  /** Moves the reader to a find match: loads history back to it, stops following, widens the
-   * window to its row, and lets folds that hide it open before scrolling it to the middle. */
-  const revealFind = useCallback(
-    (occurrence: FindOccurrence | null) => {
+  const revealItem = useCallback(
+    async (target: { itemId: string; ordinal: number } | null, onReady: (nonce: number) => void) => {
       const seq = ++revealSeqRef.current;
-      if (!occurrence) {
-        setFindTarget(null);
+      if (!target) return onReady(seq);
+      try {
+        await actions.loadThrough(threadId, target.ordinal);
+      } catch {
         return;
       }
-      void (async () => {
-        try {
-          await actions.loadThrough(threadId, occurrence.ordinal);
-        } catch {
-          return;
-        }
-        const scroller = scrollerRef.current;
-        const current = useStore.getState().open[threadId];
-        if (seq !== revealSeqRef.current || !mountedRef.current || !scroller || !current) return;
-        const all = buildRows(current.items, isRunningStatus(current.summary.status), dockRequests).segments;
-        const row = rowContaining(all, occurrence.itemId);
-        if (row < 0) return;
-        if (followRef.current === "following") commitRelease(scroller);
-        const rowStart = first(all[row]!).ordinal;
-        if (rowStart < effectiveStartRef.current) setStartOrdinal(rowStart);
-        setFindTarget({ ...occurrence, nonce: seq });
-      })();
+      const scroller = scrollerRef.current;
+      const current = useStore.getState().open[threadId];
+      if (seq !== revealSeqRef.current || !mountedRef.current || !scroller || !current) return;
+      const all = buildRows(current.items, isRunningStatus(current.summary.status), dockRequests).segments;
+      const row = rowContaining(all, target.itemId);
+      if (row < 0) return;
+      if (followRef.current === "following") commitRelease(scroller);
+      windowAnchorRef.current = null;
+      setStartOrdinal(first(all[Math.max(0, row - PAGE_ROWS)]!).ordinal);
+      onReady(seq);
     },
     [threadId, dockRequests, commitRelease],
+  );
+
+  const revealFind = useCallback(
+    (occurrence: FindOccurrence | null) => {
+      void revealItem(occurrence, (nonce) => setFindTarget(occurrence ? { ...occurrence, nonce } : null));
+    },
+    [revealItem],
   );
 
   useLayoutEffect(() => {
@@ -1161,26 +1178,9 @@ function ScrollingTimeline({
   /** Like a find match, but lands the prompt near the top and returns to following at the end. */
   const revealTurn = useCallback(
     (turn: ThreadTurn) => {
-      const seq = ++revealSeqRef.current;
-      void (async () => {
-        try {
-          await actions.loadThrough(threadId, turn.ordinal);
-        } catch {
-          return;
-        }
-        const scroller = scrollerRef.current;
-        const current = useStore.getState().open[threadId];
-        if (seq !== revealSeqRef.current || !mountedRef.current || !scroller || !current) return;
-        const all = buildRows(current.items, isRunningStatus(current.summary.status), dockRequests).segments;
-        const row = rowContaining(all, turn.itemId);
-        if (row < 0) return;
-        if (followRef.current === "following") commitRelease(scroller);
-        const rowStart = first(all[row]!).ordinal;
-        if (rowStart < effectiveStartRef.current) setStartOrdinal(rowStart);
-        setTurnTarget({ itemId: turn.itemId, nonce: seq });
-      })();
+      void revealItem(turn, (nonce) => setTurnTarget({ itemId: turn.itemId, nonce }));
     },
-    [threadId, dockRequests, commitRelease],
+    [revealItem],
   );
 
   useLayoutEffect(() => {
@@ -1194,7 +1194,7 @@ function ScrollingTimeline({
       followRef.current = "released";
       writeScrollTop(scroller, scroller.scrollTop + offset);
       const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-      if (maxTop - scroller.scrollTop < BOTTOM_SLACK) {
+      if (!hasNewerRef.current && maxTop - scroller.scrollTop < BOTTOM_SLACK) {
         enterFollow(false);
         return;
       }
@@ -1205,7 +1205,7 @@ function ScrollingTimeline({
   }, [turnTarget, enterFollow, persistMemory, syncAtBottom, writeScrollTop]);
 
   useTurnStepper(isPrimary, (delta) => {
-    const target = stepTarget(turnsRef.current, turnsInViewRef.current, delta, atBottomRef.current);
+    const target = stepTarget(turnsRef.current, turnsInViewRef.current, delta, atBottomRef.current && !hasNewerRef.current);
     if (target) revealTurn(target);
   });
 
@@ -1256,7 +1256,6 @@ function ScrollingTimeline({
     } else if (scrollSignal !== prevScrollSignalRef.current) {
       prevScrollSignalRef.current = scrollSignal;
       restoredRef.current = true;
-      prependAnchorRef.current = null;
       enterFollow(true);
       return;
     }
@@ -1280,9 +1279,9 @@ function ScrollingTimeline({
           persistMemory(scroller, false);
           return;
         }
-        const inItems = items.find((item) => item.id === anchorId);
-        if (inItems && inItems.ordinal < effectiveStart) {
-          setStartOrdinal(inItems.ordinal);
+        const anchorRow = rowContaining(segments, anchorId);
+        if (anchorRow >= 0 && (anchorRow < firstRow || anchorRow >= firstRow + WINDOW_ROWS)) {
+          setStartOrdinal(first(segments[Math.max(0, anchorRow - PAGE_ROWS)]!).ordinal);
           return;
         }
         if (backfillingRef.current) return;
@@ -1314,12 +1313,12 @@ function ScrollingTimeline({
       return;
     }
 
-    const prependAnchor = prependAnchorRef.current;
-    if (prependAnchor) {
-      prependAnchorRef.current = null;
-      const row = findRowByItemId(scroller, prependAnchor.itemId);
+    const windowAnchor = windowAnchorRef.current;
+    if (windowAnchor) {
+      windowAnchorRef.current = null;
+      const row = findRowByItemId(scroller, windowAnchor.itemId);
       if (row) {
-        const delta = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - prependAnchor.offset;
+        const delta = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - windowAnchor.offset;
         writeScrollTop(scroller, scroller.scrollTop + delta);
         if (followRef.current === "released") persistMemory(scroller, false);
       }
@@ -1342,6 +1341,7 @@ function ScrollingTimeline({
     }
   }, [
     loaded,
+    firstRow,
     effectiveStart,
     items,
     segments,
@@ -1376,7 +1376,7 @@ function ScrollingTimeline({
     const scroller = scrollerRef.current;
     if (!content || !scroller) return;
     const observer = new ResizeObserver(() => {
-      if (!scroller.isConnected || !content.isConnected || !restoredRef.current || prependAnchorRef.current) return;
+      if (!scroller.isConnected || !content.isConnected || !restoredRef.current || windowAnchorRef.current) return;
       requestAnimationFrame(() => continueUpwardRef.current());
       if (followRef.current === "following") {
         if (!pointerScrollRef.current) pinToBottom();
@@ -1583,7 +1583,7 @@ function ScrollingTimeline({
 
           const now = performance.now();
           if (followRef.current === "following") {
-            if (!prependAnchorRef.current && upwardAccumRef.current >= 1 && maxTop >= prev.maxTop) {
+            if (!windowAnchorRef.current && upwardAccumRef.current >= 1 && maxTop >= prev.maxTop) {
               const userUp =
                 now <= userUpUntilRef.current ||
                 pointerScrollRef.current ||
@@ -1602,6 +1602,10 @@ function ScrollingTimeline({
 
           const movedDownNow = delta > 0 && maxTop >= prev.maxTop && downwardAccumRef.current >= 1;
           const explicitDownAtEnd = now <= userDownUntilRef.current && distanceFromBottom <= 2;
+          if (hasNewer && delta > 0 && distanceFromBottom <= Math.max(AUTO_LOAD_PX, el.clientHeight)) {
+            revealNewer();
+            return;
+          }
           if (nearBottom && !pointerScrollRef.current && (movedDownNow || explicitDownAtEnd)) {
             enterFollow(false);
             return;
@@ -1657,14 +1661,14 @@ function ScrollingTimeline({
               </FindRevealContext>
             </Fragment>
           )}
-          {footer}
+          {!hasNewer ? footer : null}
         </div>
       </div>
       {isPrimary ? <SelectionActions threadId={threadId} scrollerRef={scrollerRef} /> : null}
       {isPrimary && railRoom ? (
-        <TurnRail turns={turns} view={turnsInView} atEnd={atBottom} onSelect={revealTurn} onWheel={forwardWheel} />
+        <TurnRail turns={turns} view={turnsInView} atEnd={atBottom && !hasNewer} onSelect={revealTurn} onWheel={forwardWheel} />
       ) : null}
-      {loaded && !atBottom ? (
+      {loaded && (!atBottom || hasNewer) ? (
         <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
           <Button
             size="xs"
