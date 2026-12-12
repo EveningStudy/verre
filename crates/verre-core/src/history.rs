@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{atomic::Ordering, Arc},
     time::{Duration, UNIX_EPOCH},
 };
@@ -185,6 +185,36 @@ impl WatchState {
     }
 }
 
+fn refresh_watches(
+    watcher: &mut impl Watcher,
+    watched: &mut HashMap<PathBuf, same_file::Handle>,
+    paths: &[PathBuf],
+    enabled: bool,
+) -> bool {
+    let mut changed = false;
+    for path in paths {
+        let current = if enabled && path.is_dir() {
+            same_file::Handle::from_path(path).ok()
+        } else {
+            None
+        };
+        if watched.get(path) == current.as_ref() {
+            continue;
+        }
+        if watched.remove(path).is_some() {
+            let _ = watcher.unwatch(path);
+            changed = true;
+        }
+        if let Some(handle) = current {
+            if watcher.watch(path, RecursiveMode::Recursive).is_ok() {
+                watched.insert(path.clone(), handle);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 impl Core {
     pub(crate) async fn history_worker(self: Arc<Self>) {
         let mut workers = JoinSet::new();
@@ -230,6 +260,8 @@ impl Core {
                 .iter()
                 .flat_map(|watch| watch.paths.iter().cloned()),
         );
+        watch_paths.sort_unstable();
+        watch_paths.dedup();
         let (wake, mut changed) = mpsc::channel(1);
         let agent_id = id.to_owned();
         let session_file = sessions.as_ref().map(|watch| watch.relevant);
@@ -252,27 +284,19 @@ impl Core {
                 }
             })
             .ok();
-        let mut watched = HashSet::new();
+        let mut watched = HashMap::new();
         let mut state = WatchState::default();
         let mut installed = agent.snapshot().is_none_or(|info| info.installed);
         let mut requested = true;
         loop {
             let enabled = self.check_agent_enabled(id).is_ok();
-            if let Some(watcher) = &mut watcher {
-                // A watch ends when its folder is deleted; register it again once the folder is back.
-                watched.retain(|path: &std::path::PathBuf| {
-                    let keep = enabled && path.exists();
-                    if !keep {
-                        let _ = watcher.unwatch(path);
-                    }
-                    keep
-                });
-                for path in watch_paths.iter().filter(|_| enabled) {
-                    if !watched.contains(path)
-                        && watcher.watch(path, RecursiveMode::Recursive).is_ok()
-                    {
-                        watched.insert(path.clone());
-                    }
+            if watcher.as_mut().is_some_and(|watcher| {
+                refresh_watches(watcher, &mut watched, &watch_paths, enabled)
+            }) && enabled
+            {
+                requested = true;
+                if !disk_store {
+                    state.session_change = Some(Instant::now());
                 }
             }
             let epoch = self.history_epoch.load(Ordering::Acquire);
@@ -1275,6 +1299,39 @@ mod tests {
 
     use super::*;
     use crate::home::Home;
+
+    #[test]
+    fn renews_a_watch_when_the_directory_is_replaced_between_polls() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sessions");
+        let mut watcher = notify::NullWatcher;
+        let mut watched = HashMap::new();
+        let mut refresh = |enabled| {
+            refresh_watches(
+                &mut watcher,
+                &mut watched,
+                std::slice::from_ref(&path),
+                enabled,
+            )
+        };
+        assert!(!refresh(true));
+        fs::create_dir(&path).unwrap();
+        assert!(refresh(true));
+        fs::write(path.join("old"), "first").unwrap();
+        assert!(!refresh(true));
+        fs::rename(&path, root.path().join("previous")).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("new"), "second").unwrap();
+        assert!(refresh(true));
+        assert!(!refresh(true));
+        assert!(refresh(false));
+        assert!(!refresh(false));
+        assert!(refresh(true));
+        fs::remove_file(path.join("new")).unwrap();
+        fs::remove_dir(&path).unwrap();
+        assert!(refresh(true));
+        assert!(!refresh(true));
+    }
 
     struct InventoryAgent {
         id: &'static str,
