@@ -830,12 +830,34 @@ try {
   await press("Escape", 27);
   await waitFor(() => evaluate(`testMicrophone[4].tracks[0].readyState === "ended"`), "cancelled recording released");
   assert.equal(recordings.length, 3, "Cancelling a recording must never submit audio");
+  const releaseBeforePermission = async (index, release) => {
+    await waitFor(() => evaluate(`testMicrophone.length === ${index + 1}`), "microphone permission delayed");
+    await release();
+    await visiblePoint(dictate);
+    await evaluate(`testMicrophone[${index}].allow()`);
+    await waitFor(() => evaluate(`testMicrophone[${index}].tracks?.[0].readyState === "ended"`), "late microphone grant released");
+    assert.equal(recordings.length, 3, "No audio after abandoning a pending hold");
+  };
+  await send("Input.dispatchKeyEvent", { type: "keyDown", ...shortcut });
+  await releaseBeforePermission(5, async () => {
+    await delay(380);
+    await send("Input.dispatchKeyEvent", { type: "keyUp", ...shortcut });
+  });
+  const delayedMic = await visiblePoint(dictate);
+  await send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...delayedMic });
+  await releaseBeforePermission(6, async () => {
+    await delay(380);
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...delayedMic });
+  });
+  await send("Input.dispatchKeyEvent", { type: "keyDown", ...shortcut });
+  await releaseBeforePermission(7, () => evaluate('window.dispatchEvent(new Event("blur"))'));
+  await send("Input.dispatchKeyEvent", { type: "keyUp", ...shortcut });
   await evaluate(`window.AudioContext = class { constructor() { throw new Error("Audio engine unavailable"); } }`);
   await click(dictate);
-  await waitFor(() => evaluate(`testMicrophone.length === 6`), "microphone request before audio setup failure");
-  await evaluate(`testMicrophone[5].allow()`);
+  await waitFor(() => evaluate(`testMicrophone.length === 9`), "microphone request before audio setup failure");
+  await evaluate(`testMicrophone[8].allow()`);
   await textOnScreen("Audio engine unavailable");
-  assert.equal(await evaluate(`testMicrophone[5].tracks[0].readyState`), "ended", "Audio setup failure must release the microphone");
+  assert.equal(await evaluate(`testMicrophone[8].tracks[0].readyState`), "ended", "Audio setup failure must release the microphone");
   console.log("Production browser smoke passed: options, attachments, draft switching, streaming, approval, queue, stop, copy, release/resume, search, settings, reload, active filters, mobile layout, and voice recording");
 
   if (remoteProxy) {

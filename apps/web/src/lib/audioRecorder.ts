@@ -56,15 +56,22 @@ export async function startRecording(
 
   const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   let ctx: AudioContext | undefined;
+  const release = () => {
+    for (const track of stream.getTracks()) track.stop();
+    void ctx?.close().catch(() => undefined);
+  };
+  signal.addEventListener("abort", release, { once: true });
   try {
     if (signal.aborted) throw new DOMException("Recording cancelled", "AbortError");
     ctx = new AudioCtx();
     if (ctx.state === "suspended") await ctx.resume();
+    if (signal.aborted) throw new DOMException("Recording cancelled", "AbortError");
     return await connectRecorder(stream, ctx, onLevel, onSegment);
   } catch (error) {
-    for (const track of stream.getTracks()) track.stop();
-    void ctx?.close().catch(() => undefined);
+    release();
     throw error;
+  } finally {
+    signal.removeEventListener("abort", release);
   }
 }
 
@@ -171,8 +178,12 @@ async function connectRecorder(
   return {
     cancel: cleanup,
     stop: async () => {
-      const complete = closed || (await tap.flush());
-      cleanup();
+      let complete;
+      try {
+        complete = closed || (await tap.flush());
+      } finally {
+        cleanup();
+      }
       const rest = segmenter.finish();
       return {
         ...(rest ? encodeChunks(rest, sampleRate) : { base64: "", durationMs: 0 }),

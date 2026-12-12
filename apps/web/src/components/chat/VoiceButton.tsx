@@ -1,5 +1,5 @@
 import { DownloadIcon, MicIcon, SettingsIcon, SquareIcon, XIcon } from "lucide-react";
-import { type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { VoiceModelInfo } from "~/api/types";
 import { type Translate, useT } from "~/i18n";
@@ -73,7 +73,7 @@ export function VoiceButton({
   const insertedAnyRef = useRef(false);
   const hadErrorRef = useRef(false);
   const skipCleanupRef = useRef<(() => void) | null>(null);
-  const holdRef = useRef<{ startedAt: number; key: boolean } | null>(null);
+  const holdRef = useRef<{ startedAt: number; pointerId: number | null; shortcut: string } | null>(null);
 
   const stopTimer = useCallback(() => {
     if (timerRef.current) {
@@ -83,6 +83,7 @@ export function VoiceButton({
   }, []);
 
   const releaseRecording = useCallback(() => {
+    holdRef.current = null;
     sessionIdRef.current += 1;
     skipCleanupRef.current?.();
     requestRef.current?.abort();
@@ -170,6 +171,7 @@ export function VoiceButton({
     setLevel(0);
     try {
       const recording = await active.stop();
+      if (sessionIdRef.current !== sessionId) return;
       if (!recording.complete) toast.info(t("voice.cutShort"));
       // Keep voiced trailing fragments after an earlier cut; only apply the 250ms minimum to whole clips.
       if (recording.base64 && (emittedAnyRef.current || recording.durationMs >= 250)) {
@@ -229,6 +231,7 @@ export function VoiceButton({
       }, 250);
     } catch (error) {
       if (!request.signal.aborted && sessionIdRef.current === sessionId) {
+        holdRef.current = null;
         setPhase("idle");
         toast.error(error instanceof Error ? error.message : t("voice.micDenied"));
       }
@@ -252,19 +255,23 @@ export function VoiceButton({
   }, [phase, cleaning, cancel]);
 
   // Tap to start or stop; hold for at least HOLD_MS and release to transcribe.
-  const press = (key: boolean) => {
+  const press = (pointerId: number | null) => {
+    if (holdRef.current) return;
     if (phase === "recording") {
       void stopAndTranscribe();
       return;
     }
     if (phase !== "idle" || disabled || !voice?.ready) return;
-    holdRef.current = { startedAt: performance.now(), key };
+    holdRef.current = { startedAt: performance.now(), pointerId, shortcut: binding("voiceHold") };
     void begin();
   };
-  const release = () => {
+  const release = (interrupted = false) => {
     const hold = holdRef.current;
+    if (!hold) return;
     holdRef.current = null;
-    if (hold && recorderRef.current && performance.now() - hold.startedAt >= HOLD_MS) void stopAndTranscribe();
+    if (!interrupted && performance.now() - hold.startedAt < HOLD_MS) return;
+    if (recorderRef.current) void stopAndTranscribe();
+    else cancel();
   };
   const pressRef = useRef(press);
   const releaseRef = useRef(release);
@@ -277,36 +284,32 @@ export function VoiceButton({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229 || event.defaultPrevented || !matchesCommand(event, "voiceHold")) return;
       event.preventDefault();
-      if (!event.repeat && !overlayOpen()) pressRef.current(true);
+      if (!event.repeat && !overlayOpen()) pressRef.current(null);
     };
     const onKeyUp = (event: KeyboardEvent) => {
-      if (holdRef.current?.key && releasesShortcut(event, binding("voiceHold"))) releaseRef.current();
+      const hold = holdRef.current;
+      if (hold?.pointerId === null && releasesShortcut(event, hold.shortcut)) releaseRef.current();
     };
-    const onBlur = () => {
-      if (holdRef.current) releaseRef.current();
+    const onPointerUp = (event: PointerEvent) => {
+      if (holdRef.current?.pointerId === event.pointerId) releaseRef.current();
     };
+    const onPointerCancel = (event: PointerEvent) => {
+      if (holdRef.current?.pointerId === event.pointerId) cancel();
+    };
+    const onBlur = () => releaseRef.current(true);
     window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("pointerup", onPointerUp, true);
+    window.addEventListener("pointercancel", onPointerCancel, true);
     window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("pointerup", onPointerUp, true);
+      window.removeEventListener("pointercancel", onPointerCancel, true);
       window.removeEventListener("blur", onBlur);
     };
-  }, []);
-
-  const pressPointer = (event: PointerEvent) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    const up = () => {
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
-      releaseRef.current();
-    };
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", up);
-    pressRef.current(false);
-  };
+  }, [cancel]);
 
   const installing = !!voice?.installing || (!!progress && !progress.done);
   const ready = !!voice?.ready;
@@ -365,7 +368,11 @@ export function VoiceButton({
           type="button"
           disabled={disabled || phase === "starting"}
           aria-label={t("voice.dictate")}
-          onPointerDown={pressPointer}
+          onPointerDown={(event) => {
+            if (event.button !== 0 || !event.isPrimary) return;
+            event.preventDefault();
+            pressRef.current(event.pointerId);
+          }}
           onClick={(event) => {
             if (event.detail === 0) void begin();
           }}
