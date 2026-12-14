@@ -38,8 +38,7 @@
 - **Socle natif léger.** Un seul cœur Rust (~14 Mo) et la WebView du système (~40 Mo de RAM au repos, sans Electron ni Node), avec diffs Git en lecture seule, 10 thèmes intégrés et personnalisés, dictée vocale hors ligne optionnelle et 8 langues d’interface.
 - **Zéro trace, sortie propre.** Verre écrit uniquement dans `~/.verre` (`VERRE_HOME` permet de changer ce dossier) et dans les dossiers choisis dans **Paramètres → Stockage**, lit les autres bases en lecture seule, laisse vos projets intacts et ferme toute son arborescence de sous-processus à la sortie. Supprimer l’app et ces dossiers suffit pour tout désinstaller ; si **Démarrer à l’ouverture de session** est activé, désactivez-le d’abord.
 - **Une barre latérale unifiée.** Parcourez les sessions locales issues de Verre, des apps officielles et des CLI, recherchez en anglais et CJC, et ouvrez directement les sous-sessions liées (par exemple quand Claude Code lance `codex exec`).
-- **Accès distant privé.** Associez un téléphone ou un navigateur via Tailscale Serve, votre propre proxy inverse HTTPS ou le réseau local, approuvez des actions à distance et intervenez en cours de tour.
-- **Sur iPhone ou Android.** Dans les réglages d’accès à distance de l’hôte, activez Tailscale Serve ou un proxy HTTPS et associez le téléphone. Dans Safari, choisissez Partager → Sur l’écran d’accueil. Dans Chrome, sélectionnez Installer l’application. Ouvrez l’icône, refaites l’association si nécessaire et activez les notifications de cet appareil. En HTTP local, seul le navigateur est disponible. [Connexion et droits](../remote.md)
+- **Accès distant privé.** Pilotez vos agents depuis un téléphone, une tablette ou un autre ordinateur via le Wi-Fi local, Tailscale Serve ou votre propre proxy inverse HTTPS — avec installation mobile, notifications push, approbations à distance et intervention en cours de tour (voir [Se connecter depuis un téléphone ou un autre appareil](#se-connecter-depuis-un-téléphone-ou-un-autre-appareil)).
 
 ## Captures d’écran
 
@@ -48,7 +47,7 @@
 ![Réglages d’apparence présentant les 10 thèmes intégrés](../images/fr/themes.webp)
 
 <details>
-<summary>Plus de captures — journal brut, autorisations, sous-sessions liées et mobile</summary>
+<summary>Plus de captures — journal brut, autorisations et sous-sessions liées</summary>
 
 #### Journal brut et ligne de commande
 
@@ -61,12 +60,6 @@
 #### Sous-session liée
 
 ![Fil Claude Code inspectant une sous-session Codex](../images/fr/linked-child.webp)
-
-#### Approbation à distance sur mobile
-
-<p align="center">
-  <img src="../images/fr/phone.webp" width="300" alt="Interface mobile affichant des choix interactifs">
-</p>
 
 </details>
 
@@ -105,6 +98,27 @@ verre serve --open
 ```
 
 Commandes utiles : `verre agents`, `verre threads`, `verre show <thread-id>` et `verre probe`. Assurez-vous qu’au moins un agent compatible est installé et connecté sur votre machine.
+
+## Se connecter depuis un téléphone ou un autre appareil
+
+Verre et vos agents de code tournent sur la machine hôte (ordinateur ou serveur) — **aucune application mobile dédiée n’est à télécharger**. Sur l’hôte, ouvrez **Paramètres → Accès distant**, choisissez un mode de connexion puis associez votre autre appareil par QR code ou code d’association :
+
+| Cas d’usage | Mode dans Verre | Ce que vous obtenez |
+|---|---|---|
+| **Même Wi-Fi (le plus rapide, zéro configuration)** | **Réseau local** | Scannez le QR code dans le navigateur du téléphone sur un Wi-Fi de confiance (sans notifications push) |
+| **En déplacement / données mobiles (recommandé)** | **Tailscale Serve** | HTTPS chiffré sur votre réseau privé tailnet ; fonctionne partout avec **ajout à l’écran d’accueil, notifications push et dictée vocale** |
+| **Votre domaine / serveur Linux** | **Proxy inverse HTTPS** | Transférez votre domaine vers `127.0.0.1:47600` (serveur sans interface : `verre serve --remote-url https://votre-domaine`) |
+
+- **Téléphone ou tablette (iOS / Android) :** Scannez le QR code (ou ouvrez l’URL et saisissez le code). Via **Tailscale ou un proxy HTTPS**, vous pouvez installer Verre en plein écran et recevoir des notifications :
+  - **iPhone / iPad (Safari) :** Touchez **Partager → Sur l’écran d’accueil**, ouvrez depuis l’icône (réassociez si demandé), puis activez **Paramètres → Notifications → Notifications sur cet appareil**.
+  - **Android (Chrome) :** Touchez `⋮` → **Installer l’application** (ou **Ajouter à l’écran d’accueil**), puis activez **Notifications sur cet appareil**.
+- **Autre ordinateur (Windows / macOS / Linux) :** Ouvrez l’URL de l’hôte dans un navigateur, ou utilisez l’application bureau via **Paramètres → Accès distant → Connexion à un autre hôte Verre** pour ouvrir l’hôte distant dans sa propre fenêtre. En HTTPS, l’hôte peut aussi générer un code optionnel **Gestion de l’hôte** permettant à un appareil de confiance d’ajouter des projets et d’activer/désactiver des agents.
+
+<p align="center">
+  <img src="../images/fr/phone.webp" width="220" alt="Interface mobile affichant des choix interactifs">
+</p>
+
+> Guide complet (configuration Tailscale, exemple Caddy, tunnel SSH pour serveur sans interface et limites de permissions) : **[Guide d’accès distant](../remote.md)**.
 
 ## Compiler depuis les sources
 

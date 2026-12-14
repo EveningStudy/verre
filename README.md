@@ -38,8 +38,7 @@
 - **Light native stack.** One Rust core (~14 MB binary) and OS WebView (~40 MB idle RAM, zero Electron or Node), with read-only Git diffs, 10 built-in & custom themes, optional offline voice input, and 8 UI languages.
 - **Zero footprint, clean exit.** Verre writes only inside `~/.verre` (`VERRE_HOME` overrides) and the folders you choose in **Settings → Storage**, reads other tools' stores read-only, leaves projects untouched, and terminates its managed child tree on exit. Remove the app and those folders to uninstall completely; if **Start at sign-in** is on, turn it off first.
 - **One sidebar across tools.** Browse local sessions from Verre, vendor desktop apps, and CLIs, search full transcripts across English and CJK, and jump straight into linked child sessions (such as Claude Code calling `codex exec`).
-- **Private remote access.** Pair a phone or browser over Tailscale Serve, your own HTTPS reverse proxy, or the local network, handle approvals on the move, and steer running turns.
-- **Use Verre on iPhone or Android.** On the host open **Settings → Remote access**, start Tailscale Serve or your HTTPS proxy and pair your phone. In Safari choose **Share → Add to Home Screen**. In Chrome choose **⋮ → Install app**. Open the icon and pair again if prompted, then enable **Notifications on this device**. A plain LAN connection supports browser access only. [Setup and permissions](docs/remote.md)
+- **Private remote access.** Control your agents from a phone, tablet, or another computer over local Wi-Fi, Tailscale Serve, or your own HTTPS reverse proxy — with mobile app install, push notifications, remote approvals, and mid-turn steering (see [Connect from a phone or another device](#connect-from-a-phone-or-another-device)).
 
 ## Screenshots
 
@@ -48,7 +47,7 @@
 ![Appearance settings showing all 10 built-in themes](docs/images/en/themes.webp)
 
 <details>
-<summary>More screenshots — raw wire log, approvals, linked child sessions, and mobile</summary>
+<summary>More screenshots — raw wire log, approvals, and linked child sessions</summary>
 
 #### Raw wire log & command line
 
@@ -61,12 +60,6 @@
 #### Linked child session
 
 ![Claude Code thread inspecting a child Codex session](docs/images/en/linked-child.webp)
-
-#### Mobile & remote approval
-
-<p align="center">
-  <img src="docs/images/en/phone.webp" width="300" alt="Mobile layout showing interactive question choices">
-</p>
 
 </details>
 
@@ -105,6 +98,27 @@ verre serve --open
 ```
 
 CLI utilities: `verre agents`, `verre threads`, `verre show <thread-id>`, and `verre probe`. Make sure at least one supported agent is installed and signed in on your machine.
+
+## Connect from a phone or another device
+
+Verre and your coding agents run on the host computer (or server) — **no separate mobile app download is needed**. On the host, open **Settings → Remote access**, pick a connection mode, and connect your other device via QR code or pairing code:
+
+| Scenario | Mode in Verre | What you get |
+|---|---|---|
+| **Same Wi-Fi (fastest, zero setup)** | **Local network** | Scan the QR code in your phone browser on a trusted Wi-Fi network (no push notifications) |
+| **Away from home / mobile data (recommended)** | **Tailscale Serve** | Encrypted HTTPS over your private tailnet; works anywhere and supports **Home Screen app install, push notifications, and voice input** |
+| **Your own domain / Linux server** | **HTTPS reverse proxy** | Proxy your domain to `127.0.0.1:47600` (headless servers: `verre serve --remote-url https://your-domain`) |
+
+- **Phone or tablet (iOS / Android):** Scan the QR code (or open the URL and enter the pairing code). Over **Tailscale or an HTTPS proxy**, you can install Verre as a full-screen app with push notifications:
+  - **iPhone / iPad (Safari):** Tap **Share → Add to Home Screen**, open it from the icon (pair once more if prompted), then enable **Settings → Notifications → Notifications on this device**.
+  - **Android (Chrome):** Tap **⋮ → Install app** (or **Add to Home screen**), then enable **Notifications on this device**.
+- **Another computer (Windows / macOS / Linux):** Open the host URL in any browser, or use the Verre desktop app via **Settings → Remote access → Connect to another Verre host** to open the remote host in its own window. Over HTTPS, the host can also issue an optional **Host management** pairing code so a trusted device can add projects and toggle agents.
+
+<p align="center">
+  <img src="docs/images/en/phone.webp" width="220" alt="Mobile layout showing interactive question choices">
+</p>
+
+> Full setup checklist (Tailscale DNS/HTTPS, Caddy config, headless SSH tunneling, and permission boundaries): **[Remote access guide](docs/remote.md)**.
 
 ## Build from source
 

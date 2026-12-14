@@ -38,8 +38,7 @@
 - **Ligero de verdad.** Un solo núcleo en Rust (~14 MB) y la WebView del sistema (~40 MB de RAM en reposo, sin Electron ni Node), con diffs Git de solo lectura, 10 temas integrados y personalizados, voz sin conexión opcional e interfaz en 8 idiomas.
 - **Cero rastro, salida limpia.** Solo escribe en `~/.verre` (`VERRE_HOME` lo cambia) y en las carpetas que elijas en **Ajustes → Almacenamiento**, abre las bases de otros agentes en modo solo lectura, deja tus proyectos intactos y detiene todos sus subprocesos al cerrar. Para desinstalarlo, borra la app y esas carpetas; si activaste **Iniciar al iniciar sesión**, desactívalo antes.
 - **Una barra lateral para todo.** Explora sesiones locales de Verre, apps oficiales y CLIs, busca en inglés y CJK, y salta directo a sesiones secundarias lanzadas por otro agente (como Claude Code ejecutando `codex exec`).
-- **Acceso remoto privado.** Empareja un teléfono o navegador mediante Tailscale Serve, tu propio proxy inverso HTTPS o la red local, aprueba permisos desde cualquier lugar e interviene en turnos activos.
-- **En iPhone y Android.** En Ajustes → Acceso remoto del servidor, activa Tailscale Serve o un proxy HTTPS y vincula el teléfono. En Safari elige Compartir → Añadir a pantalla de inicio. En Chrome, Instalar aplicación. Abre el icono, vuelve a vincular si se solicita y activa las notificaciones del dispositivo. Por HTTP en la red local solo se admite el navegador. [Conexión y permisos](../remote.md)
+- **Acceso remoto privado.** Controla tus agentes desde un teléfono, tablet u otro equipo por Wi-Fi local, Tailscale Serve o tu propio proxy inverso HTTPS — con instalación como app móvil, notificaciones push, aprobaciones remotas e intervención en turnos activos (consulta [Conectar desde un teléfono u otro dispositivo](#conectar-desde-un-teléfono-u-otro-dispositivo)).
 
 ## Capturas de pantalla
 
@@ -48,7 +47,7 @@
 ![Ajustes de apariencia mostrando los 10 temas integrados](../images/es/themes.webp)
 
 <details>
-<summary>Ver más capturas — registro sin procesar, aprobaciones, sesiones secundarias y móvil</summary>
+<summary>Ver más capturas — registro sin procesar, aprobaciones y sesiones secundarias</summary>
 
 #### Registro sin procesar y línea de comandos
 
@@ -61,12 +60,6 @@
 #### Sesión secundaria vinculada
 
 ![Hilo de Claude Code inspeccionando una sesión secundaria de Codex](../images/es/linked-child.webp)
-
-#### Aprobación remota desde el móvil
-
-<p align="center">
-  <img src="../images/es/phone.webp" width="300" alt="Diseño móvil mostrando opciones interactivas de respuesta">
-</p>
 
 </details>
 
@@ -105,6 +98,27 @@ verre serve --open
 ```
 
 Utilidades: `verre agents`, `verre threads`, `verre show <thread-id>` y `verre probe`. Asegúrate de tener instalado e iniciado sesión en al menos un agente compatible.
+
+## Conectar desde un teléfono u otro dispositivo
+
+Verre y tus agentes de código se ejecutan en el equipo host (o servidor): **no hace falta descargar ninguna app móvil aparte**. En el host, abre **Ajustes → Acceso remoto**, elige un modo de conexión y vincula tu otro dispositivo con el código QR o el código de emparejamiento:
+
+| Escenario | Modo en Verre | Qué obtienes |
+|---|---|---|
+| **Mismo Wi-Fi (más rápido, sin configurar nada)** | **Red local** | Escanea el QR desde el navegador del teléfono en una red Wi-Fi de confianza (sin notificaciones push) |
+| **Fuera de casa / datos móviles (recomendado)** | **Tailscale Serve** | HTTPS cifrado sobre tu red privada tailnet; funciona en cualquier lugar e incluye **app en pantalla de inicio, notificaciones push y entrada de voz** |
+| **Dominio propio / servidor Linux** | **Proxy inverso HTTPS** | Redirige tu dominio a `127.0.0.1:47600` (servidores sin interfaz: `verre serve --remote-url https://tu-dominio`) |
+
+- **Teléfono o tablet (iOS / Android):** Escanea el código QR (o abre la URL e introduce el código). Con **Tailscale o proxy HTTPS**, puedes instalar Verre a pantalla completa y recibir notificaciones:
+  - **iPhone / iPad (Safari):** Toca **Compartir → Añadir a pantalla de inicio**, ábrelo desde el icono (vuelve a vincular si lo pide) y activa **Ajustes → Notificaciones → Notificaciones en este dispositivo**.
+  - **Android (Chrome):** Toca `⋮` → **Instalar aplicación** (o **Añadir a pantalla de inicio**) y activa **Notificaciones en este dispositivo**.
+- **Otro equipo (Windows / macOS / Linux):** Abre la URL del host en cualquier navegador, o usa la app de escritorio en **Ajustes → Acceso remoto → Conectar a otro servidor Verre** para abrir el equipo remoto en su propia ventana. Con HTTPS, el host también puede emitir un código opcional de **Gestión del servidor** para que un dispositivo de confianza añada proyectos y active o desactive agentes.
+
+<p align="center">
+  <img src="../images/es/phone.webp" width="220" alt="Diseño móvil mostrando opciones interactivas de respuesta">
+</p>
+
+> Guía completa (configuración de Tailscale, ejemplo de Caddy, túnel SSH en servidores sin interfaz y límites de permisos): **[Guía de acceso remoto](../remote.md)**.
 
 ## Compilar desde el código fuente
 
