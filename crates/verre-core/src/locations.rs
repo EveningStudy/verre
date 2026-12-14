@@ -9,7 +9,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use verre_agent_api::Result;
-use verre_proto::rpc::{StorageFolder, StorageKind, StorageStatus};
+use verre_proto::rpc::{StorageFolder, StorageKind, StoragePart, StoragePartKind, StorageStatus};
 
 use crate::{
     bad_request, files,
@@ -158,12 +158,53 @@ pub(crate) fn status(home: &Home) -> Result<StorageStatus> {
     let (current, earlier) = quick_chat_dirs
         .split_first()
         .ok_or_else(|| internal("No quick chat folder"))?;
+    let bytes = size(&data, &shown_elsewhere);
+    let part = |names: &[&str]| -> u64 {
+        names
+            .iter()
+            .map(|name| {
+                let path = data.join(name);
+                match fs::symlink_metadata(&path) {
+                    Ok(metadata) if metadata.is_dir() => size(&path, &shown_elsewhere),
+                    Ok(metadata) if metadata.is_file() => metadata.len(),
+                    _ => 0,
+                }
+            })
+            .sum()
+    };
+    let mut data_parts: Vec<_> = [
+        (
+            StoragePartKind::Index,
+            part(&[
+                "index.db",
+                "index.db-wal",
+                "index.db-shm",
+                "index.db-journal",
+            ]),
+        ),
+        (StoragePartKind::Diagnostics, part(&["raw", "logs"])),
+        (
+            StoragePartKind::Browser,
+            part(&["webview", "webview-instances"]),
+        ),
+    ]
+    .into_iter()
+    .map(|(kind, bytes)| StoragePart { kind, bytes })
+    .collect();
+    let named: u64 = data_parts.iter().map(|part| part.bytes).sum();
+    data_parts.push(StoragePart {
+        kind: StoragePartKind::Other,
+        bytes: bytes.saturating_sub(named),
+    });
+    data_parts.retain(|part| part.bytes > 0);
+    data_parts.sort_by_key(|part| std::cmp::Reverse(part.bytes));
     Ok(StorageStatus {
         data: StorageFolder {
             path: data.to_string_lossy().into_owned(),
-            bytes: size(&data, &shown_elsewhere),
+            bytes,
             custom: data != files::normalize(&home.user_home().join(".verre")),
         },
+        data_parts,
         quick_chats: folder(current, locations.quick_chats.is_some()),
         earlier_quick_chats: earlier
             .iter()

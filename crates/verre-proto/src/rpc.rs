@@ -191,6 +191,11 @@ pub struct AppInfo {
     pub manage_host: bool,
     /// This connection comes from another device.
     pub remote_client: bool,
+    /// Why the search index on disk could not open. Verre then keeps it in memory, so search
+    /// and the session list are rebuilt on every launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub index_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1180,6 +1185,31 @@ pub struct StorageStatus {
     /// the location changed keep running there. A folder may since be empty or gone.
     pub earlier_quick_chats: Vec<StorageFolder>,
     pub voice: StorageFolder,
+    /// What `data` is made of, largest first.
+    pub data_parts: Vec<StoragePart>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum StoragePartKind {
+    /// The search index of every agent's sessions. Rebuilt from the agents' own records.
+    Index,
+    /// Recent wire logs and Verre's own log, kept for a week within a size limit.
+    Diagnostics,
+    /// The desktop window's web storage and cache.
+    Browser,
+    /// Settings, pairings and the rest.
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct StoragePart {
+    pub kind: StoragePartKind,
+    #[ts(type = "number")]
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

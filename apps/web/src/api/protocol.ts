@@ -150,6 +150,7 @@ export interface Methods {
   "voice.warmup": [Empty, Empty];
   "storage.status": [Empty, StorageStatus];
   "storage.set": [StorageSetParams, StorageStatus];
+  "storage.clearDiagnostics": [Empty, StorageStatus];
 }
 
 export type Method = keyof Methods;

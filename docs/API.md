@@ -24,7 +24,7 @@ Supply a unique `clientMessageId` on `threads.start` and `threads.send`. IDs are
 
 Unknown fields must be ignored by both sides. Timestamps are milliseconds since the Unix epoch.
 
-`app.hello` includes `builtinAgentIds`, the host’s reserved adapter and preset IDs for custom agent settings.
+`app.hello` includes `builtinAgentIds`, the host’s reserved adapter and preset IDs for custom agent settings. It carries `indexError` when the search index on disk could not open and the core runs on one in memory; clients say so, since search and the session list are then rebuilt on every launch.
 
 ## Methods
 
@@ -89,7 +89,8 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `remote.revokeDevice` | `RemoteRevokeParams` | `RemoteStatus` | Remote clients can revoke their own device. |
 | `voice.warmup` | `Empty` | `Empty` | Preloads the configured local voice model in memory when recording begins. |
 | `voice.cleanup` | `VoiceCleanupParams` | `VoiceCleanupResult` | Sends a transcript to the chat endpoint in `voice.cleanupUrl` and returns the corrected text. Returns the input unchanged when no endpoint is set or the reply does not look like a corrected copy. Clients call it when `VoiceStatus.cleanup` is true. |
-| `storage.status` | `Empty` | `StorageStatus` | The folders Verre writes to and the size of the files in each, without following links. |
+| `storage.status` | `Empty` | `StorageStatus` | The folders Verre writes to and the size of the files in each, without following links. `dataParts` splits the data folder into the search index, diagnostics (wire logs and `core.log`), the desktop window's browser data and the rest. |
+| `storage.clearDiagnostics` | `Empty` | `StorageStatus` | Desktop client only. Removes every wire log under `raw/`. |
 | `storage.set` | `StorageSetParams` | `StorageStatus` | Desktop client only. Moves quick chats (`quick_chats`) or voice models (`voice`) to an absolute folder, or back to the default inside the data folder when `path` is omitted. The folder must be empty or missing and must not be inside a folder Verre uses; quick chats may also return to an earlier folder. Fails with `bad_request` otherwise. Quick chats already started stay where they are and keep running there, and `AppInfo.quickChatDirs` keeps listing their folder. Voice models move with the folder, with `voice.progress` events (stage `moving`) when they are copied to another drive; the call fails with `busy` while voice files are in use. |
 
 ## Events

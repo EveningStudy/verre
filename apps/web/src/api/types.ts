@@ -38,6 +38,8 @@ export type { ServerEvent } from "./bindings/ServerEvent";
 export type { Settings } from "./bindings/Settings";
 export type { StorageFolder } from "./bindings/StorageFolder";
 export type { StorageKind } from "./bindings/StorageKind";
+export type { StoragePart } from "./bindings/StoragePart";
+export type { StoragePartKind } from "./bindings/StoragePartKind";
 export type { StorageStatus } from "./bindings/StorageStatus";
 export type { AgentSettings } from "./bindings/AgentSettings";
 export type { SlashCommand } from "./bindings/SlashCommand";

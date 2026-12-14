@@ -17,4 +17,9 @@ quickChatDirs: Array<string>, builtinAgentIds: Array<string>, manageHost: boolea
 /**
  * This connection comes from another device.
  */
-remoteClient: boolean, };
+remoteClient: boolean, 
+/**
+ * Why the search index on disk could not open. Verre then keeps it in memory, so search
+ * and the session list are rebuilt on every launch.
+ */
+indexError?: string, };

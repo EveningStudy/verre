@@ -1194,6 +1194,10 @@ impl Core {
             actor.refresh_listing();
         }
         if !changes.removed.is_empty() {
+            if let Err(error) = self.home.forget_threads(&changes.removed) {
+                self.home
+                    .log(&format!("Could not forget removed sessions: {error}"));
+            }
             self.publish(ServerEvent::ThreadsRemoved {
                 thread_ids: changes.removed,
             });
@@ -1924,10 +1928,27 @@ mod tests {
             assert_eq!(live.id, in_memory);
             assert!(live.live);
 
+            core.home
+                .change_state(|state| {
+                    state.threads.entry(deleted.clone()).or_default().pinned = Some(true);
+                })
+                .unwrap();
+            let wire = verre_proto::RawEntry {
+                ts: 0,
+                direction: verre_proto::RawDirection::Sent,
+                text: "{}".into(),
+            };
+            core.home.write_raw(&deleted, &[wire]).unwrap();
+            let kept = |core: &Core| {
+                core.home
+                    .read_state(|state| state.threads.contains_key(&deleted))
+                    && !core.home.read_raw(&deleted).unwrap().is_empty()
+            };
             *agent.listing.lock().unwrap() =
                 Err(AgentError::new(ErrorCode::AgentUnavailable, "list failed"));
             core.refresh_history().await;
             assert!(core.store.get(&deleted).unwrap().is_some());
+            assert!(kept(&core));
 
             *agent.listing.lock().unwrap() = Ok(SessionPage {
                 incomplete: true,
@@ -1935,6 +1956,7 @@ mod tests {
             });
             core.refresh_history().await;
             assert!(core.store.get(&deleted).unwrap().is_some());
+            assert!(kept(&core));
 
             *agent.listing.lock().unwrap() = Ok(SessionPage {
                 sessions: vec![record("remaining")],
@@ -1943,6 +1965,10 @@ mod tests {
             let mut events = core.events.subscribe();
             core.refresh_history().await;
             assert!(core.store.get(&deleted).unwrap().is_none());
+            assert!(core
+                .home
+                .read_state(|state| !state.threads.contains_key(&deleted)));
+            assert!(core.home.read_raw(&deleted).unwrap().is_empty());
             assert!(core.store.get(&in_memory).unwrap().is_some());
             assert!(core
                 .store

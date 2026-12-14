@@ -4,6 +4,7 @@ use std::{
     io::{self, BufRead, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
     sync::Mutex,
+    time::{Duration, SystemTime},
 };
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -18,6 +19,9 @@ use verre_proto::{
 };
 
 use crate::{internal, now};
+
+const RAW_KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const RAW_TOTAL: u64 = 32 * 1024 * 1024;
 
 pub struct Home {
     root: PathBuf,
@@ -508,6 +512,64 @@ impl Home {
             .join(format!("{:x}.jsonl", Sha256::digest(thread_id.as_bytes())))
     }
 
+    /// Keeps the wire logs of the last week within a total size, newest first.
+    pub(crate) fn prune_raw(&self) {
+        let Ok(entries) = fs::read_dir(self.root.join("raw")) else {
+            return;
+        };
+        let mut files: Vec<_> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let metadata = entry.metadata().ok()?;
+                metadata
+                    .is_file()
+                    .then(|| (metadata.modified().ok(), metadata.len(), entry.path()))
+            })
+            .collect();
+        files.sort_by_key(|(modified, ..)| std::cmp::Reverse(*modified));
+        let cutoff = SystemTime::now().checked_sub(RAW_KEEP);
+        let mut total = 0;
+        for (modified, len, path) in files {
+            total += len;
+            if total > RAW_TOTAL || modified.zip(cutoff).is_none_or(|(at, cutoff)| at < cutoff) {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
+    pub(crate) fn clear_raw(&self) -> Result<()> {
+        let Ok(entries) = fs::read_dir(self.root.join("raw")) else {
+            return Ok(());
+        };
+        for entry in entries.flatten() {
+            match fs::remove_file(entry.path()) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(internal(error)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Drops what Verre kept about sessions that no longer exist in their agent's own store.
+    pub(crate) fn forget_threads(&self, ids: &[String]) -> Result<()> {
+        for id in ids {
+            match fs::remove_file(self.raw_path(id)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => self.log(&format!("Could not remove a wire log: {error}")),
+            }
+        }
+        if !self.read_state(|state| ids.iter().any(|id| state.threads.contains_key(id))) {
+            return Ok(());
+        }
+        self.change_state(|state| {
+            for id in ids {
+                state.threads.remove(id);
+            }
+        })
+    }
+
     /// Appends one line. When the log reaches its size limit it becomes `core.log.1`, replacing
     /// the previous one, so at most two windows are kept and a line costs one small write.
     pub(crate) fn log(&self, message: &str) {
@@ -930,4 +992,50 @@ fn desktop_recovery_handles_roundtrip_and_corrupt_file() {
     assert_eq!(home.desktop_recovery(None).unwrap(), None);
     fs::write(root.join("desktop-recovery.json"), "[]").unwrap();
     assert_eq!(home.desktop_recovery(None).unwrap(), None);
+}
+
+#[test]
+fn wire_logs_keep_the_last_week_within_their_total_and_go_with_their_session() {
+    let parent = tempfile::tempdir().unwrap();
+    let home = Home::open(parent.path().join(".verre"), parent.path().into()).unwrap();
+    let entry = |text: &str| RawEntry {
+        ts: 0,
+        direction: verre_proto::RawDirection::Sent,
+        text: text.into(),
+    };
+    let age = |id: &str, days: u64| {
+        let file = File::options().write(true).open(home.raw_path(id)).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(days * 86_400))
+            .unwrap();
+    };
+    home.write_raw("fresh", &[entry("fresh")]).unwrap();
+    home.write_raw("stale", &[entry("stale")]).unwrap();
+    age("stale", 8);
+    let large = "x".repeat(usize::try_from(RAW_TOTAL / 2).unwrap());
+    for (id, days) in [("newest", 1), ("middle", 2), ("oldest", 3)] {
+        home.write_raw(id, &[entry(&large)]).unwrap();
+        age(id, days);
+    }
+    home.prune_raw();
+    for id in ["fresh", "newest"] {
+        assert!(!home.read_raw(id).unwrap().is_empty(), "{id} was pruned");
+    }
+    for id in ["stale", "middle", "oldest"] {
+        assert!(home.read_raw(id).unwrap().is_empty(), "{id} was kept");
+    }
+
+    home.change_state(|state| {
+        state.threads.entry("fresh".into()).or_default().title = Some("Kept".into());
+        state.threads.entry("other".into()).or_default().pinned = Some(true);
+    })
+    .unwrap();
+    home.forget_threads(&["fresh".into(), "unknown".into()])
+        .unwrap();
+    assert!(home.read_raw("fresh").unwrap().is_empty());
+    assert!(home
+        .read_state(|state| !state.threads.contains_key("fresh")
+            && state.threads["other"].pinned == Some(true)));
+
+    home.clear_raw().unwrap();
+    assert!(home.read_raw("newest").unwrap().is_empty());
 }

@@ -40,6 +40,8 @@ pub struct Core {
     language: watch::Sender<Option<String>>,
     notify_tx: broadcast::Sender<NotifyParams>,
     pub(crate) store: Arc<Index>,
+    /// Why the index on disk could not open, so the one in use lives in memory.
+    index_error: Option<String>,
     pub(crate) sessions: Sessions,
     pub(crate) history_edits: tokio::sync::RwLock<()>,
     pub(crate) events: broadcast::Sender<Arc<ServerEvent>>,
@@ -69,10 +71,13 @@ struct Detection {
 
 impl Core {
     pub fn new(home: Home, registry: Registry) -> Arc<Self> {
-        let store = Index::open(home.root()).unwrap_or_else(|error| {
-            home.log(&format!("Index unavailable: {error}"));
-            Index::temporary()
-        });
+        let (store, index_error) = match Index::open(home.root()) {
+            Ok(store) => (store, None),
+            Err(error) => {
+                home.log(&format!("Index unavailable: {error}"));
+                (Index::temporary(), Some(error.message))
+            }
+        };
         let local_prefs = home.prefs("local");
         let theme = watch::channel(window_theme(&local_prefs)).0;
         let language = watch::channel(window_language(&local_prefs)).0;
@@ -110,6 +115,7 @@ impl Core {
             language,
             notify_tx: broadcast::channel(64).0,
             store: Arc::new(store),
+            index_error,
             sessions: Sessions::default(),
             history_edits: tokio::sync::RwLock::default(),
             events: broadcast::channel(1024).0,
@@ -438,6 +444,8 @@ impl Core {
 
     pub(crate) async fn session_worker(self: Arc<Self>) {
         let mut last_check = std::time::Instant::now();
+        let started = std::time::Instant::now();
+        let mut last_upkeep = None::<std::time::Instant>;
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             let minutes = self.home.settings().idle_release_minutes;
@@ -451,6 +459,12 @@ impl Core {
             if last_check.elapsed() >= Duration::from_secs(60) {
                 last_check = std::time::Instant::now();
                 self.refresh_binary_presence().await;
+            }
+            if started.elapsed() >= Duration::from_secs(60)
+                && last_upkeep.is_none_or(|at| at.elapsed() >= Duration::from_secs(3600))
+            {
+                last_upkeep = Some(std::time::Instant::now());
+                self.housekeeping().await;
             }
         }
     }
@@ -511,6 +525,7 @@ impl Core {
                 ids.map(str::to_owned).collect()
             },
             remote_client,
+            index_error: self.index_error.clone(),
         }
     }
 
@@ -1062,7 +1077,7 @@ impl Core {
             let current = epochs.get(agent.id()).copied().unwrap_or(0);
             if current == epoch {
                 self.home
-                    .change_state(|state| state.options.insert(key, result.clone()))?;
+                    .change_state(|state| cache_options(state, key, result.clone()))?;
             }
         }
         Ok(result)
@@ -1218,7 +1233,7 @@ impl Core {
             if let Some(fuller) = fuller {
                 return Some((key, result, fuller));
             }
-            state.options.insert(key, result);
+            cache_options(state, key, result);
             None
         })
     }
@@ -1856,6 +1871,32 @@ impl Core {
             .map_err(internal)?
     }
 
+    pub(crate) async fn clear_diagnostics(self: &Arc<Self>) -> Result<StorageStatus> {
+        let core = Arc::clone(self);
+        tokio::task::spawn_blocking(move || core.home.clear_raw())
+            .await
+            .map_err(internal)??;
+        self.storage_status().await
+    }
+
+    /// Hourly upkeep of what Verre keeps for itself, so none of it grows without limit.
+    async fn housekeeping(self: &Arc<Self>) {
+        let core = Arc::clone(self);
+        let _ = tokio::task::spawn_blocking(move || {
+            core.home.prune_raw();
+            match core.store.compact_if_wasteful() {
+                Ok(0) => {}
+                Ok(bytes) => core
+                    .home
+                    .log(&format!("Compacted the index, {bytes} bytes given back")),
+                Err(error) => core
+                    .home
+                    .log(&format!("Could not compact the index: {error}")),
+            }
+        })
+        .await;
+    }
+
     /// Changes where quick chats or voice models are kept. Voice models move with the folder;
     /// quick chats already started stay where they are, because each agent resumes a session in
     /// the folder it started in.
@@ -1963,6 +2004,49 @@ fn cached_elsewhere<'a>(
             && !value.options.is_empty())
         .then_some(value)
     })
+}
+
+type OptionKey = (
+    String,
+    Option<String>,
+    Option<String>,
+    BTreeMap<String, String>,
+);
+
+/// Caches options under an `option_key`. The agent's entries from other versions go, and at most
+/// a few remain per agent, those for a chosen model first to leave, so the cache follows the
+/// installed agent instead of growing with every version, folder and model tried.
+pub(crate) fn cache_options(
+    state: &mut crate::home::State,
+    key: String,
+    value: AgentOptionsResult,
+) {
+    const PER_AGENT: usize = 8;
+    if let Ok((agent, version, ..)) = serde_json::from_str::<OptionKey>(&key) {
+        let mut kept = Vec::new();
+        state.options.retain(|other, _| {
+            let Ok(parts) = serde_json::from_str::<OptionKey>(other) else {
+                return true;
+            };
+            if parts.0 != agent || *other == key {
+                return true;
+            }
+            if version.is_some() && parts.1 != version {
+                return false;
+            }
+            kept.push((!parts.3.is_empty(), other.clone()));
+            true
+        });
+        kept.sort();
+        for (_, other) in kept
+            .iter()
+            .rev()
+            .take((kept.len() + 1).saturating_sub(PER_AGENT))
+        {
+            state.options.remove(other);
+        }
+    }
+    state.options.insert(key, value);
 }
 
 /// The agent an `option_key` belongs to.
@@ -2200,6 +2284,66 @@ mod tests {
         );
         let key = option_key("codex", Some("1.0"), None, &BTreeMap::new()).unwrap();
         assert_eq!(option_key_agent(&key).as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn option_cache_keeps_the_current_agent_version_and_a_few_entries() {
+        let mut state = crate::home::State::default();
+        let empty = || AgentOptionsResult {
+            options: Vec::new(),
+            commands: Vec::new(),
+            needs_session: false,
+        };
+        let key = |agent: &str, version: Option<&str>, cwd: &str, model: Option<&str>| {
+            let selected = model
+                .map(|model| BTreeMap::from([("model".to_owned(), model.to_owned())]))
+                .unwrap_or_default();
+            option_key(agent, version, Some(Path::new(cwd)), &selected).unwrap()
+        };
+        cache_options(&mut state, key("codex", Some("1"), "/a", None), empty());
+        cache_options(&mut state, key("claude", Some("1"), "/a", None), empty());
+        cache_options(&mut state, key("codex", Some("2"), "/a", None), empty());
+        assert!(!state
+            .options
+            .contains_key(&key("codex", Some("1"), "/a", None)));
+        assert!(state
+            .options
+            .contains_key(&key("claude", Some("1"), "/a", None)));
+        cache_options(&mut state, key("codex", None, "/a", None), empty());
+        assert!(state
+            .options
+            .contains_key(&key("codex", Some("2"), "/a", None)));
+
+        for index in 0..6 {
+            let cwd = format!("/folder{index}");
+            cache_options(&mut state, key("codex", Some("2"), &cwd, None), empty());
+        }
+        for model in ["x", "y"] {
+            cache_options(
+                &mut state,
+                key("codex", Some("2"), "/a", Some(model)),
+                empty(),
+            );
+        }
+        let codex = |state: &crate::home::State| {
+            state
+                .options
+                .keys()
+                .filter(|key| option_key_agent(key).as_deref() == Some("codex"))
+                .count()
+        };
+        assert_eq!(codex(&state), 8);
+        cache_options(&mut state, key("codex", Some("2"), "/b", None), empty());
+        assert_eq!(codex(&state), 8);
+        assert!(state
+            .options
+            .contains_key(&key("codex", Some("2"), "/b", None)));
+        assert!(!state
+            .options
+            .contains_key(&key("codex", Some("2"), "/a", Some("y"))));
+        assert!(state
+            .options
+            .contains_key(&key("codex", Some("2"), "/a", None)));
     }
 
     #[tokio::test]

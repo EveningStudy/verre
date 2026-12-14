@@ -199,6 +199,37 @@ impl Index {
         Ok(Self(Mutex::new(conn), true, Some(Mutex::new(reader))))
     }
 
+    /// Rebuilds the file when at least 64 MiB and a quarter of it are pages SQLite freed but
+    /// never returns on its own. Returns the bytes given back.
+    pub fn compact_if_wasteful(&self) -> Result<u64> {
+        self.compact_above(64 * 1024 * 1024)
+    }
+
+    fn compact_above(&self, waste: i64) -> Result<u64> {
+        if self.2.is_none() {
+            return Ok(0);
+        }
+        let conn = self.0.lock().unwrap();
+        let pragma = |name: &str| -> Result<i64> {
+            conn.query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
+                .map_err(internal)
+        };
+        let (free, pages, size) = (
+            pragma("freelist_count")?,
+            pragma("page_count")?,
+            pragma("page_size")?,
+        );
+        if free * size < waste || free * 4 < pages {
+            return Ok(0);
+        }
+        let result = conn.execute_batch("PRAGMA temp_store = FILE; VACUUM;");
+        let restored =
+            conn.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA wal_checkpoint(TRUNCATE);");
+        result.map_err(internal)?;
+        restored.map_err(internal)?;
+        Ok(u64::try_from((pages - pragma("page_count")?) * size).unwrap_or(0))
+    }
+
     fn reader(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.2.as_ref().unwrap_or(&self.0).lock().unwrap()
     }
@@ -1305,6 +1336,23 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn compacts_only_when_much_of_the_file_is_free() {
+        let root = tempfile::tempdir().unwrap();
+        let index = Index::open(root.path()).unwrap();
+        index.execute_for_test(
+            "CREATE TABLE filler(data BLOB);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<512)
+             INSERT INTO filler SELECT zeroblob(4096) FROM n;",
+        );
+        assert_eq!(index.compact_above(1024 * 1024).unwrap(), 0);
+        index.execute_for_test("DELETE FROM filler;");
+        assert_eq!(index.compact_above(64 * 1024 * 1024).unwrap(), 0);
+        assert!(index.compact_above(1024 * 1024).unwrap() >= 1024 * 1024);
+        assert_eq!(index.compact_above(1024 * 1024).unwrap(), 0);
+        assert_eq!(Index::temporary().compact_if_wasteful().unwrap(), 0);
     }
 
     #[test]

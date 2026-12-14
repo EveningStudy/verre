@@ -31,12 +31,12 @@ Verre writes under `~/.verre` (`VERRE_HOME` overrides), and in the quick chat an
 - `core.lock`: an operating system lock held for the lifetime of the core. Each data directory has one owner. To run a desktop or CLI build alongside another core, give each a different `VERRE_HOME`.
 - `config.json`: `Settings` from `verre-proto`.
 - `state.json`: local bootstrap token, session token hashes, paired devices and their push subscriptions, the push signing key, per-device preferences, thread and project overlays, cached agent options, official rate-limit snapshots, and the folders chosen in Settings → Storage (`locations`).
-- `index.db`: thread index and full-text search. Disposable; rebuilt from the agents' stores.
-- `raw/<sha256(thread-id)>.jsonl`: wire log of each session attached in Verre (4 MiB per-session ring cap preserving the launch/handshake prefix; `spawn` env values and Codex `config/read` replies redacted).
+- `index.db`: thread index and full-text search. Disposable; rebuilt from the agents' stores. Hourly upkeep rebuilds the file when at least 64 MiB and a quarter of it are free pages. When it cannot open, the core runs on an in-memory index and reports why in `AppInfo.indexError`.
+- `raw/<sha256(thread-id)>.jsonl`: wire log of each session attached in Verre (4 MiB per-session ring cap preserving the launch/handshake prefix; `spawn` env values and Codex `config/read` replies redacted). Hourly upkeep keeps the files changed in the last 7 days within 32 MiB, newest first; `storage.clearDiagnostics` removes them all. A session's log, title, archive and pin overlays go when an authoritative listing of its agent no longer has it.
 - `logs/core.log`: Verre's own diagnostic log. Lines are appended; at 256 KiB the file becomes `core.log.1`, replacing the previous one. Each voice transcription adds a line with the clip length, its peak level, the engine, the time taken and the number of characters, never the words.
 - `scratch/<date>-<title>-<id>/`: the working folder of each quick chat started without a project, unless the user chose another folder for new quick chats. A quick chat keeps running in the folder it started in, because each agent resumes a session by its working folder, so earlier quick chat folders stay where they are and are still listed in `AppInfo.quickChatDirs`.
 - `voice/`: offline voice runtime and models, installed only on request. A chosen voice folder replaces it; the files move with it, renamed on the same drive and copied otherwise.
-- `webview/` and `webview-instances/<tag>/`: the desktop window's WebView profile on Windows and Linux.
+- `webview/` and `webview-instances/<tag>/`: the desktop window's WebView profile on Windows and Linux. The HTTP cache is capped at 16 MiB on Windows. At startup the main build removes `webview-instances/<tag>/` profiles of side-by-side builds that nobody opened for two weeks.
 
 A chosen folder must be empty or new and outside every folder Verre already uses, so Verre's files are never mixed with others.
 

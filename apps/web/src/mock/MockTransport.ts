@@ -140,6 +140,7 @@ export class MockTransport implements Transport {
   private counter = 0;
   private voiceInstalled = new Set<string>();
   private storage = { quickChats: null as string | null, voice: null as string | null, earlier: [] as string[] };
+  private diagnosticsCleared = false;
   private prepared = new Set<string>();
   private prefs: unknown = null;
 
@@ -439,8 +440,15 @@ export class MockTransport implements Transport {
     const fallback = `${HOME}\\.verre\\scratch`;
     const folder = (path: string, custom: boolean, bytes: number) => ({ path, custom, bytes });
     const quickBytes = (path: string) => (path === fallback ? 1_754_000_000 : 0);
+    const parts = [
+      { kind: "index" as const, bytes: 201_000_000 },
+      { kind: "browser" as const, bytes: 126_000_000 },
+      { kind: "diagnostics" as const, bytes: this.diagnosticsCleared ? 270_000 : 31_400_000 },
+      { kind: "other" as const, bytes: 1_100_000 },
+    ];
     return {
-      data: folder(`${HOME}\\.verre`, false, 628_000_000),
+      data: folder(`${HOME}\\.verre`, false, parts.reduce((total, part) => total + part.bytes, 0)),
+      dataParts: parts,
       quickChats: folder(current!, current !== fallback, quickBytes(current!)),
       earlierQuickChats: earlier.map((path) => folder(path, path !== fallback, quickBytes(path))),
       voice: folder(this.storage.voice ?? `${HOME}\\.verre\\voice`, this.storage.voice !== null, this.voiceStatus().installedBytes),
@@ -1001,6 +1009,11 @@ export class MockTransport implements Transport {
     "voice.warmup": () => ({}),
     "storage.status": () => this.storageStatus(),
     "storage.set": (params) => this.setStorage(params),
+    "storage.clearDiagnostics": () => {
+      this.desktopOnly();
+      this.diagnosticsCleared = true;
+      return this.storageStatus();
+    },
   };
 }
 

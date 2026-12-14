@@ -1631,7 +1631,7 @@ impl Thread {
             if let Some((key, options)) = initial {
                 if let Err(error) = core
                     .home
-                    .change_state(|state| state.options.insert(key, options))
+                    .change_state(|state| crate::service::cache_options(state, key, options))
                 {
                     core.home
                         .log(&format!("Could not cache new session options: {error}"));

@@ -36,6 +36,7 @@ import type {
   Pairing,
   Settings,
   StorageKind,
+  StoragePartKind,
   StorageStatus,
   VoiceSettings,
 } from "~/api/types";
@@ -2085,10 +2086,23 @@ function StorageSection() {
   const [error, setError] = useState<string | null>(null);
   const [changing, setChanging] = useState<StorageKind | null>(null);
   const [browsing, setBrowsing] = useState<StorageKind | null>(null);
+  const [clearing, setClearing] = useState(false);
+  const indexError = useStore((s) => s.app?.indexError);
 
   const refresh = () => {
     setError(null);
     actions.refreshStorage().catch((failure) => setError(errorMessage(failure)));
+  };
+
+  const clearDiagnostics = async () => {
+    setClearing(true);
+    try {
+      actions.setStorage(await client().request("storage.clearDiagnostics", {}));
+    } catch (failure) {
+      toast.error(errorMessage(failure));
+    } finally {
+      setClearing(false);
+    }
   };
   const connection = useStore((s) => s.connection);
   useEffect(() => {
@@ -2155,8 +2169,46 @@ function StorageSection() {
             </div>
           </div>
         ) : null}
-        <StorageRow label={t("storage.data")} note={t("storage.dataHint")} folder={status.data} open={local} />
+        <StorageRow
+          label={t("storage.data")}
+          note={
+            <span className="mt-1 flex flex-col gap-0.5">
+              {status.dataParts.map((part) => (
+                <span key={part.kind} className="flex flex-wrap items-baseline gap-x-1.5">
+                  <span>
+                    {t(STORAGE_PARTS[part.kind])}
+                    <span className="tabular-nums"> · {formatBytes(part.bytes)}</span>
+                  </span>
+                  {part.kind === "diagnostics" ? (
+                    <>
+                      <span>{t("storage.diagnosticsHint")}</span>
+                      {!remoteClient ? (
+                        <button
+                          type="button"
+                          className="text-foreground underline-offset-2 hover:underline disabled:opacity-50"
+                          disabled={clearing}
+                          onClick={() => void clearDiagnostics()}
+                        >
+                          {t("storage.clear")}
+                        </button>
+                      ) : null}
+                    </>
+                  ) : part.kind === "index" ? (
+                    <span>{t("storage.indexHint")}</span>
+                  ) : null}
+                </span>
+              ))}
+            </span>
+          }
+          folder={status.data}
+          open={local}
+        />
       </Group>
+      {indexError ? (
+        <p role="alert" className="mt-3 text-xs text-destructive-foreground [overflow-wrap:anywhere]">
+          {t("storage.indexUnavailable")} {indexError}
+        </p>
+      ) : null}
       <FolderBrowser
         open={browsing !== null}
         onOpenChange={(open) => !open && setBrowsing(null)}
@@ -2169,6 +2221,13 @@ function StorageSection() {
   );
 }
 
+const STORAGE_PARTS = {
+  index: "storage.index",
+  diagnostics: "storage.diagnostics",
+  browser: "storage.browser",
+  other: "storage.other",
+} as const satisfies Record<StoragePartKind, string>;
+
 function StorageRow({
   label,
   note,
@@ -2180,7 +2239,7 @@ function StorageRow({
   onReset,
 }: {
   label: string;
-  note?: string;
+  note?: ReactNode;
   folder: StorageStatus["data"];
   open: boolean;
   busy?: boolean;

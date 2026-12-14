@@ -47,12 +47,16 @@ the subscribing browser (RFC 8291) and signed with a key Verre keeps in
 - **`desktop-recovery.json`**: the local desktop window's last thread ID, text drafts, file mentions and pending send IDs. Attachments stay in memory. The file is private to the host and unavailable through paired-device APIs.
 - **`index.db`**: SQLite + FTS5 index of thread summaries, parent/child link
   evidence, and searchable message text. Disposable; deleting it rebuilds from
-  the agents' native stores.
+  the agents' native stores. Free pages are given back hourly once they reach
+  64 MiB and a quarter of the file.
 - **`raw/<sha256(thread_id)>.jsonl`**: wire log (`spawn`, `sent`, `received`,
   `stderr`) for sessions attached in Verre:
   - Kept in a 4 MiB per-session ring buffer in memory; oldest entries are
     dropped first while preserving the initial launch/handshake prefix.
     `threads.raw` defaults to 500 lines (max 5,000).
+  - On disk only the logs changed in the last 7 days are kept, at most 32 MiB
+    in total, newest first. Settings → Storage can clear them all. A session's
+    log goes with the session when its agent no longer lists it.
   - **Redaction**: `spawn` entries replace all environment override values with
     `<redacted>`; Codex multiplexed `config/read` responses are replaced with
     `{"id": ..., "redacted": true}`. Regular prompts, agent replies, and tool

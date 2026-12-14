@@ -583,6 +583,10 @@ async fn call(
             empty()
         }
         "storage.status" => output(core.storage_status().await?),
+        "storage.clearDiagnostics" => {
+            client.desktop()?;
+            output(core.clear_diagnostics().await?)
+        }
         "storage.set" => {
             client.desktop()?;
             let params: StorageSetParams = parse(params)?;

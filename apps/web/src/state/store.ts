@@ -944,6 +944,7 @@ let updateCheckTimer: ReturnType<typeof setTimeout> | null = null;
 let updateCheckDone = false;
 let badgeClearedOnFocus = false;
 let lastBadgeCount: number | null = null;
+let indexErrorShown = false;
 
 function syncBadge() {
   const { app, threads, unreadCompleted, settings, connection } = get();
@@ -998,6 +999,10 @@ export function startSync() {
     lastBadgeCount = null;
     syncBadge();
     void syncLists().catch((error) => toast.error(errorMessage(error)));
+    if (info?.indexError && !indexErrorShown) {
+      indexErrorShown = true;
+      toast.error(translate(resolvedLanguage(usePrefs.getState().language), "storage.indexUnavailable"));
+    }
     if (info && !info.remoteClient && !updateCheckDone && !updateCheckTimer) {
       updateCheckTimer = setTimeout(() => {
         updateCheckTimer = null;
