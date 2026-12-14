@@ -74,6 +74,7 @@ const QUICK_KEY = "\u0000quick";
 const rowBase =
   "group/sidebar-row relative flex w-full cursor-pointer select-none items-center gap-2.5 overflow-hidden rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 
+/** The word appears only when the row has room to spare, so a status never squeezes the title. */
 function StatusLabel({ thread, iconOnly }: { thread: ThreadSummary; iconOnly?: boolean }) {
   const t = useT();
   const status =
@@ -87,9 +88,13 @@ function StatusLabel({ thread, iconOnly }: { thread: ThreadSummary; iconOnly?: b
   if (!status || thread.status === "idle") return null;
   const label = t(`status.${thread.status}`);
   return (
-    <span className={cn("inline-flex items-center gap-1 text-xs font-medium", status.className)} title={iconOnly ? label : undefined}>
-      <status.Icon className={cn(iconOnly ? "size-3.5" : "size-3", status.spin && "animate-spin")} aria-label={iconOnly ? label : undefined} />
-      {iconOnly ? null : label}
+    <span className={cn("inline-flex items-center gap-1 text-xs font-medium", status.className)} title={label}>
+      <status.Icon className={cn("size-3.5", status.spin && "animate-spin")} aria-label={label} />
+      {iconOnly ? null : (
+        <span aria-hidden className="hidden @min-[20rem]:inline">
+          {label}
+        </span>
+      )}
     </span>
   );
 }
@@ -305,10 +310,10 @@ const ThreadRow = memo(function ThreadRow({
           actions.navigate({ view: "thread", threadId: parentId });
           actions.openChildDrawer(thread.id, parentId);
         }}
-        title={context ? `${thread.title} · ${thread.cwd ?? context}` : undefined}
+        title={context ? `${thread.title} · ${thread.cwd ?? context}` : thread.title}
         className={cn(
           rowBase,
-          "h-9 pe-2.5",
+          "@container h-9 pe-2.5",
           parentId ? "ps-4" : "ps-2.5",
           inProject && (parentId ? "ps-6" : "ps-4.5"),
           active
@@ -347,7 +352,7 @@ const ThreadRow = memo(function ThreadRow({
             onKeyDown={(event) => (event.key === "Enter" || event.key === " ") && toggle(event)}
             className={cn(
               "inline-flex h-5 shrink-0 items-center gap-0.5 rounded px-1 text-[11px] tabular-nums text-sidebar-muted-foreground/80 outline-none transition-opacity hover:bg-sidebar-row-active hover:text-sidebar-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring",
-              childrenOpen ? "opacity-100" : "opacity-0 group-focus-within/sidebar-row:opacity-100 group-hover/sidebar-row:opacity-100 pointer-coarse:opacity-100",
+              !childrenOpen && "hidden group-focus-within/sidebar-row:inline-flex group-hover/sidebar-row:inline-flex pointer-coarse:inline-flex",
             )}
           >
             <ChevronDownIcon className={cn("size-3 transition-transform", !childrenOpen && "-rotate-90")} />
