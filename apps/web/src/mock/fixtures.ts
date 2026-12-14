@@ -167,10 +167,8 @@ export const agentOptions: Record<string, { options: ConfigOption[]; commands: S
       },
     ],
     commands: [
-      { name: "review", description: "Review my current changes", inputHint: null },
-      { name: "compact", description: "Summarize the conversation to free context", inputHint: null },
-      { name: "init", description: "Create an AGENTS.md file", inputHint: null },
-      { name: "status", description: "Show session configuration and usage", inputHint: null },
+      { name: "compact", description: "Summarize the conversation to free up context", inputHint: null },
+      { name: "review", description: "Review the uncommitted changes, or what the instructions describe", inputHint: "[instructions]" },
     ],
   },
   claude: {

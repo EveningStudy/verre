@@ -599,7 +599,7 @@ export function Composer(props: ComposerProps) {
           </button>
         </div>
       ) : null}
-      {unknownCommand && !trigger ? (
+      {unknownCommand && !(trigger?.kind === "command" && suggestions.length > 0) ? (
         <div role="status" className="mb-1.5 flex items-center gap-2 rounded-lg border border-border/70 bg-card/75 px-2.5 py-1 text-xs text-muted-foreground">
           <InfoIcon className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">

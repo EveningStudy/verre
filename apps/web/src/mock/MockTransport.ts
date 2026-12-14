@@ -96,6 +96,8 @@ const remoteClient = remoteParam !== null;
 const remoteManageHost = remoteParam === "manage";
 /** `?setup` starts with remote access off, on a tailnet without HTTPS certificates. */
 const tailscaleSetup = new URLSearchParams(location.search).has("setup");
+/** `?optionsFail=<agent>` makes that agent's option read fail, to show the retry state. */
+const failingOptions = new URLSearchParams(location.search).get("optionsFail");
 /** Agents that report options only from a live session, like ACP agents without a cache. */
 const SESSION_OPTIONS = new Set(["devin"]);
 
@@ -670,6 +672,9 @@ export class MockTransport implements Transport {
     "agents.options": (params) => {
       const options = agentOptions[params.agentId];
       if (!options) throw new RpcFailure("agent_unavailable", "This agent is not available");
+      if (failingOptions === params.agentId) {
+        throw new RpcFailure("agent_unavailable", "Codex did not report all of its settings: config/read timed out");
+      }
       if (SESSION_OPTIONS.has(params.agentId) && !this.prepared.has(params.agentId)) {
         if (!params.prepare) return { options: [], commands: [], needsSession: true };
         this.prepared.add(params.agentId);
