@@ -201,7 +201,7 @@ impl Home {
         let _guard = self.recovery_lock.lock().unwrap();
         let path = self.root.join("desktop-recovery.json");
         if let Some(value) = update {
-            if !value.is_object() || value.to_string().len() > 512_000 {
+            if !value.is_object() || value.to_string().len() > 2_000_000 {
                 return Err(internal("Invalid desktop recovery data"));
             }
             write(&path, &value)?;

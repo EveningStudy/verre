@@ -176,6 +176,8 @@ export const fr: Record<MessageKey, string> = {
   "composer.readOnly": "Historique en lecture seule",
   "composer.send": "Envoyer",
   "composer.deliveryUnknown": "Verre n’a pas pu confirmer l’envoi. Vérifiez l’historique du fil puis choisissez Envoyer quand même ou modifiez le brouillon.",
+  "composer.draftNotKept": "Ce brouillon est trop volumineux pour être conservé si Verre se ferme. Envoyez-le ou copiez-le en lieu sûr.",
+  "composer.draftImagesLost": "Les images de ce brouillon restauré n’ont pas été conservées. Ajoutez-les de nouveau avant d’envoyer.",
   "composer.resendAnyway": "Envoyer quand même",
   "composer.steer": "Envoyer maintenant",
   "composer.queue": "Mettre en file",

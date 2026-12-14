@@ -1,4 +1,4 @@
-import { AlertTriangleIcon, AppWindowIcon, FileIcon, ImagePlusIcon, PlusIcon, PuzzleIcon, SlashIcon, SlidersHorizontalIcon, SparklesIcon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, AppWindowIcon, InfoIcon, FileIcon, ImagePlusIcon, PlusIcon, PuzzleIcon, SlashIcon, SlidersHorizontalIcon, SparklesIcon, XIcon } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { AgentInfo, ConfigOption, ContentBlock, MentionKind, MentionTarget, QueuedMessage, SlashCommand, ThreadUsage } from "~/api/types";
@@ -485,6 +485,7 @@ export function Composer(props: ComposerProps) {
   const hasContent = draft.trim().length > 0 || attachments.length > 0;
   const canSend = hasContent && !props.readOnly && !props.sendBlocked && !sending;
   const unconfirmed = useStore((s) => !!s.unconfirmedDrafts[props.draftKey]);
+  const draftNotice = useStore((s) => s.draftNotices[props.draftKey]);
 
   const submit = async () => {
     if (!canSend) return;
@@ -590,6 +591,20 @@ export function Composer(props: ComposerProps) {
             type="button"
             aria-label={t("common.close")}
             onClick={() => actions.dismissUnconfirmedDraft(props.draftKey)}
+            className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <XIcon className="size-3" />
+          </button>
+        </div>
+      ) : null}
+      {draftNotice && !props.readOnly ? (
+        <div role="status" className="mb-1.5 flex items-center gap-2 rounded-lg border border-border/70 bg-card/75 px-2.5 py-1 text-xs text-muted-foreground">
+          <InfoIcon className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1">{t(draftNotice === "notKept" ? "composer.draftNotKept" : "composer.draftImagesLost")}</span>
+          <button
+            type="button"
+            aria-label={t("common.close")}
+            onClick={() => actions.dismissDraftNotice(props.draftKey)}
             className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
           >
             <XIcon className="size-3" />

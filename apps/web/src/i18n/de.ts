@@ -176,6 +176,8 @@ export const de: Record<MessageKey, string> = {
   "composer.readOnly": "Schreibgeschützter Verlauf",
   "composer.send": "Senden",
   "composer.deliveryUnknown": "Verre konnte die Zustellung nicht bestätigen. Prüfe den Verlauf und wähle Trotzdem senden oder bearbeite den Entwurf.",
+  "composer.draftNotKept": "Dieser Entwurf ist zu groß, um ein Schließen von Verre zu überstehen. Sende ihn oder kopiere ihn an einen sicheren Ort.",
+  "composer.draftImagesLost": "Die Bilder dieses wiederhergestellten Entwurfs wurden nicht behalten. Füge sie vor dem Senden erneut hinzu.",
   "composer.resendAnyway": "Trotzdem senden",
   "composer.steer": "Sofort senden",
   "composer.queue": "Einreihen",

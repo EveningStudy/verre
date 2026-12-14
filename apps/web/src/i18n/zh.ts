@@ -176,6 +176,8 @@ export const zh: Record<MessageKey, string> = {
   "composer.readOnly": "只读历史",
   "composer.send": "发送",
   "composer.deliveryUnknown": "Verre 无法确认消息是否已送达。请先查看会话历史，确认未发出后可点击“原样重发”或编辑后再发。",
+  "composer.draftNotKept": "这段草稿太大，Verre 关闭后不会保留。请先发送，或复制到别处保存。",
+  "composer.draftImagesLost": "恢复的草稿中原有的图片没有保留，发送前请重新添加。",
   "composer.resendAnyway": "原样重发",
   "composer.steer": "立即发送",
   "composer.queue": "加入队列",

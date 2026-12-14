@@ -176,6 +176,8 @@ export const ja: Record<MessageKey, string> = {
   "composer.readOnly": "読み取り専用の履歴",
   "composer.send": "送信",
   "composer.deliveryUnknown": "Verre は配信を確認できませんでした。スレッド履歴を確認してから「このまま送信」を選ぶか下書きを編集してください。",
+  "composer.draftNotKept": "この下書きは大きすぎるため、Verre を閉じると残りません。送信するか、別の場所にコピーしてください。",
+  "composer.draftImagesLost": "復元した下書きの画像は残っていません。送信前にもう一度追加してください。",
   "composer.resendAnyway": "このまま送信",
   "composer.steer": "今すぐ送信",
   "composer.queue": "キューに追加",

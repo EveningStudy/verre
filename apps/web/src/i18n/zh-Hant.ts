@@ -176,6 +176,8 @@ export const zhHant: Record<MessageKey, string> = {
   "composer.readOnly": "唯讀歷史紀錄",
   "composer.send": "傳送",
   "composer.deliveryUnknown": "Verre 無法確認訊息是否已送達。請先檢查對話紀錄，確認未送出後再選擇「仍要傳送」或編輯草稿。",
+  "composer.draftNotKept": "這段草稿太大，Verre 關閉後不會保留。請先傳送，或複製到別處保存。",
+  "composer.draftImagesLost": "還原的草稿中原有的圖片沒有保留，傳送前請重新加入。",
   "composer.resendAnyway": "仍要傳送",
   "composer.steer": "立即傳送",
   "composer.queue": "加入佇列",

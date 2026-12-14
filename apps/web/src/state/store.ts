@@ -45,6 +45,7 @@ import {
   unlockNotificationAudio,
 } from "~/lib/notifications";
 import { connectPrefs, type Filters, flushPrefs, getPrefs, getStoredUnreadCompleted, type PrefsData, resolvedLanguage, sanitizeFilters, savePrefs, saveUnreadCompleted, setSidebarCollapsed, usePrefs } from "./prefs";
+import { keepRecentDrafts, MAX_LOCAL_DRAFT_BYTES, MAX_LOCAL_DRAFTS, MAX_LOCAL_DRAFTS_TOTAL_BYTES, storedEntryBytes } from "./draftStorage";
 import { hasUnseenFailure, isBusy, needsThreadAttention } from "./threadState";
 import { errorMessage, toast } from "./toast";
 
@@ -91,7 +92,12 @@ interface SendAttempt {
 
 interface StoredDraft extends Pick<Draft, "text" | "mentioned"> {
   pending?: SendAttempt;
+  /** Images attached when the draft was saved; only the text survives a restart. */
+  images?: number;
 }
+
+/** Why the composer warns about a draft: it will not survive a restart, or its images did not. */
+export type DraftNotice = "notKept" | "imagesLost";
 
 export const emptyDraft: Draft = { text: "", attachments: [], mentioned: [] };
 
@@ -172,6 +178,7 @@ interface State {
   mobileSidebarOpen: boolean;
   drafts: Record<string, Draft>;
   unconfirmedDrafts: Record<string, boolean>;
+  draftNotices: Record<string, DraftNotice>;
   sideQuestions: Record<string, SideQuestion[]>;
   /** Unsent text in each thread's side question box. */
   sideDrafts: Record<string, string>;
@@ -389,6 +396,7 @@ export const useStore = create<State>(() => ({
   mobileSidebarOpen: new URLSearchParams(location.search).get("sidebar") === "1",
   drafts: {},
   unconfirmedDrafts: {},
+  draftNotices: {},
   sideQuestions: {},
   sideDrafts: {},
   authLost: false,
@@ -977,7 +985,7 @@ export function startSync() {
             draftStorageKey = null;
             draftStorageLocal = false;
             sendAttempts.clear();
-            set({ authLost: true, drafts: {}, unconfirmedDrafts: {}, sideDrafts: {} });
+            set({ authLost: true, drafts: {}, unconfirmedDrafts: {}, draftNotices: {}, sideDrafts: {} });
           } else {
             set({ authLost: true });
           }
@@ -1161,10 +1169,15 @@ let draftStorageKey: string | null = null;
 let draftStorageLocal = false;
 
 const LOCAL_DRAFTS_KEY = "verre:drafts";
-const MAX_LOCAL_DRAFTS = 50;
-const MAX_LOCAL_DRAFT_BYTES = 65_536;
-const MAX_LOCAL_DRAFTS_TOTAL_BYTES = 262_144;
-const utf8Bytes = (text: string) => new TextEncoder().encode(text).length;
+
+function setDraftNotice(key: string, notice: DraftNotice | null) {
+  const current = get().draftNotices;
+  if ((current[key] ?? null) === notice) return;
+  const draftNotices = { ...current };
+  if (notice) draftNotices[key] = notice;
+  else delete draftNotices[key];
+  set({ draftNotices });
+}
 
 function pendingDraftKey(key: string, pending: StoredDraft["pending"]) {
   if (key !== "new" || !pending) return key;
@@ -1191,6 +1204,7 @@ function restoreDrafts(remote: boolean) {
         ? draft.mentioned.filter((path) => typeof path === "string")
         : [];
       drafts.set(key, { text: draft.text, mentioned, attachments: [] });
+      if (typeof draft.images === "number" && draft.images > 0) setDraftNotice(key, "imagesLost");
       if (typeof draft.pending?.id === "string" && typeof draft.pending.target === "string") {
         sendAttempts.set(key, { ...draft.pending, restored: true });
       }
@@ -1214,7 +1228,7 @@ function restoreLocalDrafts() {
       const mentioned = Array.isArray(draft.mentioned)
         ? draft.mentioned.filter((path) => typeof path === "string")
         : [];
-      const entryBytes = utf8Bytes(JSON.stringify(key)) + utf8Bytes(JSON.stringify({ text: draft.text, mentioned, pending: draft.pending })) + 2;
+      const entryBytes = storedEntryBytes(key, { text: draft.text, mentioned, pending: draft.pending });
       if (entryBytes > MAX_LOCAL_DRAFT_BYTES || totalBytes + entryBytes > MAX_LOCAL_DRAFTS_TOTAL_BYTES) continue;
       totalBytes += entryBytes;
       count += 1;
@@ -1222,6 +1236,7 @@ function restoreLocalDrafts() {
         sendAttempts.set(key, { ...draft.pending, restored: true });
       }
       drafts.set(key, { text: draft.text, mentioned, attachments: [] });
+      if (typeof draft.images === "number" && draft.images > 0) setDraftNotice(key, "imagesLost");
     }
   } catch {
     return undefined;
@@ -1229,16 +1244,22 @@ function restoreLocalDrafts() {
   return Object.fromEntries(drafts);
 }
 
+const storedDraft = (key: string, draft: Draft): StoredDraft => ({
+  text: draft.text,
+  mentioned: draft.mentioned,
+  pending: sendAttempts.get(key),
+  ...(draft.attachments.length ? { images: draft.attachments.length } : {}),
+});
+
 function persistDrafts(changedKey: string, movedFrom?: string) {
   if (draftStorageKey) {
-    const stored = Object.entries(get().drafts).filter(([, draft]) => draft.text).map(([key, draft]) => [
-      key,
-      { text: draft.text, mentioned: draft.mentioned, pending: sendAttempts.get(key) },
-    ]);
+    const stored = Object.entries(get().drafts).filter(([, draft]) => draft.text).map(([key, draft]) => [key, storedDraft(key, draft)]);
     try {
       if (stored.length) sessionStorage.setItem(draftStorageKey, JSON.stringify(Object.fromEntries(stored)));
       else sessionStorage.removeItem(draftStorageKey);
+      keptDraftNotice(changedKey, true);
     } catch {
+      keptDraftNotice(changedKey, false);
       try {
         sessionStorage.removeItem(draftStorageKey);
       } catch {
@@ -1256,45 +1277,41 @@ function persistDrafts(changedKey: string, movedFrom?: string) {
       const mentioned = Array.isArray(entry.mentioned)
         ? entry.mentioned.filter((path) => typeof path === "string")
         : [];
-      merged.set(key, { text: entry.text, mentioned, pending: entry.pending });
+      merged.set(key, { text: entry.text, mentioned, pending: entry.pending, ...(entry.images ? { images: entry.images } : {}) });
     }
   } catch {
     // Ignore malformed prior storage.
   }
   const draft = get().drafts[changedKey];
   if (movedFrom && merged.get(movedFrom)?.text === draft?.text) merged.delete(movedFrom);
-  if (draft?.text) {
-    const candidate = { text: draft.text, mentioned: draft.mentioned, pending: sendAttempts.get(changedKey) };
-    const candidateBytes = utf8Bytes(JSON.stringify(changedKey)) + utf8Bytes(JSON.stringify(candidate)) + 2;
-    merged.delete(changedKey);
-    if (candidateBytes <= MAX_LOCAL_DRAFT_BYTES) merged.set(changedKey, candidate);
-  } else {
-    merged.delete(changedKey);
-  }
-  // Keep the most recently updated drafts within the full serialized UTF-8 byte cap.
-  const ordered = [...merged.entries()].reverse();
-  const kept: [string, StoredDraft][] = [];
-  let serializedBytes = 2;
-  for (const [key, value] of ordered) {
-    if (kept.length >= MAX_LOCAL_DRAFTS) break;
-    const entryBytes = utf8Bytes(JSON.stringify(key)) + utf8Bytes(JSON.stringify(value)) + 2;
-    if (entryBytes > MAX_LOCAL_DRAFT_BYTES) continue;
-    if (serializedBytes + entryBytes > MAX_LOCAL_DRAFTS_TOTAL_BYTES) continue;
-    serializedBytes += entryBytes;
-    kept.push([key, value]);
-  }
-  kept.reverse();
+  merged.delete(changedKey);
+  if (draft?.text) merged.set(changedKey, storedDraft(changedKey, draft));
+  const kept = keepRecentDrafts([...merged.entries()]);
+  const fits = !draft?.text || kept.some(([key]) => key === changedKey);
   if (recovery) {
     recovery.drafts = Object.fromEntries(kept);
+    keptDraftNotice(changedKey, fits);
     saveRecovery(!draft?.text || sendAttempts.has(changedKey));
     return;
   }
   try {
     if (kept.length) localStorage.setItem(LOCAL_DRAFTS_KEY, JSON.stringify(Object.fromEntries(kept)));
     else localStorage.removeItem(LOCAL_DRAFTS_KEY);
+    keptDraftNotice(changedKey, fits);
   } catch {
-    // Storage full or unavailable; keep drafts in memory.
+    keptDraftNotice(changedKey, false);
   }
+}
+
+/** Warns when the draft being typed will not survive a restart, and clears the warning once it will. */
+function keptDraftNotice(key: string, kept: boolean) {
+  const draft = get().drafts[key];
+  if (!draft?.text) {
+    setDraftNotice(key, null);
+    return;
+  }
+  if (!kept) setDraftNotice(key, "notKept");
+  else if (get().draftNotices[key] === "notKept") setDraftNotice(key, null);
 }
 
 async function submitDraft<T>(
@@ -2112,6 +2129,7 @@ export const actions = {
     }
     if (draft.text || draft.attachments.length || draft.mentioned.length) drafts[key] = draft;
     else delete drafts[key];
+    if (draft.attachments.length && get().draftNotices[key] === "imagesLost") setDraftNotice(key, null);
     if (changed && get().unconfirmedDrafts[key]) {
       const unconfirmedDrafts = { ...get().unconfirmedDrafts };
       delete unconfirmedDrafts[key];
@@ -2137,6 +2155,10 @@ export const actions = {
       mentioned: [...new Set([...mentioned, ...current.mentioned])],
     }));
     return attachments.length === images.length;
+  },
+
+  dismissDraftNotice(key: string) {
+    setDraftNotice(key, null);
   },
 
   dismissUnconfirmedDraft(key: string) {

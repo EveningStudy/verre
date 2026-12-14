@@ -176,6 +176,8 @@ export const ko: Record<MessageKey, string> = {
   "composer.readOnly": "읽기 전용 기록",
   "composer.send": "보내기",
   "composer.deliveryUnknown": "Verre가 전송 여부를 확인하지 못했습니다. 스레드 기록을 확인한 뒤 계속 전송하거나 초안을 수정하세요.",
+  "composer.draftNotKept": "이 초안은 너무 커서 Verre를 닫으면 남지 않습니다. 보내거나 다른 곳에 복사해 두세요.",
+  "composer.draftImagesLost": "복원된 초안의 이미지는 남아 있지 않습니다. 보내기 전에 다시 추가하세요.",
   "composer.resendAnyway": "그대로 전송",
   "composer.steer": "지금 보내기",
   "composer.queue": "대기열에 추가",
