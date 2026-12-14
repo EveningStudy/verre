@@ -212,7 +212,7 @@ fn read_state(
         let archived = row.get::<_, bool>("archived").unwrap_or_default();
         let rollout = column(row, "rollout_path").map(PathBuf::from);
         let parent = column(row, "attached_thread_parent_id").or_else(|| parent(&src));
-        let record = SessionRecord {
+        let mut record = SessionRecord {
             native_id: id.clone(),
             title: title
                 .or_else(|| {
@@ -249,6 +249,9 @@ fn read_state(
             }
         }
         sort_and_dedup_parts(&mut paths);
+        if record.parent_native_id.is_none() && record.internal {
+            record.parent_native_id = paths.first().and_then(|path| rollout_parent(path));
+        }
         let mut disk_mark = String::new();
         for path in &paths {
             let stamp = file_mark(path);
@@ -467,7 +470,8 @@ pub(super) fn rollout_record(parts: &[PathBuf], id: String) -> Result<Option<Ses
                 record.origin = string(payload, "originator");
                 record.source = source_kind(&payload["source"], record.origin.as_deref());
                 record.internal = codex_internal_source(&payload["source"]);
-                record.parent_native_id = parent(&payload["source"]);
+                record.parent_native_id = parent(&payload["source"])
+                    .or_else(|| meta_parent(payload).filter(|_| record.internal));
                 record.created_at =
                     timestamp(&payload["timestamp"]).or_else(|| timestamp(&row["timestamp"]));
                 record.cwd = string(payload, "cwd").map(PathBuf::from);
@@ -542,6 +546,20 @@ fn source_kind(source: &Value, origin: Option<&str>) -> ThreadSource {
 fn parent(source: &Value) -> Option<String> {
     string(&source["subagent"]["thread_spawn"], "parent_thread_id")
         .or_else(|| string(&source["subAgent"]["threadSpawn"], "parentThreadId"))
+}
+
+/// Review and guardian sub-agents name their parent only in the `session_meta` that opens
+/// their rollout; the state database and their source leave it out.
+fn meta_parent(payload: &Value) -> Option<String> {
+    string(payload, "parent_thread_id")
+}
+
+fn rollout_parent(path: &Path) -> Option<String> {
+    let line = raw_lines(path).ok()?.next()?;
+    let row = serde_json::from_slice::<Value>(&line).ok()?;
+    (row["type"] == "session_meta")
+        .then(|| meta_parent(&row["payload"]))
+        .flatten()
 }
 
 fn raw_lines(path: &Path) -> Result<impl Iterator<Item = Vec<u8>>> {
@@ -1242,6 +1260,37 @@ mod tests {
         assert_eq!(result.files.len(), 2);
         assert!(result.files.contains_key("local"));
         assert!(result.files.contains_key("projected"));
+    }
+
+    #[test]
+    fn review_sub_agents_link_to_the_parent_their_rollout_names() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = root.path().join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        let id = "01a276e0-a577-7b50-b67b-74d00b0a99de";
+        let rollout = sessions.join(format!("rollout-2026-12-14T23-26-03-{id}.jsonl"));
+        fs::write(
+            &rollout,
+            concat!(
+                r#"{"type":"session_meta","payload":{"id":"01a276e0-a577-7b50-b67b-74d00b0a99de","parent_thread_id":"parent","source":{"subagent":"review"}}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let state = Connection::open(root.path().join("state_1.sqlite")).unwrap();
+        state
+            .execute_batch(&format!(
+                "CREATE TABLE threads(id, source, rollout_path);
+                 INSERT INTO threads VALUES ('{id}', '{{\"subagent\":\"review\"}}', '{}');",
+                rollout.display()
+            ))
+            .unwrap();
+        let result = inventory(root.path()).unwrap();
+        let record = result.files[id].record.as_ref().unwrap();
+        assert!(record.internal);
+        assert_eq!(record.parent_native_id.as_deref(), Some("parent"));
+        let record = rollout_record(&[rollout], id.into()).unwrap().unwrap();
+        assert_eq!(record.parent_native_id.as_deref(), Some("parent"));
     }
 
     #[test]

@@ -330,13 +330,23 @@ async fn installed_session_management_round_trip() {
     resumed.detach().await;
     agent.delete(&id, None).await.unwrap();
     assert!(agent.read(&id, None).await.is_err());
+    // Codex's listing names no parent for a review sub-agent, so it is found by its scratch folder.
+    let folder = cwd.file_name().unwrap().to_owned();
     let reviewers: Vec<_> = agent
         .list(None)
         .await
         .unwrap()
         .sessions
         .into_iter()
-        .filter(|session| session.parent_native_id.as_deref() == Some(id.as_str()))
+        .filter(|session| {
+            session.native_id != id
+                && session.internal
+                && session
+                    .cwd
+                    .as_deref()
+                    .and_then(|path| path.file_name())
+                    .is_some_and(|name| name == folder)
+        })
         .collect();
     assert!(
         !reviewers.is_empty(),
