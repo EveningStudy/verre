@@ -66,9 +66,11 @@ mv ~/.verre /Volumes/Data/Verre && ln -s /Volumes/Data/Verre ~/.verre
 On Windows, ticking **Delete the application data** in the uninstaller also
 removes the data folder: the `VERRE_HOME` folder and `%USERPROFILE%\.verre`. A
 folder is removed only when everything in it is something Verre creates;
-otherwise the uninstaller leaves it and names it in a message. Links inside it,
-such as junctions an agent created in a quick chat, are removed without
-touching what they point to. Updates never remove data. Folders chosen in
+otherwise the uninstaller leaves it and names it in a message. The default
+quick chat folder (`scratch`) holds work the agents made for you, so it is
+removed only when it is empty; otherwise the uninstaller keeps it and names it
+in a message. Links inside removed folders are removed without touching what
+they point to. Updates never remove data. Folders chosen in
 **Settings → Storage** are left in place; delete them yourself. On macOS and
 Linux, delete the data folder yourself after removing the app.
 

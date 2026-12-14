@@ -3,7 +3,8 @@
 ; Tauri's "Delete the application data" box only clears %APPDATA% and %LOCALAPPDATA%, but Verre
 ; keeps its data in VERRE_HOME or %USERPROFILE%\.verre. A folder is cleared only when everything
 ; in it is something Verre creates, and subfolders go through cmd's rmdir because NSIS's RMDir /r
-; follows junctions out of the folder.
+; follows junctions out of the folder. Quick chat folders hold the user's own work, so the default
+; quick chat folder is removed only when it is empty.
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
@@ -127,11 +128,34 @@ Function un.DeleteVerreDataIn
           Delete "$0\$2"
         ${EndIf}
         RMDir "$0\$2"
+      ${ElseIf} $3 = 2
+        RMDir "$0\$2"
       ${EndIf}
     ${EndIf}
     FindNext $1 $2
   ${Loop}
   FindClose $1
+
+  ${If} ${FileExists} "$0\scratch\*.*"
+    ${If} $LANGUAGE = 2052
+      StrCpy $3 "快速对话里的文件属于你自己，已保留在："
+    ${ElseIf} $LANGUAGE = 1028
+      StrCpy $3 "快速對話裡的檔案屬於你自己，已保留在："
+    ${ElseIf} $LANGUAGE = 1041
+      StrCpy $3 "クイックチャットのファイルはあなたのものなので、次の場所に残しました："
+    ${ElseIf} $LANGUAGE = 1042
+      StrCpy $3 "빠른 대화의 파일은 사용자의 것이므로 다음 위치에 남겨 두었습니다:"
+    ${ElseIf} $LANGUAGE = 1034
+      StrCpy $3 "Los archivos de los chats rápidos son tuyos y se conservaron en:"
+    ${ElseIf} $LANGUAGE = 1031
+      StrCpy $3 "Die Dateien der Schnellchats gehören dir und wurden hier behalten:"
+    ${ElseIf} $LANGUAGE = 1036
+      StrCpy $3 "Les fichiers des discussions rapides vous appartiennent et ont été conservés ici :"
+    ${Else}
+      StrCpy $3 "Your quick chat files are your own work and were kept in:"
+    ${EndIf}
+    MessageBox MB_OK|MB_ICONINFORMATION "$3$\r$\n$0\scratch" /SD IDOK
+  ${EndIf}
 
   StrCpy $4 0
   FindFirst $1 $2 "$0\*"
@@ -171,11 +195,13 @@ Function un.IsVerreDataEntry
   ${OrIf} $0 == "rate-limits.json"
   ${OrIf} $0 == "logs"
   ${OrIf} $0 == "raw"
-  ${OrIf} $0 == "scratch"
   ${OrIf} $0 == "voice"
   ${OrIf} $0 == "webview"
   ${OrIf} $0 == "webview-instances"
     StrCpy $2 1
+  ${EndIf}
+  ${If} $0 == "scratch"
+    StrCpy $2 2
   ${EndIf}
   StrCpy $1 $0 4
   ${If} $1 == ".tmp"
