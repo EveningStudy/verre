@@ -1,4 +1,4 @@
-import { AlertTriangleIcon, FileIcon, ImagePlusIcon, PlusIcon, SlashIcon, SlidersHorizontalIcon, SparklesIcon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, AppWindowIcon, FileIcon, ImagePlusIcon, PlusIcon, PuzzleIcon, SlashIcon, SlidersHorizontalIcon, SparklesIcon, XIcon } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { AgentInfo, ConfigOption, ContentBlock, MentionKind, MentionTarget, QueuedMessage, SlashCommand, ThreadUsage } from "~/api/types";
@@ -345,8 +345,9 @@ export function Composer(props: ComposerProps) {
         insert: `${target.insert} `,
       }),
     );
+    const mentionOrder: Record<MentionKind, number> = { skill: 0, plugin: 1, app: 2 };
     return [
-      ...skills,
+      ...skills.sort((a, b) => mentionOrder[a.kind as MentionKind] - mentionOrder[b.kind as MentionKind]),
       ...(files.cwd === props.cwd ? files.paths.filter((path) => stillMatches(path, trigger.query)) : []).map(
         (path): Suggestion => ({ key: `file:${path}`, kind: "file", label: basename(path), detail: path, insert: `@${path} `, path }),
       ),
@@ -651,7 +652,7 @@ export function Composer(props: ComposerProps) {
                   <Fragment key={suggestion.key}>
                     {index === 0 || suggestions[index - 1]!.kind !== suggestion.kind ? (
                       <div role="presentation" className={cn("px-2 pb-1 text-xs font-medium text-muted-foreground", index === 0 ? "pt-1" : "pt-2")}>
-                        {suggestion.kind === "command" ? t("composer.commands") : suggestion.kind === "skill" ? t("composer.skills") : t("composer.files")}
+                        {suggestion.kind === "command" ? t("composer.commands") : suggestion.kind === "skill" ? t("composer.skills") : suggestion.kind === "plugin" ? t("composer.plugins") : suggestion.kind === "app" ? t("composer.apps") : t("composer.files")}
                       </div>
                     ) : null}
                     <button
@@ -667,6 +668,10 @@ export function Composer(props: ComposerProps) {
                         <SlashIcon className="size-3.5 shrink-0 text-muted-foreground" />
                       ) : suggestion.kind === "skill" ? (
                         <SparklesIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      ) : suggestion.kind === "plugin" ? (
+                        <PuzzleIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                      ) : suggestion.kind === "app" ? (
+                        <AppWindowIcon className="size-3.5 shrink-0 text-muted-foreground" />
                       ) : (
                         <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />
                       )}

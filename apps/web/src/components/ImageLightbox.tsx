@@ -2,9 +2,10 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { CheckIcon, CopyIcon, DownloadIcon, XIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useT } from "~/i18n";
+import { saveBlob } from "~/lib/download";
 import { cn } from "~/lib/utils";
 import { actions, useStore } from "~/state/store";
-import { toast } from "~/state/toast";
+import { errorMessage, toast } from "~/state/toast";
 import { Button } from "./ui/button";
 import { Tip } from "./ui/overlay";
 
@@ -26,6 +27,24 @@ async function imageToPngBlob(src: string): Promise<Blob> {
   } finally {
     bitmap.close();
   }
+}
+
+const IMAGE_MIME_EXT: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "image/avif": "avif",
+  "image/bmp": "bmp",
+  "image/svg+xml": "svg",
+  "image/x-icon": "ico",
+  "image/vnd.microsoft.icon": "ico",
+};
+
+function imageExtension(mime: string) {
+  const normalized = mime.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  return IMAGE_MIME_EXT[normalized] ?? "png";
 }
 
 export function ImageLightbox() {
@@ -57,27 +76,16 @@ export function ImageLightbox() {
 
   const downloadImage = async () => {
     if (!lightbox) return;
-    const trigger = (href: string, revoke: boolean) => {
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = lightbox.filename || "image.png";
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      if (revoke) setTimeout(() => URL.revokeObjectURL(href), 1000);
-    };
-    if (/^(?:blob:|data:image\/)/i.test(lightbox.src)) {
-      trigger(lightbox.src, false);
-      return;
-    }
     try {
       const response = await fetch(lightbox.src);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) throw new Error("HTTP " + response.status);
       const blob = await response.blob();
       if (!blob.type.startsWith("image/")) throw new Error("Not an image");
-      trigger(URL.createObjectURL(blob), true);
-    } catch {
-      toast.error(t("image.copyFailed"));
+      const ext = imageExtension(blob.type);
+      const name = lightbox.filename || "image";
+      await saveBlob(/\.(png|jpe?g|webp|gif|avif|bmp|ico|svg)$/i.test(name) ? name : `${name}.${ext}`, blob);
+    } catch (error) {
+      toast.error(errorMessage(error));
     }
   };
 

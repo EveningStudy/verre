@@ -44,6 +44,7 @@ bzip2-rs = "0.1"
 reqwest = { version = "0.13", default-features = false, features = ["stream", "multipart", "json", "native-tls"] }
 memchr = "2.8.3"
 ring = "0.17"
+pulldown-cmark = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

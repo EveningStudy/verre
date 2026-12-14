@@ -5,32 +5,6 @@ import { useT } from "~/i18n";
 import { Button } from "../ui/button";
 import { Badge, Input, Label, Textarea } from "../ui/primitives";
 
-/** Agents the core ships adapters for. A custom entry with one of these ids is ignored by the core. */
-export const BUILTIN_AGENT_IDS = [
-  "claude",
-  "codex",
-  "antigravity",
-  "devin",
-  "kiro",
-  "gemini",
-  "opencode",
-  "cursor",
-  "copilot",
-  "goose",
-  "cline",
-  "kimi",
-  "qwen-code",
-  "droid",
-  "amp",
-  "auggie",
-  "vibe",
-  "kilo",
-  "grok",
-  "deepseek",
-  "codebuddy",
-  "pi",
-];
-
 const EMPTY: CustomAcpAgent = { id: "", name: "", command: "", args: [], env: {} };
 
 function slug(name: string) {
@@ -111,7 +85,7 @@ export function CustomAgents({
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2 text-sm font-medium">
                   {agent.name}
-                  {BUILTIN_AGENT_IDS.includes(agent.id) ? <Badge variant="warning">{t("custom.shadowed")}</Badge> : null}
+                  {reservedIds.includes(agent.id) ? <Badge variant="warning">{t("custom.shadowed")}</Badge> : null}
                 </div>
                 <div className="truncate font-mono text-[11px] text-muted-foreground">{[agent.command, ...agent.args].join(" ")}</div>
               </div>

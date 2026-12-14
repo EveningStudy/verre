@@ -19,6 +19,7 @@ import type { HelloParams } from "./bindings/HelloParams";
 import type { NotifyParams } from "./bindings/NotifyParams";
 import type { OpenExternalParams } from "./bindings/OpenExternalParams";
 import type { OptionsResult } from "./bindings/OptionsResult";
+import type { PairingParams } from "./bindings/PairingParams";
 import type { Pairing } from "./bindings/Pairing";
 import type { Prefs } from "./bindings/Prefs";
 import type { PresenceParams } from "./bindings/PresenceParams";
@@ -139,7 +140,7 @@ export interface Methods {
   "prefs.set": [Prefs, Empty];
   "remote.status": [Empty, RemoteStatus];
   "remote.set": [RemoteSetParams, RemoteStatus];
-  "remote.createPairing": [Empty, Pairing];
+  "remote.createPairing": [PairingParams, Pairing];
   "remote.revokeDevice": [RemoteRevokeParams, RemoteStatus];
   "voice.status": [Empty, VoiceStatus];
   "voice.install": [VoiceModelParams, VoiceStatus];

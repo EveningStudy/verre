@@ -255,7 +255,7 @@ pub(crate) fn record(thread: &Value) -> Option<SessionRecord> {
         native_id: string(thread, "id")?,
         title: string(thread, "name")
             .filter(|value| !value.is_empty())
-            .or_else(|| preview.clone())
+            .or_else(|| preview.as_deref().map(verre_agent_api::prompt_title))
             .unwrap_or_else(|| "Codex thread".into()),
         preview,
         cwd: thread["cwd"].as_str().map(display_path).map(PathBuf::from),
@@ -745,6 +745,71 @@ pub(crate) fn rate_limits(buckets: &BTreeMap<String, Value>) -> Vec<RateLimit> {
             })
         })
         .collect()
+}
+
+pub(crate) fn integration_mentions(plugins: &Value, apps: &Value) -> Vec<MentionTarget> {
+    let mut targets = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let installed = plugins["marketplaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|market| market["plugins"].as_array().into_iter().flatten())
+        .filter(|p| p["installed"] == true && p["enabled"] == true)
+        .map(|p| ("plugin", MentionKind::Plugin, p, p["name"].as_str()));
+    let connected = apps["apps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["enabled"] == true && a["callable"] == true)
+        .map(|a| ("app", MentionKind::App, a, a["runtimeName"].as_str()));
+    for (scheme, kind, entry, label) in installed.chain(connected) {
+        let Some(id) = entry["id"].as_str() else {
+            continue;
+        };
+        if id.is_empty()
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b))
+            || !seen.insert((scheme, id))
+        {
+            continue;
+        }
+        let name = label
+            .filter(|s| {
+                !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || "-_. ".contains(c))
+            })
+            .unwrap_or(id);
+        let description = entry["interface"]["shortDescription"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| (name != id).then(|| id.to_owned()));
+        targets.push(MentionTarget {
+            kind,
+            name: name.into(),
+            description,
+            insert: format!("[${name}]({scheme}://{id})"),
+        });
+    }
+    targets
+}
+
+#[test]
+fn mentions_only_installed_and_callable_integrations() {
+    let targets = integration_mentions(
+        &serde_json::json!({"marketplaces":[{"plugins":[
+            {"installed":true,"enabled":true,"name":"notes","id":"notes@local"},
+            {"installed":false,"enabled":true,"id":"other@local"}
+        ]}]}),
+        &serde_json::json!({"apps":[
+            {"enabled":true,"callable":true,"runtimeName":"Mail","id":"abc"},
+            {"enabled":true,"callable":false,"id":"xyz"}
+        ]}),
+    );
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[0].insert, "[$notes](plugin://notes@local)");
+    assert_eq!(targets[1].insert, "[$Mail](app://abc)");
 }
 
 /// Enabled skills from `skills/list`, inserted as `$name`, which Codex resolves itself. A name

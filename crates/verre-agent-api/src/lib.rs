@@ -21,6 +21,65 @@ pub mod jsonrpc;
 pub mod process;
 pub mod wirelog;
 
+/// Local display fallback only. Never used in place of a user or agent supplied name.
+pub fn prompt_title(text: &str) -> String {
+    let mut in_fence = false;
+    let mut candidate = None;
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || trimmed.is_empty() || trimmed.starts_with('>') {
+            continue;
+        }
+        candidate = Some(trimmed);
+        break;
+    }
+    let line = candidate.unwrap_or_else(|| text.trim().lines().next().unwrap_or_default());
+    let line = line.trim_start_matches('#').trim_start();
+    let mut title = String::new();
+    let mut chars = 0usize;
+    for word in line.split_whitespace() {
+        if !title.is_empty() {
+            if title.ends_with(['.', '?', '!']) && chars >= 16 {
+                break;
+            }
+            title.push(' ');
+            chars += 1;
+        }
+        for c in word.chars() {
+            if chars >= 64 {
+                return format!("{}…", title.trim_end());
+            }
+            title.push(c);
+            chars += 1;
+            if matches!(c, '。' | '！' | '？') && chars >= 8 {
+                return title;
+            }
+        }
+    }
+    if title.is_empty() {
+        text.trim().chars().take(64).collect()
+    } else {
+        title
+    }
+}
+
+#[test]
+fn local_title_skips_quotes_and_long_details() {
+    assert_eq!(
+        prompt_title("> quoted\n\n## Check the export dialog. More details"),
+        "Check the export dialog."
+    );
+    assert_eq!(
+        prompt_title("```ts\nconst x = 1;\n```\n\nFix the export button."),
+        "Fix the export button."
+    );
+    assert!(prompt_title(&"a".repeat(150)).ends_with('…'));
+}
+
 pub type Result<T> = std::result::Result<T, AgentError>;
 pub type EventSink = mpsc::UnboundedSender<SessionEvent>;
 

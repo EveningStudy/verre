@@ -368,7 +368,76 @@ impl Core {
         self.registry.read().unwrap().clone()
     }
 
+    async fn refresh_binary_presence(&self) {
+        let Ok(_refresh) = self.detection_refresh.try_lock() else {
+            return;
+        };
+        let candidates: Vec<_> = self
+            .detection
+            .read()
+            .unwrap()
+            .agents
+            .iter()
+            .flatten()
+            .filter_map(|info| {
+                let path = info.path.as_deref()?;
+                Path::new(path).is_absolute().then(|| {
+                    (
+                        info.id.clone(),
+                        std::path::PathBuf::from(path),
+                        info.installed,
+                    )
+                })
+            })
+            .filter(|(id, _, _)| {
+                self.check_agent_enabled(id).is_ok() && !self.sessions.has_live(id)
+            })
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let checked = tokio::task::spawn_blocking(move || {
+            candidates
+                .into_iter()
+                .filter_map(|(id, path, installed)| {
+                    let present = match std::fs::metadata(&path) {
+                        Ok(metadata) => metadata.is_file(),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                        Err(_) => return None,
+                    };
+                    (present != installed).then_some((id, present))
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        if checked.is_empty() {
+            return;
+        }
+        let mut detection = self.detection.write().unwrap();
+        for (id, present) in checked {
+            if self.check_agent_enabled(&id).is_err() || self.sessions.has_live(&id) {
+                continue;
+            }
+            if let Some(info) = detection
+                .agents
+                .iter_mut()
+                .flatten()
+                .find(|info| info.id == id)
+            {
+                if info.installed == present {
+                    continue;
+                }
+                info.installed = present;
+                self.publish(ServerEvent::AgentChanged {
+                    agent: info.clone(),
+                });
+            }
+        }
+    }
+
     pub(crate) async fn session_worker(self: Arc<Self>) {
+        let mut last_check = std::time::Instant::now();
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             let minutes = self.home.settings().idle_release_minutes;
@@ -379,6 +448,10 @@ impl Core {
                 .await;
             self.voice.evict_idle(Duration::from_secs(300)).await;
             self.log_native_drift();
+            if last_check.elapsed() >= Duration::from_secs(60) {
+                last_check = std::time::Instant::now();
+                self.refresh_binary_presence().await;
+            }
         }
     }
 
@@ -430,6 +503,13 @@ impl Core {
                 .iter()
                 .map(|dir| dir.to_string_lossy().into_owned())
                 .collect(),
+            manage_host: !remote_client,
+            builtin_agent_ids: {
+                let ids = ["claude", "codex"].into_iter();
+                #[cfg(feature = "acp")]
+                let ids = ids.chain(crate::registry::ACP_BUILTINS.iter().map(|preset| preset.id));
+                ids.map(str::to_owned).collect()
+            },
             remote_client,
         }
     }
@@ -1186,6 +1266,9 @@ impl Core {
                     .retain(|(agent_id, _), _| !reconfigured.contains(agent_id));
             }
             *self.registry.write().unwrap() = Arc::new(next);
+            for thread in self.sessions.snapshot() {
+                thread.invalidate_idle_options(self, &reconfigured);
+            }
             {
                 let mut detection = self.detection.write().unwrap();
                 *detection = Detection {
@@ -1202,22 +1285,28 @@ impl Core {
         Ok(updated)
     }
 
-    pub(crate) fn overlay(&self, mut thread: ThreadSummary) -> ThreadSummary {
-        self.home.read_state(|state| {
-            if let Some(overlay) = state.threads.get(&thread.id) {
-                if let Some(title) = &overlay.title {
-                    thread.title.clone_from(title);
-                }
-                if let Some(archived) = overlay.archived {
-                    if !archived || overlay.archived_at.is_none_or(|at| thread.updated_at <= at) {
-                        thread.archived = archived;
-                    }
-                }
-                if let Some(pinned) = overlay.pinned {
-                    thread.pinned = pinned;
+    pub(crate) fn overlay(&self, thread: ThreadSummary) -> ThreadSummary {
+        self.home
+            .read_state(|state| Self::apply_overlay(thread, &state.threads))
+    }
+
+    fn apply_overlay(
+        mut thread: ThreadSummary,
+        overlays: &BTreeMap<String, crate::home::ThreadOverlay>,
+    ) -> ThreadSummary {
+        if let Some(overlay) = overlays.get(&thread.id) {
+            if let Some(title) = &overlay.title {
+                thread.title.clone_from(title);
+            }
+            if let Some(archived) = overlay.archived {
+                if !archived || overlay.archived_at.is_none_or(|at| thread.updated_at <= at) {
+                    thread.archived = archived;
                 }
             }
-        });
+            if let Some(pinned) = overlay.pinned {
+                thread.pinned = pinned;
+            }
+        }
         thread
     }
 
@@ -1523,10 +1612,11 @@ impl Core {
                     .collect()
             })
         };
+        let overlays = self.home.read_state(|state| state.threads.clone());
         let mut hits = self.store.search(
             params.query.trim(),
             page_limit(params.limit, 50, 500),
-            &self.overlay_json()?,
+            &serde_json::to_string(&overlays).map_err(internal)?,
             SearchScope {
                 agent,
                 parent,
@@ -1541,7 +1631,10 @@ impl Core {
             },
         )?;
         for hit in &mut hits {
-            hit.thread = self.overlay_with_live(hit.thread.clone());
+            if let Some(actor) = self.sessions.get(&hit.thread.id) {
+                actor.live_overlay_into(&mut hit.thread);
+            }
+            hit.thread = Self::apply_overlay(hit.thread.clone(), &overlays);
         }
         Ok(SearchResult { hits })
     }

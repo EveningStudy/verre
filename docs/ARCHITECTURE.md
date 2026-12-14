@@ -1,5 +1,9 @@
 # Verre architecture
 
+## Index reads
+
+The core owns its data directory exclusively. The on-disk SQLite index uses a WAL writer and a separate read-only connection for lists, searches and thread lookups. Both see committed live summaries through the attached table, cleared at index startup. In-memory indexes share one connection.
+
 ## Shape
 
 ```

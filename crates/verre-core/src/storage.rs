@@ -16,7 +16,8 @@ const SCHEMA: &str = "
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA temp_store = MEMORY;
-CREATE TEMP TABLE IF NOT EXISTS attached (id TEXT PRIMARY KEY, summary TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS attached (id TEXT PRIMARY KEY, summary TEXT NOT NULL);
+DELETE FROM attached;
 CREATE TABLE IF NOT EXISTS threads (
     id TEXT PRIMARY KEY, agent TEXT NOT NULL, cwd TEXT, source TEXT NOT NULL,
     updated INTEGER NOT NULL, archived INTEGER NOT NULL, summary TEXT NOT NULL,
@@ -85,7 +86,15 @@ pub(crate) struct SearchScope<'a> {
     pub include_internal: bool,
 }
 
-pub(crate) struct Index(Mutex<Connection>, bool);
+pub(crate) struct Index(Mutex<Connection>, bool, Option<Mutex<Connection>>);
+
+impl Drop for Index {
+    fn drop(&mut self) {
+        // Close the read-only connection first so the writer is the last handle and SQLite
+        // checkpoints and removes the WAL cleanly on shutdown.
+        self.2.take();
+    }
+}
 
 pub(crate) struct ProjectActivity {
     pub path: String,
@@ -100,7 +109,7 @@ impl Index {
         let conn = Connection::open_in_memory().expect("open temporary index");
         conn.execute_batch(SCHEMA)
             .expect("initialize temporary index");
-        Self(Mutex::new(conn), true)
+        Self(Mutex::new(conn), true, None)
     }
 
     #[cfg(all(
@@ -177,16 +186,30 @@ impl Index {
             }
             other => other.map_err(internal)?,
         };
-        Ok(Self(Mutex::new(conn), true))
+        // Home holds the exclusive directory lock. Clear the previous run's live rows
+        // in SCHEMA so the WAL reader sees the same attached sessions as the writer.
+        let reader = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(internal)?;
+        reader
+            .busy_timeout(Duration::from_secs(5))
+            .map_err(internal)?;
+        reader
+            .execute_batch("PRAGMA temp_store = MEMORY;")
+            .map_err(internal)?;
+        Ok(Self(Mutex::new(conn), true, Some(Mutex::new(reader))))
+    }
+
+    fn reader(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.2.as_ref().unwrap_or(&self.0).lock().unwrap()
     }
 
     pub fn get(&self, id: &str) -> Result<Option<ThreadSummary>> {
-        get(&self.0.lock().unwrap(), id)
+        get(&self.reader(), id)
     }
 
     /// The options a thread's live session last reported, shown while no agent runs for it.
     pub fn thread_options(&self, id: &str) -> Result<Option<Vec<verre_proto::ConfigOption>>> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.reader();
         let data: Option<String> = conn
             .query_row(
                 "SELECT options FROM thread_options WHERE thread=?1",
@@ -219,7 +242,7 @@ impl Index {
     }
 
     pub fn projects(&self, overlays: &str) -> Result<Vec<ProjectActivity>> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.reader();
         let mut stmt = conn
             .prepare_cached(&format!(
                 "WITH project_threads AS (
@@ -250,7 +273,7 @@ impl Index {
         limit: usize,
         overlays: &str,
     ) -> Result<Vec<ThreadSummary>> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.reader();
         let mut stmt = conn.prepare_cached(&format!(
             "WITH f AS (SELECT ?1 AS v), overlay AS (SELECT key, value FROM json_each(?2))
              SELECT {SUMMARY} FROM {JOIN} CROSS JOIN f LEFT JOIN overlay o ON o.key=t.id
@@ -276,7 +299,7 @@ impl Index {
     }
 
     pub fn active_roots(&self) -> Result<Vec<ThreadSummary>> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.reader();
         let mut stmt = conn
             .prepare_cached(&format!(
                 "SELECT json_set(a.summary,'$.archived',json(iif(t.archived,'true','false'))), l.data, (SELECT count(*) FROM links WHERE parent=t.id), t.internal
@@ -322,7 +345,7 @@ impl Index {
     }
 
     pub fn marks(&self, agent: &str) -> Result<Vec<Mark>> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.reader();
         let mut stmt = conn
             .prepare_cached("SELECT id, mark, indexed FROM threads WHERE agent=?1")
             .map_err(internal)?;
@@ -573,7 +596,7 @@ impl Index {
     }
 
     pub fn created_in_verre(&self) -> Result<Vec<String>> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.reader();
         let mut stmt = conn
             .prepare_cached("SELECT id FROM threads WHERE source='verre'")
             .map_err(internal)?;
@@ -581,7 +604,7 @@ impl Index {
     }
 
     pub fn links(&self) -> Result<Vec<(String, ThreadParent)>> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.reader();
         let mut stmt = conn
             .prepare_cached("SELECT child, data FROM links ORDER BY child")
             .map_err(internal)?;
@@ -593,7 +616,7 @@ impl Index {
     }
 
     pub fn children(&self, id: &str) -> Result<Vec<(String, ThreadParent)>> {
-        let conn = self.0.lock().unwrap();
+        let conn = self.reader();
         let mut stmt = conn
             .prepare_cached("SELECT child, data FROM links WHERE parent=?1 ORDER BY child")
             .map_err(internal)?;
@@ -614,7 +637,7 @@ impl Index {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_millis() as i64);
-        let conn = self.0.lock().unwrap();
+        let conn = self.reader();
         // Title rows weigh three times a message; a fresh thread weighs up to twice an old one,
         // halfway there after RECENCY_MS; an archived thread weighs half as much.
         let mut stmt = conn
@@ -1249,6 +1272,40 @@ mod tests {
         parent: None,
         include_internal: true,
     };
+
+    #[test]
+    fn reads_last_commit_during_indexing() {
+        let root = tempfile::tempdir().unwrap();
+        let index = Index::open(root.path()).unwrap();
+        let mut writer = index.0.lock().unwrap();
+        let tx = writer.transaction().unwrap();
+        tx.execute("INSERT INTO attached VALUES ('live','{}')", [])
+            .unwrap();
+        let count = || {
+            index
+                .reader()
+                .query_row("SELECT count(*) FROM attached", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(count(), 0);
+        tx.commit().unwrap();
+        assert_eq!(count(), 1);
+        drop(writer);
+        drop(index);
+        assert!(!root.path().join("index.db-wal").exists());
+        let reopened = Index::open(root.path()).unwrap();
+        assert!(reopened.active_roots().unwrap().is_empty());
+        assert_eq!(
+            reopened
+                .reader()
+                .query_row("SELECT count(*) FROM attached", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
 
     #[test]
     fn migrates_legacy_index_in_place() {

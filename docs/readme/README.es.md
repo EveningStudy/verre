@@ -39,6 +39,7 @@
 - **Cero rastro, salida limpia.** Solo escribe en `~/.verre` (`VERRE_HOME` lo cambia) y en las carpetas que elijas en **Ajustes → Almacenamiento**, abre las bases de otros agentes en modo solo lectura, deja tus proyectos intactos y detiene todos sus subprocesos al cerrar. Para desinstalarlo, borra la app y esas carpetas; si activaste **Iniciar al iniciar sesión**, desactívalo antes.
 - **Una barra lateral para todo.** Explora sesiones locales de Verre, apps oficiales y CLIs, busca en inglés y CJK, y salta directo a sesiones secundarias lanzadas por otro agente (como Claude Code ejecutando `codex exec`).
 - **Acceso remoto privado.** Empareja un teléfono o navegador mediante Tailscale Serve, tu propio proxy inverso HTTPS o la red local, aprueba permisos desde cualquier lugar e interviene en turnos activos.
+- **En iPhone y Android.** En Ajustes → Acceso remoto del servidor, activa Tailscale Serve o un proxy HTTPS y vincula el teléfono. En Safari elige Compartir → Añadir a pantalla de inicio. En Chrome, Instalar aplicación. Abre el icono, vuelve a vincular si se solicita y activa las notificaciones del dispositivo. Por HTTP en la red local solo se admite el navegador. [Conexión y permisos](../remote.md)
 
 ## Capturas de pantalla
 

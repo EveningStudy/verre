@@ -196,16 +196,34 @@ fn read_state(
             web_ids.insert(id);
             continue;
         }
-        let title = column(row, "name").or_else(|| column(row, "title"));
+        let origin = column(row, "originator");
+        let title = column(row, "name")
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| {
+                column(row, "title").map(|title| {
+                    if origin.as_deref() == Some("verre") {
+                        verre_agent_api::prompt_title(&title)
+                    } else {
+                        title
+                    }
+                })
+            });
         let preview = column(row, "preview").or_else(|| column(row, "first_user_message"));
         let archived = row.get::<_, bool>("archived").unwrap_or_default();
         let rollout = column(row, "rollout_path").map(PathBuf::from);
-        let origin = column(row, "originator");
         let parent = column(row, "attached_thread_parent_id").or_else(|| parent(&src));
         let record = SessionRecord {
             native_id: id.clone(),
             title: title
-                .or_else(|| preview.clone())
+                .or_else(|| {
+                    preview.as_deref().map(|text| {
+                        if origin.as_deref() == Some("verre") {
+                            verre_agent_api::prompt_title(text)
+                        } else {
+                            text.to_owned()
+                        }
+                    })
+                })
                 .unwrap_or_else(|| "Codex thread".into()),
             preview,
             cwd: column(row, "cwd").map(PathBuf::from),

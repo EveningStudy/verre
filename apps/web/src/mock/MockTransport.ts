@@ -91,7 +91,9 @@ function textOf(item: Item): string {
   }
 }
 
-const remoteClient = new URLSearchParams(location.search).has("remote");
+const remoteParam = new URLSearchParams(location.search).get("remote");
+const remoteClient = remoteParam !== null;
+const remoteManageHost = remoteParam === "manage";
 /** `?setup` starts with remote access off, on a tailnet without HTTPS certificates. */
 const tailscaleSetup = new URLSearchParams(location.search).has("setup");
 /** Agents that report options only from a live session, like ACP agents without a cache. */
@@ -631,6 +633,8 @@ export class MockTransport implements Transport {
       hostname: "CHRIS-DESK",
       homeDir: HOME,
       dataDir: `${HOME}\\.verre`,
+      manageHost: !remoteClient || remoteManageHost,
+      builtinAgentIds: this.agents.map((agent) => agent.id),
       quickChatDirs: this.quickChatDirs(),
       remoteClient,
     }),
@@ -744,6 +748,11 @@ export class MockTransport implements Transport {
     },
     "threads.items": (params) => {
       const older = this.thread(params.threadId).items.filter((item) => item.ordinal < params.before);
+      if (params.after !== undefined) {
+        const newer = older.filter((item) => item.ordinal > params.after!);
+        const items = newer.slice(0, params.limit ?? 200);
+        return { items, hasMore: newer.length > items.length };
+      }
       const items = older.slice(-(params.limit ?? 200));
       return { items, hasMore: older.length > items.length };
     },
@@ -962,13 +971,13 @@ export class MockTransport implements Transport {
       this.emit({ event: "remote.updated", data: { status: this.remote } });
       return this.remote;
     },
-    "remote.createPairing": () => {
+    "remote.createPairing": (params) => {
       this.desktopOnly();
-      const code = "503bb401";
-      const address = this.remote.externalUrl ?? this.remote.tailscale.serveUrl;
+      const code = params.manageHost ? "503bb4019a2c7e18" : "503bb401";
+      const address = this.remote.externalUrl ?? this.remote.tailscale.serveUrl ?? this.remote.lanUrl;
       this.remote.pairingExpiresAt = Date.now() + 10 * 60_000;
       this.emit({ event: "remote.updated", data: { status: this.remote } });
-      return { code, url: address ? `${address}/#pair=${code}` : null, expiresAt: this.remote.pairingExpiresAt };
+      return { code, manageHost: !!params.manageHost, url: address ? `${address}/#pair=${code}` : null, expiresAt: this.remote.pairingExpiresAt };
     },
     "remote.revokeDevice": (params) => {
       this.remote.devices = this.remote.devices.filter((d) => d.id !== params.deviceId);

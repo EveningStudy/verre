@@ -1,5 +1,6 @@
 mod autostart;
 mod core;
+mod files;
 mod fonts;
 mod updater;
 
@@ -39,6 +40,9 @@ const MACOS_TOPBAR_HEIGHT: f64 = 48.0;
 pub(crate) struct CoreShutdown(pub(crate) Mutex<Option<ShutdownHandle>>);
 
 struct LocalOrigin(String);
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) struct InstanceTag(Option<String>);
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -93,6 +97,9 @@ pub fn run() -> Result<()> {
     }
     let app = builder
         .invoke_handler(tauri::generate_handler![
+            files::save_download,
+            files::open_host,
+            files::desktop_recovery,
             list_font_families,
             launch_at_login,
             set_launch_at_login
@@ -116,6 +123,8 @@ pub fn run() -> Result<()> {
         })
         .setup(move |app| {
             let tag = tag.as_deref();
+            #[cfg(not(target_os = "macos"))]
+            app.manage(InstanceTag(tag.map(str::to_owned)));
             let handle_app = app.handle().clone();
             let core = tauri::async_runtime::block_on(crate::core::start());
             let (language_rx, lang) = match core {
@@ -126,6 +135,7 @@ pub fn run() -> Result<()> {
                             Arc::downgrade(&core_arc),
                         )));
                     }
+                    app.manage(handle.embedded_core.clone());
                     app.manage(CoreShutdown(Mutex::new(handle.shutdown.take())));
                     let language_rx = handle.language_rx.clone();
                     let initial_lang = language_rx.as_ref().and_then(|rx| rx.borrow().clone());
@@ -434,15 +444,20 @@ fn window_builder<'app>(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        if let Some(dir) = verre_home(app) {
-            let data = match tag {
-                Some(tag) => dir.join("webview-instances").join(tag),
-                None => dir.join("webview"),
-            };
+        if let Some(data) = webview_data_dir(app, tag) {
             return builder.data_directory(data);
         }
         builder
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn webview_data_dir(app: &AppHandle, tag: Option<&str>) -> Option<PathBuf> {
+    let dir = verre_home(app)?;
+    Some(match tag {
+        Some(tag) => dir.join("webview-instances").join(tag),
+        None => dir.join("webview"),
+    })
 }
 
 /// Places the traffic lights so they are centred in the page's top strip. tao grows the title bar
@@ -504,6 +519,12 @@ fn watch_window_close(window: &WebviewWindow, core: Weak<Core>) {
                 api.prevent_close();
                 let _ = w.hide();
                 report_hidden(&w, true);
+            } else {
+                for (label, remote) in w.app_handle().webview_windows() {
+                    if label.starts_with("host-") {
+                        let _ = remote.close();
+                    }
+                }
             }
         }
     });
@@ -846,6 +867,15 @@ fn build_tray(
                 show_main_window(tray.app_handle());
             }
         });
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .icon(tauri::image::Image::from_bytes(include_bytes!(
+                "../icons/menu.png"
+            ))?)
+            .icon_as_template(true);
+    }
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
@@ -870,7 +900,7 @@ fn report_hidden(window: &WebviewWindow, hidden: bool) {
     ));
 }
 
-fn open_external(app: &AppHandle, url: &Url) {
+pub(crate) fn open_external(app: &AppHandle, url: &Url) {
     if matches!(url.scheme(), "javascript" | "data" | "vbscript" | "file") {
         return;
     }
@@ -981,5 +1011,17 @@ mod tests {
             .as_chunks::<4>()
             .0
             .contains(&[255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn macos_menu_bar_template_icon_decodes_as_monochrome() {
+        let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/menu.png")).unwrap();
+        assert_eq!((icon.width(), icon.height()), (36, 36));
+        assert!(icon
+            .rgba()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&[r, g, b, a]| a == 0 || (r == 0 && g == 0 && b == 0)));
     }
 }

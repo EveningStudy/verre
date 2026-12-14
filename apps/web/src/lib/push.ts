@@ -10,9 +10,12 @@ const isAppleMobile = () =>
   /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
 export function pushBlocker(status: PushStatus | null): PushBlocker {
-  if (status && !status.available) return "needs-https";
+  if ((status && !status.available) || window.isSecureContext === false) return "needs-https";
+  const installed = window.matchMedia?.("(display-mode: standalone)").matches ||
+    (navigator as Navigator & { standalone?: boolean }).standalone;
+  if (isAppleMobile() && !installed) return "install-first";
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
-    return isAppleMobile() ? "install-first" : "unsupported";
+    return "unsupported";
   }
   if (Notification.permission === "denied") return "blocked";
   return null;

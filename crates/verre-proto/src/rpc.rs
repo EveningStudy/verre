@@ -185,6 +185,10 @@ pub struct AppInfo {
     /// Every folder whose subfolders are Verre quick chats: the one new chats go to first, then
     /// the folders earlier ones still run in.
     pub quick_chat_dirs: Vec<String>,
+    #[serde(default)]
+    pub builtin_agent_ids: Vec<String>,
+    #[serde(default)]
+    pub manage_host: bool,
     /// This connection comes from another device.
     pub remote_client: bool,
 }
@@ -405,6 +409,9 @@ pub struct ThreadItemsParams {
     /// Return items with an ordinal below this one.
     #[ts(type = "number")]
     pub before: u64,
+    /// With this cursor, read forward (exclusive) up to the before boundary.
+    #[ts(optional, type = "number")]
+    pub after: Option<u64>,
     pub limit: Option<u32>,
 }
 
@@ -1260,6 +1267,8 @@ pub struct TailscaleStatus {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct RemoteDevice {
+    #[serde(default)]
+    pub manage_host: bool,
     pub id: String,
     pub name: String,
     #[ts(type = "number")]
@@ -1312,7 +1321,18 @@ pub struct RemoteSetParams {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
+pub struct PairingParams {
+    #[serde(default)]
+    #[ts(optional)]
+    pub manage_host: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
 pub struct Pairing {
+    #[serde(default)]
+    pub manage_host: bool,
     /// Short one-time code the user types on the new device.
     pub code: String,
     /// Link that opens Verre on the new device with the code filled in, when a remote URL is known.

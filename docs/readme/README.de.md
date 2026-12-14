@@ -39,6 +39,7 @@
 - **Keine Spuren, sauberes Ende.** Verre schreibt nur nach `~/.verre` (`VERRE_HOME` überschreibt den Pfad) und in die Ordner, die Sie unter **Einstellungen → Speicher** wählen, liest fremde Stores strikt schreibgeschützt, lässt Projekte unberührt und beendet beim Schließen seine komplette Kindprozess-Hierarchie. App und diese Ordner löschen genügt zum Deinstallieren; ist **Bei der Anmeldung starten** aktiv, vorher ausschalten.
 - **Eine Seitenleiste für alle Tools.** Durchsuche lokale Sitzungen aus Verre, offiziellen Desktop-Apps und CLIs in Englisch und CJK und springe direkt in verknüpfte Subsitzungen (etwa wenn Claude Code `codex exec` startet).
 - **Privater Fernzugriff.** Kopple Smartphone oder Browser per Tailscale Serve, eigenem HTTPS-Reverse-Proxy oder im lokalen Netzwerk, gib Befehle unterwegs frei und steuere laufende Züge nach.
+- **Auf iPhone und Android nutzen.** Aktiviere auf dem Host unter Einstellungen → Fernzugriff Tailscale Serve oder einen HTTPS-Proxy und kopple das Handy. Wähle in Safari „Teilen → Zum Home-Bildschirm“ oder in Chrome „App installieren“. Öffne das Symbol, kopple das Gerät bei Bedarf erneut und aktiviere Benachrichtigungen. Über HTTP im LAN ist nur der Browserzugriff verfügbar. [Verbindung und Berechtigungen](../remote.md)
 
 ## Screenshots
 

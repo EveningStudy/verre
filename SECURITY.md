@@ -44,6 +44,7 @@ the subscribing browser (RFC 8291) and signed with a key Verre keeps in
   session tokens (plaintext paired tokens are never stored), per-device UI
   preferences and push subscriptions, the push signing key, thread/project
   overlays, cached agent options, and rate-limit snapshots.
+- **`desktop-recovery.json`**: the local desktop window's last thread ID, text drafts, file mentions and pending send IDs. Attachments stay in memory. The file is private to the host and unavailable through paired-device APIs.
 - **`index.db`**: SQLite + FTS5 index of thread summaries, parent/child link
   evidence, and searchable message text. Disposable; deleting it rebuilds from
   the agents' native stores.
@@ -70,8 +71,8 @@ Paired remote browsers share the UI over HTTPS with strict host-only guards:
   own UI preferences, turn push notifications on or off for itself, revoke
   its own pairing, and remove a manually added project that has no sessions
   (`projects.remove`, which only narrows what remote devices can reach).
-- **Host-only (blocked remotely)**: browsing or reading outside known
-  project roots, `projects.add`, `settings.update`,
+- **Optional HTTPS management pairing**: a separate, explicitly generated code grants directory listing, `projects.add`, and a limited `settings.update` (agent enabled flags, idle timeout and notifications). Adding a project expands what **all paired devices** can reach. Only use this with a device you trust to access the host. The API checks the grant against the stored device on each privileged call. Ordinary codes, existing pairings and LAN devices never receive this grant. Revoke the device to remove it.
+- **Host-only (blocked remotely)**: reading files outside known projects, changing launch commands or environment variables,
   `agents.authenticate`, `workspace.openExternal`, `voice.install` /
   `voice.uninstall`, `remote.set` / `remote.createPairing`, `app.notify`,
   `app.setBadge`, and `app.installUpdate`. `settings.get` masks all agent

@@ -759,6 +759,7 @@ mod tests {
                         token_hash: String::new(),
                         lan: false,
                         details: verre_proto::rpc::RemoteDevice {
+                            manage_host: false,
                             id: "phone".into(),
                             name: "Phone".into(),
                             created_at: 0,

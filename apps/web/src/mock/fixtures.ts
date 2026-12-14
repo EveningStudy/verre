@@ -1307,8 +1307,8 @@ export const remote: RemoteStatus = {
   pairingExpiresAt: null,
   tailscale: { installed: true, running: true, dnsName: "verre.example.ts.net", httpsReady: true, serveUrl: "https://verre.example.ts.net:8443" },
   devices: [
-    { id: "dev-iphone", name: "Alex's iPhone", createdAt: now - 12 * DAY, lastSeenAt: now - 40 * MIN, current: false },
-    { id: "dev-ipad", name: "iPad Air", createdAt: now - 30 * DAY, lastSeenAt: now - 4 * DAY, current: false },
+    { manageHost: false, id: "dev-iphone", name: "Alex's iPhone", createdAt: now - 12 * DAY, lastSeenAt: now - 40 * MIN, current: false },
+    { manageHost: false, id: "dev-ipad", name: "iPad Air", createdAt: now - 30 * DAY, lastSeenAt: now - 4 * DAY, current: false },
   ],
 };
 

@@ -5,7 +5,7 @@ import type { Project } from "~/api/types";
 import { useT } from "~/i18n";
 import { basename, samePath, tildePath } from "~/lib/format";
 import { cn } from "~/lib/utils";
-import { useStore } from "~/state/store";
+import { useCanManageHost } from "~/state/store";
 import { ProjectMonogram } from "../ProjectMonogram";
 import { composerControlClass } from "./OptionPicker";
 
@@ -48,7 +48,7 @@ export function ProjectPicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [openedAt, setOpenedAt] = useState(() => Date.now());
-  const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
+  const remoteClient = !useCanManageHost();
 
   const current = useMemo(() => {
     if (!value) return undefined;

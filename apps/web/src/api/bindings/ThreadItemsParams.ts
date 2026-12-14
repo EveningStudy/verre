@@ -4,4 +4,8 @@ export type ThreadItemsParams = { threadId: string,
 /**
  * Return items with an ordinal below this one.
  */
-before: number, limit?: number, };
+before: number, 
+/**
+ * With this cursor, read forward (exclusive) up to the before boundary.
+ */
+after?: number, limit?: number, };

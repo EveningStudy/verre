@@ -47,7 +47,14 @@ import {
 import { connectPrefs, type Filters, flushPrefs, getPrefs, getStoredUnreadCompleted, type PrefsData, resolvedLanguage, sanitizeFilters, savePrefs, saveUnreadCompleted, setSidebarCollapsed, usePrefs } from "./prefs";
 import { errorMessage, toast } from "./toast";
 
+interface HistoryPage {
+  items: Item[];
+  hasMore: boolean;
+}
+
 export interface OpenThread {
+  history?: HistoryPage;
+  loadingNewer?: boolean;
   summary: ThreadSummary;
   items: Item[];
   hasMore: boolean;
@@ -215,8 +222,72 @@ function routeToUrl(route: Route) {
   return `${path}${search ? `?${search}` : ""}`;
 }
 
-/** Kept by the browser rather than with the synced preferences: it changes on every thread switch,
- * and each tab would otherwise send its whole preference snapshot to the core just to record it. */
+interface DesktopRecovery {
+  threadId: string | null;
+  drafts: Record<string, StoredDraft>;
+}
+
+let recovery: DesktopRecovery | undefined;
+let saving = Promise.resolve();
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+
+function saveRecovery(immediate = false) {
+  clearTimeout(saveTimer);
+  const flush = () => {
+    saveTimer = undefined;
+    saving = saving.then(async () => {
+      await window.__TAURI_INTERNALS__!.invoke!("desktop_recovery", { update: recovery });
+    }).catch((error) => toast.error(errorMessage(error)));
+  };
+  if (immediate) flush();
+  else saveTimer = setTimeout(flush, 350);
+}
+
+function normalizeDesktopRecovery(raw: unknown): DesktopRecovery | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const threadId = typeof record.threadId === "string" && record.threadId.trim() ? record.threadId : null;
+  const drafts = record.drafts && typeof record.drafts === "object" && !Array.isArray(record.drafts)
+    ? (record.drafts as Record<string, StoredDraft>)
+    : {};
+  return { threadId, drafts };
+}
+
+export async function loadDesktopRecovery() {
+  if (!getDesktopChrome().embeddedCore || !window.__TAURI_INTERNALS__?.invoke) return;
+  try {
+    const raw = await window.__TAURI_INTERNALS__.invoke("desktop_recovery", { update: null });
+    const saved = normalizeDesktopRecovery(raw);
+    recovery = saved ?? { threadId: storedLastThread(), drafts: {} };
+    if (!saved) {
+      try {
+        const drafts = JSON.parse(localStorage.getItem(LOCAL_DRAFTS_KEY) ?? "{}");
+        if (drafts && typeof drafts === "object" && !Array.isArray(drafts)) recovery.drafts = drafts;
+      } catch {
+        recovery.drafts = {};
+      }
+    }
+    const route = launchRoute();
+    set({ route });
+    const flush = () => { if (saveTimer) saveRecovery(true); };
+    window.addEventListener("beforeunload", flush);
+    window.addEventListener("pagehide", flush);
+    window.addEventListener("blur", flush);
+    if (!saved && (recovery.threadId || Object.keys(recovery.drafts).length)) {
+      await window.__TAURI_INTERNALS__.invoke("desktop_recovery", { update: recovery });
+      try {
+        localStorage.removeItem(LOCAL_DRAFTS_KEY);
+        localStorage.removeItem(LAST_THREAD_KEY);
+      } catch {
+        // The desktop copy is already durable.
+      }
+    }
+  } catch (error) {
+    toast.error(errorMessage(error));
+    set({ route: launchRoute() });
+  }
+}
+
 const LAST_THREAD_KEY = "verre:last-thread";
 /** The thread reopened at launch until it has loaded once. */
 let resumedThreadId: string | null = null;
@@ -236,7 +307,7 @@ function storedLastThread() {
  * sign-in token and pairing code are read from it after the store is created. */
 function launchRoute(): Route {
   const route = routeFromLocation();
-  const last = storedLastThread();
+  const last = recovery ? recovery.threadId : storedLastThread();
   if (route.view !== "empty" || !last) return route;
   if (document.hidden) {
     deferredResume = last;
@@ -264,6 +335,11 @@ function rememberRoute(route: Route) {
   if (route.view === "settings") return;
   const threadId = route.view === "thread" ? route.threadId : null;
   if (resumedThreadId !== threadId) resumedThreadId = null;
+  if (recovery) {
+    recovery.threadId = threadId;
+    saveRecovery(true);
+    return;
+  }
   try {
     if (threadId) localStorage.setItem(LAST_THREAD_KEY, threadId);
     else localStorage.removeItem(LAST_THREAD_KEY);
@@ -300,7 +376,7 @@ export const useStore = create<State>(() => ({
   open: {},
   remote: null,
   storage: null,
-  route: launchRoute(),
+  route: getDesktopChrome().embeddedCore ? routeFromLocation() : launchRoute(),
   filters: sanitizeFilters(getPrefs().filters),
   projectExpanded: getPrefs().projectExpanded ?? {},
   rightDrawer: initialDrawer(new URLSearchParams(location.search).get("panel")),
@@ -330,6 +406,10 @@ export const useStore = create<State>(() => ({
 
 const set = useStore.setState;
 const get = useStore.getState;
+
+export function timelineThread(thread: OpenThread | undefined) {
+  return thread?.history ? { ...thread, ...thread.history } : thread;
+}
 
 function sortItems(items: Item[]) {
   return items.sort((a, b) => a.ordinal - b.ordinal);
@@ -534,6 +614,16 @@ function handleEvent(event: ServerEvent) {
     case "agents.updated":
       set({ agents: event.data.agents, agentsLoading: false });
       break;
+    case "agents.changed": {
+      const updated = event.data.agent;
+      const current = get().agents;
+      const index = current.findIndex((agent) => agent.id === updated.id);
+      const agents = index >= 0
+        ? current.map((agent, i) => (i === index ? updated : agent))
+        : [...current, updated];
+      set({ agents });
+      break;
+    }
     case "projects.updated":
       set({ projects: event.data.projects });
       break;
@@ -1120,19 +1210,23 @@ function restoreDrafts(remote: boolean) {
 function restoreLocalDrafts() {
   const drafts = new Map(Object.entries(get().drafts));
   try {
-    const stored = JSON.parse(localStorage.getItem(LOCAL_DRAFTS_KEY) ?? "{}") as Record<string, StoredDraft>;
+    const stored = recovery?.drafts ?? JSON.parse(localStorage.getItem(LOCAL_DRAFTS_KEY) ?? "{}") as Record<string, StoredDraft>;
     let totalBytes = 2;
     let count = 0;
-    for (const [key, draft] of Object.entries(stored)) {
+    for (const [storedKey, draft] of Object.entries(stored)) {
       if (count >= MAX_LOCAL_DRAFTS) break;
+      const key = pendingDraftKey(storedKey, draft?.pending);
       if (!draft || typeof draft.text !== "string" || !draft.text || drafts.has(key)) continue;
       const mentioned = Array.isArray(draft.mentioned)
         ? draft.mentioned.filter((path) => typeof path === "string")
         : [];
-      const entryBytes = utf8Bytes(JSON.stringify(key)) + utf8Bytes(JSON.stringify({ text: draft.text, mentioned })) + 2;
+      const entryBytes = utf8Bytes(JSON.stringify(key)) + utf8Bytes(JSON.stringify({ text: draft.text, mentioned, pending: draft.pending })) + 2;
       if (entryBytes > MAX_LOCAL_DRAFT_BYTES || totalBytes + entryBytes > MAX_LOCAL_DRAFTS_TOTAL_BYTES) continue;
       totalBytes += entryBytes;
       count += 1;
+      if (typeof draft.pending?.id === "string" && typeof draft.pending.target === "string") {
+        sendAttempts.set(key, { ...draft.pending, restored: true });
+      }
       drafts.set(key, { text: draft.text, mentioned, attachments: [] });
     }
   } catch {
@@ -1160,15 +1254,15 @@ function persistDrafts(changedKey: string, movedFrom?: string) {
     return;
   }
   if (!draftStorageLocal) return;
-  const merged = new Map<string, Pick<StoredDraft, "text" | "mentioned">>();
+  const merged = new Map<string, StoredDraft>();
   try {
-    const existing = JSON.parse(localStorage.getItem(LOCAL_DRAFTS_KEY) ?? "{}") as Record<string, StoredDraft>;
+    const existing = recovery?.drafts ?? JSON.parse(localStorage.getItem(LOCAL_DRAFTS_KEY) ?? "{}") as Record<string, StoredDraft>;
     for (const [key, entry] of Object.entries(existing)) {
       if (!entry || typeof entry.text !== "string" || !entry.text) continue;
       const mentioned = Array.isArray(entry.mentioned)
         ? entry.mentioned.filter((path) => typeof path === "string")
         : [];
-      merged.set(key, { text: entry.text, mentioned });
+      merged.set(key, { text: entry.text, mentioned, pending: entry.pending });
     }
   } catch {
     // Ignore malformed prior storage.
@@ -1176,7 +1270,7 @@ function persistDrafts(changedKey: string, movedFrom?: string) {
   const draft = get().drafts[changedKey];
   if (movedFrom && merged.get(movedFrom)?.text === draft?.text) merged.delete(movedFrom);
   if (draft?.text) {
-    const candidate = { text: draft.text, mentioned: draft.mentioned };
+    const candidate = { text: draft.text, mentioned: draft.mentioned, pending: sendAttempts.get(changedKey) };
     const candidateBytes = utf8Bytes(JSON.stringify(changedKey)) + utf8Bytes(JSON.stringify(candidate)) + 2;
     merged.delete(changedKey);
     if (candidateBytes <= MAX_LOCAL_DRAFT_BYTES) merged.set(changedKey, candidate);
@@ -1185,7 +1279,7 @@ function persistDrafts(changedKey: string, movedFrom?: string) {
   }
   // Keep the most recently updated drafts within the full serialized UTF-8 byte cap.
   const ordered = [...merged.entries()].reverse();
-  const kept: [string, Pick<StoredDraft, "text" | "mentioned">][] = [];
+  const kept: [string, StoredDraft][] = [];
   let serializedBytes = 2;
   for (const [key, value] of ordered) {
     if (kept.length >= MAX_LOCAL_DRAFTS) break;
@@ -1196,6 +1290,11 @@ function persistDrafts(changedKey: string, movedFrom?: string) {
     kept.push([key, value]);
   }
   kept.reverse();
+  if (recovery) {
+    recovery.drafts = Object.fromEntries(kept);
+    saveRecovery(!draft?.text || sendAttempts.has(changedKey));
+    return;
+  }
   try {
     if (kept.length) localStorage.setItem(LOCAL_DRAFTS_KEY, JSON.stringify(Object.fromEntries(kept)));
     else localStorage.removeItem(LOCAL_DRAFTS_KEY);
@@ -1217,6 +1316,7 @@ async function submitDraft<T>(
   let uncertain = false;
   let deliveryUnknown = false;
   try {
+    if (recovery) await saving;
     const result = await request({ clientMessageId: attempt.id, ...(recoverOnly ? { recoverOnly } : {}) });
     if (get().unconfirmedDrafts[key]) {
       const unconfirmedDrafts = { ...get().unconfirmedDrafts };
@@ -1483,8 +1583,8 @@ export const actions = {
 
   /** Fetches the previous page of items. A page that answers a thread reopened since is dropped. */
   async loadOlder(threadId: string): Promise<"loaded" | "failed" | "skipped"> {
-    const thread = get().open[threadId];
-    if (!thread || !thread.hasMore || thread.loadingOlder) return "skipped";
+    const thread = timelineThread(get().open[threadId]);
+    if (!thread || thread.loadingNewer || !thread.hasMore || thread.loadingOlder) return "skipped";
     const before = thread.items[0]?.ordinal ?? Number.MAX_SAFE_INTEGER;
     const generation = generations.get(threadId);
     patchOpen(threadId, () => ({ loadingOlder: true }));
@@ -1495,9 +1595,20 @@ export const actions = {
         return "skipped";
       }
       patchOpen(threadId, (current) => {
-        const known = new Set(current.items.map((item) => item.id));
+        if (current.history !== thread.history) return { loadingOlder: false };
+        const base = thread.history?.items ?? current.items;
+        if (base[0]?.ordinal !== before) return { loadingOlder: false };
+        const known = new Set(base.map((item) => item.id));
+        const items = [...result.items.filter((item) => !known.has(item.id)), ...base];
+        if (thread.history || items.length > 1400) {
+          const older = items.slice(0, 1200);
+          const lastOlder = older.at(-1);
+          if (!lastOlder) return { loadingOlder: false };
+          const tail = thread.history ? current.items : current.items.filter((item) => item.ordinal > lastOlder.ordinal);
+          return { items: tail, hasMore: true, history: { items: older, hasMore: result.hasMore }, loadingOlder: false };
+        }
         return {
-          items: sortItems([...result.items.filter((item) => !known.has(item.id)), ...current.items]),
+          items,
           hasMore: result.hasMore,
           loadingOlder: false,
         };
@@ -1511,29 +1622,85 @@ export const actions = {
     }
   },
 
-  /** Loads older pages until the item at `ordinal` is loaded or the history ends. */
-  async loadThrough(threadId: string, ordinal: number) {
+  followLatest(threadId: string) {
+    if (get().open[threadId]?.history) patchOpen(threadId, () => ({ history: undefined, loadingNewer: false }));
+  },
+
+  async loadNewer(threadId: string, beforeCommit?: () => void): Promise<"loaded" | "failed" | "skipped"> {
+    const thread = get().open[threadId];
+    const history = thread?.history;
+    if (!thread || !history || thread.loadingOlder || thread.loadingNewer) return "skipped";
+    const lastHistory = history.items.at(-1);
+    const firstTail = thread.items[0];
+    if (!lastHistory || !firstTail) {
+      actions.followLatest(threadId);
+      return "skipped";
+    }
+    const after = lastHistory.ordinal;
+    const before = firstTail.ordinal;
     const generation = generations.get(threadId);
-    for (;;) {
-      const thread = get().open[threadId];
-      const first = thread?.items[0]?.ordinal;
-      if (!thread || first === undefined || first <= ordinal || !thread.hasMore) return;
-      const result = await client().request("threads.items", {
-        threadId,
-        before: first,
-        limit: Math.min(2000, first - ordinal + 40),
-      });
-      if (generations.get(threadId) !== generation) return;
+    patchOpen(threadId, () => ({ loadingNewer: true }));
+    try {
+      const page = await client().request("threads.items", { threadId, before, after, limit: 200 });
+      if (generations.get(threadId) !== generation) return "skipped";
+      const latest = get().open[threadId];
+      if (!latest || latest.history !== history || latest.items[0]?.ordinal !== before) return "skipped";
+      beforeCommit?.();
+      const knownHistory = new Set(history.items.map((item) => item.id));
+      const appended = page.items.filter((item) => !knownHistory.has(item.id));
+      const combined = [...history.items, ...appended];
       patchOpen(threadId, (current) => {
-        const known = new Set(current.items.map((item) => item.id));
+        if (current.history !== history || current.items[0]?.ordinal !== before) return { loadingNewer: false };
+        if (!page.hasMore) {
+          const knownTail = new Set(current.items.map((item) => item.id));
+          const items = [...combined.filter((item) => !knownTail.has(item.id)), ...current.items];
+          return { history: undefined, items, hasMore: history.hasMore, loadingNewer: false };
+        }
         return {
-          items: sortItems([...result.items.filter((item) => !known.has(item.id)), ...current.items]),
-          hasMore: result.hasMore,
+          history: { items: combined.slice(-1200), hasMore: history.hasMore || combined.length > 1200 },
+          loadingNewer: false,
         };
       });
-      syncMissingChildren(threadId, result.items);
-      if (result.items.length === 0) return;
+      syncMissingChildren(threadId, appended);
+      return "loaded";
+    } catch (error) {
+      patchOpen(threadId, () => ({ loadingNewer: false }));
+      toast.error(errorMessage(error));
+      return "failed";
     }
+  },
+
+  async loadThrough(threadId: string, ordinal: number, wanted: () => boolean) {
+    const generation = generations.get(threadId);
+    const thread = get().open[threadId];
+    if (!thread || thread.history?.items.some((item) => item.ordinal === ordinal)) return;
+    const tail = thread.items[0]?.ordinal;
+    if (tail === undefined || tail <= ordinal || !thread.hasMore) {
+      actions.followLatest(threadId);
+      return;
+    }
+    let before = Math.min(tail, ordinal + 101);
+    let page = await client().request("threads.items", { threadId, before, limit: 240 });
+    if (!wanted() || generations.get(threadId) !== generation) return;
+    if (page.items.length > 0 && page.items[0]!.ordinal > ordinal && page.hasMore) {
+      before = Math.min(tail, ordinal + 1);
+      page = await client().request("threads.items", { threadId, before, limit: 240 });
+      if (!wanted() || generations.get(threadId) !== generation) return;
+    }
+    if (!page.items.length) return;
+    patchOpen(threadId, (current) => {
+      if (current.items[0]?.ordinal !== tail) return {};
+      if (before === tail && current.items.length < 1200) {
+        const known = new Set(current.items.map((item) => item.id));
+        return {
+          history: undefined,
+          hasMore: page.hasMore,
+          items: [...page.items.filter((item) => !known.has(item.id)), ...current.items],
+        };
+      }
+      return { history: page, items: current.items.slice(-200), hasMore: true };
+    });
+    syncMissingChildren(threadId, page.items);
   },
 
   openFind(threadId: string, query?: string, target: string | null = null) {
@@ -1552,7 +1719,7 @@ export const actions = {
   },
 
   async send(threadId: string, content: ContentBlock[]) {
-    patchOpen(threadId, (thread) => ({ scrollSignal: thread.scrollSignal + 1 }));
+    patchOpen(threadId, (thread) => ({ history: undefined, loadingNewer: false, scrollSignal: thread.scrollSignal + 1 }));
     await submitDraft(threadId, threadId, (receipt) =>
       client().request("threads.send", { threadId, content, ...receipt }),
     );
@@ -1621,13 +1788,14 @@ export const actions = {
     patchOpen(threadId, (thread) => ({
       options: thread.options.map((option) => (option.id === optionId ? { ...option, currentValue: value } : option)),
     }));
+    const submitted = get().open[threadId]?.options;
     try {
       const { options } = await client().request("threads.setOption", { threadId, optionId, value });
-      patchOpen(threadId, () => ({ options }));
+      patchOpen(threadId, (thread) => thread.options === submitted ? { options } : {});
       return options.some((option) => option.id === optionId && option.currentValue === value);
     } catch (error) {
       toast.error(errorMessage(error));
-      void actions.openThread(threadId, true);
+      if (get().open[threadId]?.options === submitted) void actions.openThread(threadId, true);
       return false;
     }
   },
@@ -2090,6 +2258,10 @@ export function useHiddenFilter() {
   const showHidden = useStore((s) => s.filters.showHidden);
   const hidden = hiddenProjectKeys(projects);
   return (thread: ThreadSummary) => showHidden || !hidden.has(normalizePathKey(thread.cwd));
+}
+
+export function useCanManageHost() {
+  return useStore((s) => !!s.app && (!s.app.remoteClient || s.app.manageHost));
 }
 
 /** The desktop's own window, not a paired phone: only it may open folders, editors and terminals. */

@@ -13,7 +13,7 @@ dataDir: string,
  * Every folder whose subfolders are Verre quick chats: the one new chats go to first, then
  * the folders earlier ones still run in.
  */
-quickChatDirs: Array<string>, 
+quickChatDirs: Array<string>, builtinAgentIds: Array<string>, manageHost: boolean, 
 /**
  * This connection comes from another device.
  */

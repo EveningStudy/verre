@@ -1,27 +1,32 @@
 import { client } from "~/api/client";
 import type { Item, ThreadSummary } from "~/api/types";
 import { answerMarkdown } from "~/components/chat/math";
+import { saveBlob } from "./download";
 import { copyText } from "./utils";
 import { useStore } from "~/state/store";
 
 /** Fetches all older pages of a thread so export/copy never silently truncates long threads. */
 export async function loadAllThreadItems(threadId: string): Promise<Item[]> {
   const open = useStore.getState().open[threadId];
-  let items = open?.items ? [...open.items] : [];
-  let hasMore = open?.hasMore ?? false;
-
+  if (!open) throw new Error("Thread is not loaded");
+  const items = [...open.items];
+  const seen = new Set(items.map((item) => item.id));
+  let before = items[0]?.ordinal;
+  let hasMore = open.hasMore;
   while (hasMore) {
-    const oldest = items[0]?.ordinal;
-    if (oldest == null) break;
-    const page = await client().request("threads.items", { threadId, before: oldest, limit: 200 });
-    if (page.items.length === 0) break;
-    const seen = new Set(items.map((item) => item.id));
-    const older = page.items.filter((item) => !seen.has(item.id));
-    if (older.length === 0) break;
-    items = [...older, ...items].sort((a, b) => a.ordinal - b.ordinal);
+    if (before == null) throw new Error("Incomplete thread history");
+    const page = await client().request("threads.items", { threadId, before, limit: 500 });
+    const oldest = page.items[0]?.ordinal;
+    if (oldest == null || oldest >= before) throw new Error("Thread history changed during export");
+    for (const item of page.items) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      items.push(item);
+    }
+    before = oldest;
     hasMore = page.hasMore;
   }
-  return items;
+  return items.sort((a, b) => a.ordinal - b.ordinal);
 }
 
 /** Export-specific preamble filter: drops narration before work only when a later assistant answer exists in that turn. */
@@ -105,18 +110,6 @@ export function formatThreadMarkdown(summary: ThreadSummary, items: Item[], agen
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
-export function downloadTextFile(filename: string, content: string, mime = "text/markdown;charset=utf-8") {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 export function safeMarkdownFilename(title: string) {
   const clean = title
     .trim()
@@ -124,7 +117,8 @@ export function safeMarkdownFilename(title: string) {
     .replace(/\s+/g, " ")
     .replace(/^[.\s-]+|[.\s-]+$/g, "")
     .slice(0, 80);
-  return `${clean || "conversation"}.md`;
+  const prefix = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(clean) ? "_" : "";
+  return `${prefix}${clean || "conversation"}.md`;
 }
 
 export async function copyThreadAsMarkdown(summary: ThreadSummary, agentName: string): Promise<boolean> {
@@ -136,5 +130,5 @@ export async function copyThreadAsMarkdown(summary: ThreadSummary, agentName: st
 export async function exportThreadAsMarkdown(summary: ThreadSummary, agentName: string): Promise<void> {
   const items = await loadAllThreadItems(summary.id);
   const md = formatThreadMarkdown(summary, items, agentName);
-  downloadTextFile(safeMarkdownFilename(summary.title), md);
+  await saveBlob(safeMarkdownFilename(summary.title), new Blob([md], { type: "text/markdown;charset=utf-8" }));
 }

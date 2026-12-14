@@ -153,6 +153,8 @@ export interface PrefsData {
   /** Shortcut overrides by command id; an empty string turns that shortcut off. */
   keybindings?: Record<string, string>;
   sendKey?: SendKeyPref;
+  /** Recently opened HTTPS Verre host origins from the desktop app. */
+  recentHosts?: string[];
 }
 
 /** How Enter behaves in the composer. Shift+Enter always starts a new line. */
@@ -315,6 +317,26 @@ function activityDays(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : 14;
 }
 
+function sanitizeRecentHosts(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    try {
+      const url = new URL(entry);
+      if (url.protocol !== "https:" || url.username || url.password || url.href !== `${url.origin}/`) continue;
+      if (seen.has(url.origin)) continue;
+      seen.add(url.origin);
+      out.push(url.origin);
+      if (out.length >= 8) break;
+    } catch {
+      // Ignore malformed stored origins.
+    }
+  }
+  return out;
+}
+
 function customThemes(value: unknown): CustomTheme[] {
   if (!Array.isArray(value)) return [];
   return value.map(sanitizeCustomTheme).filter((theme): theme is CustomTheme => theme !== null);
@@ -348,6 +370,7 @@ interface UiPrefs {
   usageDisplay: UsageDisplay;
   keybindings: Record<string, string>;
   sendKey: SendKeyPref;
+  recentHosts: string[];
   systemDark: boolean;
 }
 
@@ -389,6 +412,7 @@ function derived(prefs: PrefsData): UiPrefs {
     usageDisplay: prefs.usageDisplay === "used" ? "used" : "remaining",
     keybindings: keybindings(prefs.keybindings),
     sendKey: pick(prefs.sendKey, SEND_KEY_PREFS, "enter", null),
+    recentHosts: sanitizeRecentHosts(prefs.recentHosts),
     systemDark: media.matches,
   };
 }
@@ -692,6 +716,18 @@ export function setComposerShowContext(composerShowContext: boolean) {
 export function setUsageDisplay(usageDisplay: UsageDisplay) {
   savePrefs({ usageDisplay });
   usePrefs.setState({ usageDisplay });
+}
+
+export function addRecentHost(origin: string) {
+  const recentHosts = sanitizeRecentHosts([origin, ...usePrefs.getState().recentHosts]);
+  savePrefs({ recentHosts }, true);
+  usePrefs.setState({ recentHosts });
+}
+
+export function removeRecentHost(origin: string) {
+  const recentHosts = usePrefs.getState().recentHosts.filter((host) => host !== origin);
+  savePrefs({ recentHosts }, true);
+  usePrefs.setState({ recentHosts });
 }
 
 function normCwd(cwd: string | null | undefined) {

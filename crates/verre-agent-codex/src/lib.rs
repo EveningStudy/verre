@@ -237,12 +237,22 @@ impl Agent for CodexAgent {
     }
 
     async fn mentions(&self, cwd: &Path) -> Result<Vec<MentionTarget>> {
-        let result = self
-            .app()
-            .await?
-            .call("skills/list", json!({ "cwds": [cwd] }))
-            .await?;
-        Ok(mapping::skill_mentions(&result))
+        let app = self.app().await?;
+        let optional =
+            |method, params| tokio::time::timeout(Duration::from_secs(2), app.call(method, params));
+        let (skills, plugins, apps) = tokio::join!(
+            app.call("skills/list", json!({"cwds":[cwd]})),
+            optional(
+                "plugin/list",
+                json!({"cwds":[cwd],"marketplaceKinds":["local"],"forceRefetch":false})
+            ),
+            optional("app/installed", json!({"forceRefresh":false})),
+        );
+        let mut targets = mapping::skill_mentions(&skills?);
+        let plugins = plugins.ok().and_then(Result::ok).unwrap_or_default();
+        let apps = apps.ok().and_then(Result::ok).unwrap_or_default();
+        targets.extend(mapping::integration_mentions(&plugins, &apps));
+        Ok(targets)
     }
 
     async fn list(&self, cursor: Option<String>) -> Result<SessionPage> {

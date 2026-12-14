@@ -20,7 +20,7 @@ declare global {
   interface Window {
     __VERRE_DESKTOP__?: { platform?: string; chrome?: string; maximized?: boolean; fullscreen?: boolean; embeddedCore?: boolean };
     __TAURI_INTERNALS__?: {
-      invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+      invoke?: (cmd: string, args?: Record<string, unknown> | ArrayBuffer) => Promise<unknown>;
       transformCallback?: (callback: (event: { payload: unknown }) => void, once?: boolean) => number;
     };
   }
@@ -144,6 +144,10 @@ export async function setLaunchAtLogin(enabled: boolean): Promise<boolean> {
 }
 
 export function canPickSystemFolder() {
+  return state.chrome !== "web" && !!window.__TAURI_INTERNALS__?.invoke;
+}
+
+export function canOpenRemoteHost() {
   return state.chrome !== "web" && !!window.__TAURI_INTERNALS__?.invoke;
 }
 

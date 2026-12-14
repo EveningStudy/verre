@@ -206,6 +206,8 @@ pub struct MentionTarget {
 #[ts(export)]
 pub enum MentionKind {
     Skill,
+    Plugin,
+    App,
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -96,6 +96,7 @@ struct Timeline {
     /// `options` came from the agent's session, or were shown again when it ended, so they beat
     /// any cache.
     options_live: bool,
+    options_revision: u64,
     /// The session's latest options are not yet remembered for this thread.
     options_dirty: bool,
     /// What the thread showed before its session reported options that offer fewer, or the
@@ -426,15 +427,9 @@ impl Core {
             .content
             .iter()
             .find_map(|block| match block {
-                ContentBlock::Text { text } if !text.trim().is_empty() => Some(
-                    text.trim()
-                        .lines()
-                        .next()
-                        .unwrap()
-                        .chars()
-                        .take(100)
-                        .collect(),
-                ),
+                ContentBlock::Text { text } if !text.trim().is_empty() => {
+                    Some(verre_agent_api::prompt_title(text))
+                }
                 _ => None,
             })
             .unwrap_or_else(|| "New thread".into());
@@ -677,6 +672,34 @@ impl Thread {
         self.state.lock().unwrap().session.is_some()
     }
 
+    pub(crate) fn invalidate_idle_options(&self, core: &Core, agents: &BTreeSet<String>) {
+        let mut state = self.state.lock().unwrap();
+        if state.session.is_some()
+            || state.options_live
+            || !agents.contains(&state.summary.agent_id)
+        {
+            return;
+        }
+        if !state.options.is_empty() {
+            state.options.clear();
+            state.emit(
+                core,
+                ThreadEvent::Options {
+                    options: Vec::new(),
+                },
+            );
+        }
+        if !state.commands.is_empty() {
+            state.commands.clear();
+            state.emit(
+                core,
+                ThreadEvent::Commands {
+                    commands: Vec::new(),
+                },
+            );
+        }
+    }
+
     /// This thread's options came from its session during this run, so they beat any cache.
     pub(crate) fn options_reported(&self) -> bool {
         self.state.lock().unwrap().options_live
@@ -887,13 +910,24 @@ impl Thread {
         }
     }
 
-    pub(crate) fn items(&self, before: u64, limit: Option<u32>) -> ThreadItemsResult {
+    pub(crate) fn items(
+        &self,
+        before: u64,
+        after: Option<u64>,
+        limit: Option<u32>,
+    ) -> ThreadItemsResult {
         let mut state = self.state.lock().unwrap();
         state.last_access = Instant::now();
-        state.page(
-            state.items.partition_point(|item| item.ordinal < before),
-            limit,
-        )
+        let end = state.items.partition_point(|item| item.ordinal < before);
+        if let Some(after) = after {
+            let start = state.items[..end].partition_point(|item| item.ordinal <= after);
+            let stop = end.min(start + page_limit(limit, 200, 2000));
+            return ThreadItemsResult {
+                items: state.items[start..stop].to_vec(),
+                has_more: stop < end,
+            };
+        }
+        state.page(end, limit)
     }
 
     pub(crate) fn find(&self, query: &str) -> ThreadFindResult {
@@ -921,13 +955,23 @@ impl Thread {
                         ItemKind::AgentMessage { text, .. } => text.clone(),
                         _ => return None,
                     };
-                    Some((item.id.clone(), item.ordinal, text))
+                    Some((
+                        item.id.clone(),
+                        item.ordinal,
+                        text,
+                        matches!(item.kind, ItemKind::AgentMessage { .. }),
+                    ))
                 })
                 .collect()
         };
         let matches = messages
             .into_iter()
-            .filter_map(|(item_id, ordinal, text)| {
+            .filter_map(|(item_id, ordinal, text, markdown)| {
+                let text = if markdown {
+                    searchable_markdown(&text)
+                } else {
+                    text
+                };
                 let count = text.to_lowercase().matches(&needle).count();
                 (count > 0).then_some(ThreadFindMatch {
                     item_id,
@@ -1060,6 +1104,7 @@ impl Thread {
                 None
             }
             SessionEvent::Options(options) => {
+                state.options_revision += 1;
                 if state.options_live && state.options == options {
                     return true;
                 }
@@ -1204,6 +1249,7 @@ impl Thread {
             .await;
         if let Err(error) = &result {
             if change.is_none() && error.code == ErrorCode::NotResumable {
+                let _listing = self.listing.lock().unwrap();
                 let mut state = self.state.lock().unwrap();
                 state.summary.resumable = false;
                 state.changed(&core);
@@ -1479,7 +1525,10 @@ impl Thread {
             && (live || !agent.resume_option_at_launch(&params.option_id))
         {
             let session = self.attach(None).await?;
-            let generation = self.state.lock().unwrap().generation;
+            let (generation, revision) = {
+                let state = self.state.lock().unwrap();
+                (state.generation, state.options_revision)
+            };
             let result = core
                 .user_agent_call_on(&registry, &agent_id, || {
                     session.set_option(&params.option_id, &params.value)
@@ -1487,7 +1536,7 @@ impl Thread {
                 .await;
             match result {
                 Ok(options) => {
-                    {
+                    let returned = {
                         let _write = self.options_write.lock().unwrap();
                         Self::save_option(
                             &core,
@@ -1499,18 +1548,38 @@ impl Thread {
                         state
                             .unapplied_choices
                             .retain(|(id, _)| id != &params.option_id);
-                        if state.generation == generation
-                            && shows_model(&options, &params.option_id, &params.value)
-                        {
-                            state.vouched_options = Some((generation, options.clone()));
+                        if state.generation != generation || state.session.is_none() {
+                            return Ok(OptionsResult {
+                                options: state.options.clone(),
+                            });
                         }
-                    }
-                    if !self.handle(generation, SessionEvent::Options(options.clone())) {
-                        let options = self.state.lock().unwrap().options.clone();
-                        return Ok(OptionsResult { options });
-                    }
+                        let concurrent_update =
+                            state.options_revision != revision && state.options != options;
+                        let effective = if concurrent_update {
+                            state.options.clone()
+                        } else {
+                            options
+                        };
+                        if shows_model(&effective, &params.option_id, &params.value) {
+                            state.vouched_options = Some((generation, effective.clone()));
+                        }
+                        if !concurrent_update {
+                            let changed = state.options != effective;
+                            state.set_options(&effective);
+                            state.last_activity = Instant::now();
+                            if changed {
+                                state.emit(
+                                    &core,
+                                    ThreadEvent::Options {
+                                        options: effective.clone(),
+                                    },
+                                );
+                            }
+                        }
+                        effective
+                    };
                     self.remember_options(&core);
-                    return Ok(OptionsResult { options });
+                    return Ok(OptionsResult { options: returned });
                 }
                 Err(error) if agent.retry_option_on_resume(&params.option_id, &error) => {}
                 Err(error) => return Err(error),
@@ -2099,6 +2168,7 @@ impl Timeline {
             index_dirty: false,
             history_part: None,
             options_live: false,
+            options_revision: 0,
             options_dirty: false,
             options_before: None,
             vouched_options: None,
@@ -2746,6 +2816,27 @@ fn rollback_reload_error(error: AgentError) -> AgentError {
     )
 }
 
+fn searchable_markdown(text: &str) -> String {
+    use pulldown_cmark::{Event, Options, Parser, TagEnd};
+    let mut visible = String::with_capacity(text.len());
+    for event in Parser::new_ext(
+        text,
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
+    ) {
+        match event {
+            Event::Text(s) | Event::Code(s) | Event::Html(s) | Event::InlineHtml(s) => {
+                visible.push_str(&s)
+            }
+            Event::End(
+                TagEnd::Link | TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough,
+            ) => (),
+            Event::End(_) | Event::SoftBreak | Event::HardBreak | Event::Rule => visible.push('\n'),
+            _ => (),
+        }
+    }
+    visible
+}
+
 fn new_summary(
     agent_id: &str,
     native_id: &str,
@@ -3243,6 +3334,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn find_visible_text_and_page_both_directions() {
+        let body = searchable_markdown("a **bold** [label](https://hidden.test) and `x_y`");
+        assert!(body.contains("a bold label and x_y"));
+        assert!(!body.contains("hidden.test"));
+        let (_root, core) = test_core();
+        let mut state = Timeline::new(new_summary("fake", "test", "test".into(), None));
+        for i in 1..=10 {
+            state.item(user(&i.to_string(), None, "message"));
+        }
+        let thread = Thread::new(&core, state);
+        let older = thread.items(7, None, Some(2));
+        assert_eq!(older.items[0].ordinal, 5);
+        assert!(older.has_more);
+        let newer = thread.items(7, Some(2), Some(2));
+        assert_eq!(newer.items[0].ordinal, 3);
+        assert!(newer.has_more);
+        assert!(!thread.items(7, Some(4), Some(2)).has_more);
+        assert!(thread.items(7, Some(9), Some(2)).items.is_empty());
+    }
+
     fn test_core() -> (tempfile::TempDir, Arc<Core>) {
         let root = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(root.path().join(".verre"), root.path().into()).unwrap();
@@ -3606,5 +3718,154 @@ mod tests {
             SessionEvent::Options(options(&["model", "permissions"], "pro")),
         );
         assert_eq!(remembered(&core), ["model", "permissions"]);
+    }
+
+    #[tokio::test]
+    async fn set_option_vouches_when_adapter_emits_same_options_before_returning() {
+        struct OptionSession {
+            emitted: Mutex<Option<Vec<ConfigOption>>>,
+            returned: Vec<ConfigOption>,
+            thread: Mutex<Option<std::sync::Weak<Thread>>>,
+            generation: u64,
+        }
+        #[verre_agent_api::async_trait]
+        impl Session for OptionSession {
+            fn native_id(&self) -> &str {
+                "c1"
+            }
+            async fn send(&self, _: Vec<ContentBlock>) -> Result<()> {
+                Ok(())
+            }
+            async fn interrupt(&self) -> Result<()> {
+                Ok(())
+            }
+            async fn set_option(&self, _: &str, _: &str) -> Result<Vec<ConfigOption>> {
+                if let (Some(emitted), Some(thread)) = (
+                    self.emitted.lock().unwrap().take(),
+                    self.thread
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .and_then(std::sync::Weak::upgrade),
+                ) {
+                    thread.handle(self.generation, SessionEvent::Options(emitted));
+                }
+                Ok(self.returned.clone())
+            }
+            async fn respond(&self, _: &str, _: RequestResolution) -> Result<()> {
+                Ok(())
+            }
+            async fn detach(&self) {}
+            fn wire_log(&self) -> Arc<verre_agent_api::WireLog> {
+                Arc::new(verre_agent_api::WireLog::new(1024))
+            }
+        }
+
+        struct DummyAgent;
+        #[verre_agent_api::async_trait]
+        impl verre_agent_api::Agent for DummyAgent {
+            fn id(&self) -> &str {
+                "antigravity"
+            }
+            async fn info(&self) -> verre_proto::AgentInfo {
+                unreachable!()
+            }
+            async fn authenticate(&self, _: &str) -> Result<verre_proto::rpc::AuthenticateResult> {
+                unreachable!()
+            }
+            async fn options(
+                &self,
+                _: Option<&Path>,
+                _: &BTreeMap<String, String>,
+            ) -> Result<verre_agent_api::AgentOptions> {
+                unreachable!()
+            }
+            async fn list(&self, _: Option<String>) -> Result<verre_agent_api::SessionPage> {
+                unreachable!()
+            }
+            async fn read(&self, _: &str, _: Option<&Path>) -> Result<verre_agent_api::Transcript> {
+                unreachable!()
+            }
+            async fn start(
+                &self,
+                _: verre_agent_api::StartRequest,
+                _: verre_agent_api::EventSink,
+            ) -> Result<Arc<dyn Session>> {
+                unreachable!()
+            }
+            async fn attach(
+                &self,
+                _: &str,
+                _: Option<&Path>,
+                _: verre_agent_api::EventSink,
+            ) -> Result<Arc<dyn Session>> {
+                unreachable!()
+            }
+            async fn shutdown(&self) {}
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let registry = crate::registry::Registry::new([
+            Arc::new(DummyAgent) as Arc<dyn verre_agent_api::Agent>
+        ])
+        .unwrap();
+        let core = Core::new(home, registry);
+        core.store
+            .set_thread_options(
+                "antigravity:c1",
+                &options(&["model", "thought_level", "mode"], "pro"),
+            )
+            .unwrap();
+
+        // Case 1: Adapter emits the exact same reduced option list before set_option returns.
+        let switched = options(&["model", "mode"], "flash");
+        let session = Arc::new(OptionSession {
+            emitted: Mutex::new(Some(switched.clone())),
+            returned: switched.clone(),
+            thread: Mutex::new(None),
+            generation: 0,
+        });
+        let mut state = Timeline::new(new_summary("antigravity", "c1", "c1".into(), None));
+        state.session = Some(session.clone());
+        state.summary.live = true;
+        state.show_options(&options(&["model", "thought_level", "mode"], "pro"));
+        let thread = Arc::new(Thread::new(&core, state));
+        *session.thread.lock().unwrap() = Some(Arc::downgrade(&thread));
+        let result = thread
+            .set_option(ThreadSetOptionParams {
+                thread_id: "antigravity:c1".into(),
+                option_id: "model".into(),
+                value: "flash".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.options, switched);
+        assert_eq!(remembered(&core), ["model", "mode"]);
+
+        // Case 2: A newer concurrent event with different options wins over the stale return value.
+        let newer = options(&["model", "mode"], "pro");
+        let stale = options(&["model", "mode"], "flash");
+        let session2 = Arc::new(OptionSession {
+            emitted: Mutex::new(Some(newer.clone())),
+            returned: stale,
+            thread: Mutex::new(None),
+            generation: 0,
+        });
+        let mut state2 = Timeline::new(new_summary("antigravity", "c1", "c1".into(), None));
+        state2.session = Some(session2.clone());
+        state2.summary.live = true;
+        let thread2 = Arc::new(Thread::new(&core, state2));
+        *session2.thread.lock().unwrap() = Some(Arc::downgrade(&thread2));
+        let result2 = thread2
+            .set_option(ThreadSetOptionParams {
+                thread_id: "antigravity:c1".into(),
+                option_id: "model".into(),
+                value: "flash".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(result2.options, newer);
+        assert_eq!(thread2.state.lock().unwrap().options, newer);
     }
 }

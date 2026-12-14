@@ -226,6 +226,25 @@ impl Client {
         }
     }
 
+    pub(super) fn manages_host(&self, home: &Home) -> bool {
+        match self {
+            Self::Local { .. } => true,
+            Self::Remote {
+                id,
+                token_hash,
+                lan: false,
+                ..
+            } => home.read_state(|state| {
+                state.devices.get(id).is_some_and(|device| {
+                    !device.lan
+                        && device.details.manage_host
+                        && equal(&device.token_hash, token_hash)
+                })
+            }),
+            _ => false,
+        }
+    }
+
     pub(super) fn desktop(&self) -> Result<()> {
         if self.remote() {
             return Err(AgentError::new(
@@ -533,7 +552,7 @@ impl Auth {
         client.valid(state).then_some(client)
     }
 
-    pub(super) fn create_pairing(&self) -> Result<Pairing> {
+    pub(super) fn create_pairing(&self, manage_host: bool) -> Result<Pairing> {
         let mut remote = self.remote.write().unwrap();
         let address = remote
             .external
@@ -542,8 +561,12 @@ impl Auth {
             .or_else(|| remote.tailscale.serve_url.clone())
             .or_else(|| remote.lan_url())
             .ok_or_else(|| bad_request("Start a remote connection before pairing a device"))?;
-        let code = secret(4)?;
+        if manage_host && !address.starts_with("https://") {
+            return Err(bad_request("Host management requires HTTPS"));
+        }
+        let code = secret(if manage_host { 8 } else { 4 })?;
         let pairing = Pairing {
+            manage_host,
             url: Some(format!("{address}/#pair={code}")),
             code,
             expires_at: now() + PAIR_TTL,
@@ -626,6 +649,11 @@ impl Auth {
             token_hash: device_token_hash(&token),
             lan,
             details: RemoteDevice {
+                manage_host: !lan
+                    && remote
+                        .pairing
+                        .as_ref()
+                        .is_some_and(|pairing| pairing.manage_host),
                 id: id.clone(),
                 name: name.into(),
                 created_at: timestamp,
@@ -862,7 +890,7 @@ mod tests {
         auth.enable_remote_proxy("https://verre.example.test")
             .unwrap();
         let authority = "verre.example.test".parse().unwrap();
-        let code = auth.create_pairing().unwrap().code;
+        let code = auth.create_pairing(false).unwrap().code;
         let peer = |host| IpAddr::V4(Ipv4Addr::new(100, 64, 0, host));
         let pair = |code: &str, host| {
             auth.exchange(
@@ -885,7 +913,25 @@ mod tests {
             assert!(pair(&code, host).unwrap().is_none());
         }
         assert!(pair(&code, 100).unwrap().is_none());
-        let replacement = auth.create_pairing().unwrap().code;
-        assert!(pair(&replacement, 1).unwrap().is_some());
+        let replacement = auth.create_pairing(false).unwrap().code;
+        let session = pair(&replacement, 1).unwrap().unwrap();
+        let client = |session: &str, lan| {
+            let (id, token) = session.split_once('.').unwrap();
+            Client::Remote {
+                id: id.into(),
+                token_hash: device_token_hash(token),
+                authority: authority.clone(),
+                lan,
+            }
+        };
+        assert!(!client(&session, false).manages_host(&home));
+        let admin = auth.create_pairing(true).unwrap();
+        let trusted = pair(&admin.code, 1).unwrap().unwrap();
+        assert!(client(&trusted, false).manages_host(&home));
+        assert!(!client(&trusted, true).manages_host(&home));
+        let remote = client(&trusted, false);
+        assert!(remote.desktop().is_err());
+        home.change_state(|state| state.devices.clear()).unwrap();
+        assert!(!remote.manages_host(&home));
     }
 }

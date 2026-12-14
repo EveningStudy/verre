@@ -46,6 +46,10 @@ export class WsTransport implements Transport {
   start() {
     this.connect();
     window.addEventListener("online", () => this.checkConnection());
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted) this.checkConnection();
+    });
+    window.addEventListener("focus", () => this.checkConnection());
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") this.checkConnection();
     });

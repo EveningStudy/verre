@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { client, fetchWorkspacePdf } from "~/api/client";
 import type { WorkspaceFileResult } from "~/api/types";
 import { useT } from "~/i18n";
+import { saveBlob } from "~/lib/download";
 import { basename, formatBytes } from "~/lib/format";
 import { cn, copyText } from "~/lib/utils";
 import { actions, useIsLocalDesktop } from "~/state/store";
@@ -129,12 +130,10 @@ function PdfPreview({ cwd, path, name, local }: { cwd: string; path: string; nam
               size="sm"
               variant="outline"
               onClick={() => {
-                const link = document.createElement("a");
-                link.href = state.url;
-                link.download = name;
-                document.body.appendChild(link);
-                link.click();
-                link.remove();
+                const pdfName = /\.pdf$/i.test(name) ? name : `${name}.pdf`;
+                void fetch(state.url).then((response) => response.blob())
+                  .then((blob) => saveBlob(pdfName, blob))
+                  .catch((error) => toast.error(errorMessage(error)));
               }}
             >
               <DownloadIcon />

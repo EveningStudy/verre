@@ -39,6 +39,7 @@
 - **Zero footprint, clean exit.** Verre writes only inside `~/.verre` (`VERRE_HOME` overrides) and the folders you choose in **Settings → Storage**, reads other tools' stores read-only, leaves projects untouched, and terminates its managed child tree on exit. Remove the app and those folders to uninstall completely; if **Start at sign-in** is on, turn it off first.
 - **One sidebar across tools.** Browse local sessions from Verre, vendor desktop apps, and CLIs, search full transcripts across English and CJK, and jump straight into linked child sessions (such as Claude Code calling `codex exec`).
 - **Private remote access.** Pair a phone or browser over Tailscale Serve, your own HTTPS reverse proxy, or the local network, handle approvals on the move, and steer running turns.
+- **Use Verre on iPhone or Android.** On the host open **Settings → Remote access**, start Tailscale Serve or your HTTPS proxy and pair your phone. In Safari choose **Share → Add to Home Screen**. In Chrome choose **⋮ → Install app**. Open the icon and pair again if prompted, then enable **Notifications on this device**. A plain LAN connection supports browser access only. [Setup and permissions](docs/remote.md)
 
 ## Screenshots
 

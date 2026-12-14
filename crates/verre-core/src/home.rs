@@ -24,6 +24,7 @@ pub struct Home {
     user_home: PathBuf,
     settings: Mutex<Settings>,
     state: Mutex<State>,
+    recovery_lock: Mutex<()>,
     log_lock: Mutex<()>,
     _directory_lock: DirectoryLock,
 }
@@ -187,9 +188,38 @@ impl Home {
             user_home,
             settings: Mutex::new(settings),
             state: Mutex::new(state),
+            recovery_lock: Mutex::new(()),
             log_lock: Mutex::new(()),
             _directory_lock: directory_lock,
         })
+    }
+
+    pub fn desktop_recovery(
+        &self,
+        update: Option<serde_json::Value>,
+    ) -> Result<Option<serde_json::Value>> {
+        let _guard = self.recovery_lock.lock().unwrap();
+        let path = self.root.join("desktop-recovery.json");
+        if let Some(value) = update {
+            if !value.is_object() || value.to_string().len() > 512_000 {
+                return Err(internal("Invalid desktop recovery data"));
+            }
+            write(&path, &value)?;
+            Ok(None)
+        } else {
+            match read::<serde_json::Value>(&path) {
+                Ok(Some(value)) if value.is_object() => Ok(Some(value)),
+                Ok(Some(_)) => {
+                    self.log("Ignoring desktop-recovery.json with non-object root");
+                    Ok(None)
+                }
+                Ok(None) => Ok(None),
+                Err(error) => {
+                    self.log(&format!("Ignoring corrupt desktop-recovery.json: {error}"));
+                    Ok(None)
+                }
+            }
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -851,6 +881,7 @@ fn windows_uninstaller_recognises_everything_in_the_data_directory() {
     home.change_state(|_| ()).unwrap();
     home.update_settings(serde_json::json!({}), |_, _| Ok(()))
         .unwrap();
+    home.desktop_recovery(Some(serde_json::json!({}))).unwrap();
     home.log("line");
     home.create_scratch_dir("Quick question").unwrap();
     fs::create_dir_all(home.voice_root().unwrap()).unwrap();
@@ -869,6 +900,7 @@ fn windows_uninstaller_recognises_everything_in_the_data_directory() {
         "core.lock",
         "config.json",
         "state.json",
+        "desktop-recovery.json",
         "index.db",
         "logs",
         "raw",
@@ -880,4 +912,22 @@ fn windows_uninstaller_recognises_everything_in_the_data_directory() {
             "{expected} was not created"
         );
     }
+}
+
+#[test]
+fn desktop_recovery_handles_roundtrip_and_corrupt_file() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join(".verre");
+    let home = Home::open(root.clone(), parent.path().into()).unwrap();
+    assert_eq!(home.desktop_recovery(None).unwrap(), None);
+    let payload = serde_json::json!({ "threadId": "codex:t1", "drafts": { "codex:t1": { "text": "hello", "mentioned": [] } } });
+    home.desktop_recovery(Some(payload.clone())).unwrap();
+    assert_eq!(home.desktop_recovery(None).unwrap(), Some(payload));
+    assert!(home
+        .desktop_recovery(Some(serde_json::json!(["not", "an", "object"])))
+        .is_err());
+    fs::write(root.join("desktop-recovery.json"), "{corrupt").unwrap();
+    assert_eq!(home.desktop_recovery(None).unwrap(), None);
+    fs::write(root.join("desktop-recovery.json"), "[]").unwrap();
+    assert_eq!(home.desktop_recovery(None).unwrap(), None);
 }

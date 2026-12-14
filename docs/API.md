@@ -24,6 +24,8 @@ Supply a unique `clientMessageId` on `threads.start` and `threads.send`. IDs are
 
 Unknown fields must be ignored by both sides. Timestamps are milliseconds since the Unix epoch.
 
+`app.hello` includes `builtinAgentIds`, the host’s reserved adapter and preset IDs for custom agent settings.
+
 ## Methods
 
 | Method | Params | Result | Notes |
@@ -36,15 +38,15 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `agents.mentions` | `AgentMentionsParams` | `AgentMentionsResult` | Entries of the agent's own catalogue for the composer's `@` menu, such as Codex skills, when `capabilities.mentionTargets` is true. Each carries the text to insert, written in the agent's own syntax. The list is what the agent offers in that folder, including its user-level entries. Remote clients are limited to known project roots. |
 | `agents.options` | `AgentOptionsParams` | `AgentOptionsResult` | Options and slash commands for a new thread, from Verre's versioned cache of the native options. A response with `needsSession: true` may contain partial options. An explicit `prepare: true` refreshes the options and may prepare the session that the next start will use. |
 | `projects.list` | `Empty` | `ProjectsResult` | Includes hidden projects. Missing directories sort last. |
-| `projects.add` | `ProjectAddParams` | `Project` | Desktop client only. Adds a folder to Verre's list. |
+| `projects.add` | `ProjectAddParams` | `Project` | Local or HTTPS management device. Adds a folder to Verre's list. |
 | `projects.remove` | `ProjectAddParams` | `Empty` | Removes a manually added folder that no session points at; paired devices may call it, since it only narrows what they reach. Projects discovered from sessions can only be hidden. |
 | `projects.update` | `ProjectUpdateParams` | `Project` | Verre-local name, pin, hide. |
 | `threads.list` | `ThreadsListParams` | `ThreadsListResult` | Newest first, paged. Linked children appear when `includeChildren` is true or `parentId` is supplied. Automated/internal sessions (`internal: true`) are omitted unless `includeInternal` is true. |
 | `threads.active` | `{}` | `ThreadsListResult` | Running root threads, roots awaiting input, and attached roots with an unreviewed failure, independent of history filters and pagination. |
 | `threads.open` | `ThreadOpenParams` | `ThreadOpenResult` | Loads items and subscribes to `thread.event`. A detached thread also gets its cached options, commands and saved choices. |
 | `threads.close` | `ThreadIdParams` | `Empty` | Unsubscribes. Does not stop the agent. |
-| `threads.items` | `ThreadItemsParams` | `ThreadItemsResult` | Older page. |
-| `threads.find` | `ThreadFindParams` | `ThreadFindResult` | Literal, case-insensitive find over the user and agent messages of one thread, including history the client has not loaded yet. Returns the matching item IDs and ordinals, oldest first, with an occurrence count each. |
+| `threads.items` | `ThreadItemsParams` | `ThreadItemsResult` | Read backwards before `before`, or supply `after` to read forward between the two exclusive cursors. `hasMore` refers to the requested direction within the bounds. |
+| `threads.find` | `ThreadFindParams` | `ThreadFindResult` | Literal, case-insensitive find over plain user text and visible Markdown text of agent messages of one thread, including history the client has not loaded yet. Returns the matching item IDs and ordinals, oldest first, with an occurrence count each. |
 | `threads.turns` | `ThreadIdParams` | `ThreadTurnsResult` | Every user turn of one thread, oldest first, including history the client has not loaded yet: the user message ID and ordinal, the start of its text, and the start of the turn's last agent message. Feeds the turn rail and previous/next turn. |
 | `threads.start` | `ThreadStartParams` | `ThreadResult` | Creates the native session, sends the first message, subscribes. |
 | `threads.fork` | `ThreadForkParams` | `ThreadResult` | Forks an idle native session and subscribes to the new one. The new session reports its own effective options. A checkpoint requires native support. |
@@ -78,12 +80,12 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `app.checkUpdate` | `Empty` | `UpdateCheckResult` | Checks for newer Verre desktop releases (signed Tauri manifest or GitHub Releases). |
 | `app.installUpdate` | `UpdateInstallParams` | `UpdateInstallResult` | Desktop local client only. Fails with `background_work` if sessions or background work are active unless `force` is `true`. Installs a signed desktop update with `update.progress` events and restarts, or opens the release page. |
 | `settings.get` | `Empty` | `Settings` | |
-| `settings.update` | `SettingsUpdateParams` | `Settings` | Desktop client only. |
+| `settings.update` | `SettingsUpdateParams` | `Settings` | Local. HTTPS management devices may patch only agent enabled flags, notifications and idle release minutes. |
 | `prefs.get` | `Empty` | `Prefs` | UI preferences of the calling device, stored by the core so they survive a WebView without persistent storage. |
 | `prefs.set` | `Prefs` | `Empty` | |
 | `remote.status` | `Empty` | `RemoteStatus` | A remote client sees its own device. Only local clients see the pending pairing expiry. |
 | `remote.set` | `RemoteSetParams` | `RemoteStatus` | Local client only. Enable with exactly one of `tailscaleServe: true`, `externalUrl` set to an HTTPS origin, or `lan: true` (plain HTTP on the private LAN address, reported as `lanUrl`). Disable with `enabled: false`. The last method started this way is kept in `state.json` for `remoteResume`. |
-| `remote.createPairing` | `Empty` | `Pairing` | Desktop client only. |
+| `remote.createPairing` | `PairingParams` | `Pairing` | Local only. `manageHost` defaults to false and requires HTTPS. The grant is bound to the one-use code. `app.hello` and device listings report `manageHost`. |
 | `remote.revokeDevice` | `RemoteRevokeParams` | `RemoteStatus` | Remote clients can revoke their own device. |
 | `voice.warmup` | `Empty` | `Empty` | Preloads the configured local voice model in memory when recording begins. |
 | `voice.cleanup` | `VoiceCleanupParams` | `VoiceCleanupResult` | Sends a transcript to the chat endpoint in `voice.cleanupUrl` and returns the corrected text. Returns the input unchanged when no endpoint is set or the reply does not look like a corrected copy. Clients call it when `VoiceStatus.cleanup` is true. |

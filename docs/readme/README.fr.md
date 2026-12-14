@@ -39,6 +39,7 @@
 - **Zéro trace, sortie propre.** Verre écrit uniquement dans `~/.verre` (`VERRE_HOME` permet de changer ce dossier) et dans les dossiers choisis dans **Paramètres → Stockage**, lit les autres bases en lecture seule, laisse vos projets intacts et ferme toute son arborescence de sous-processus à la sortie. Supprimer l’app et ces dossiers suffit pour tout désinstaller ; si **Démarrer à l’ouverture de session** est activé, désactivez-le d’abord.
 - **Une barre latérale unifiée.** Parcourez les sessions locales issues de Verre, des apps officielles et des CLI, recherchez en anglais et CJC, et ouvrez directement les sous-sessions liées (par exemple quand Claude Code lance `codex exec`).
 - **Accès distant privé.** Associez un téléphone ou un navigateur via Tailscale Serve, votre propre proxy inverse HTTPS ou le réseau local, approuvez des actions à distance et intervenez en cours de tour.
+- **Sur iPhone ou Android.** Dans les réglages d’accès à distance de l’hôte, activez Tailscale Serve ou un proxy HTTPS et associez le téléphone. Dans Safari, choisissez Partager → Sur l’écran d’accueil. Dans Chrome, sélectionnez Installer l’application. Ouvrez l’icône, refaites l’association si nécessaire et activez les notifications de cet appareil. En HTTP local, seul le navigateur est disponible. [Connexion et droits](../remote.md)
 
 ## Captures d’écran
 
