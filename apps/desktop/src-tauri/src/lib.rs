@@ -125,6 +125,10 @@ pub fn run() -> Result<()> {
             let tag = tag.as_deref();
             #[cfg(not(target_os = "macos"))]
             app.manage(InstanceTag(tag.map(str::to_owned)));
+            #[cfg(not(target_os = "macos"))]
+            if let Some(dir) = verre_home(app.handle()).filter(|_| tag.is_none()) {
+                std::thread::spawn(move || remove_stale_instances(&dir.join("webview-instances")));
+            }
             let handle_app = app.handle().clone();
             let core = tauri::async_runtime::block_on(crate::core::start());
             let (language_rx, lang) = match core {
@@ -442,6 +446,8 @@ fn window_builder<'app>(
     {
         builder.incognito(true)
     }
+    #[cfg(target_os = "windows")]
+    let builder = builder.additional_browser_args(BROWSER_ARGS);
     #[cfg(not(target_os = "macos"))]
     {
         if let Some(data) = webview_data_dir(app, tag) {
@@ -449,6 +455,56 @@ fn window_builder<'app>(
         }
         builder
     }
+}
+
+/// wry's defaults plus a bounded HTTP cache: the page itself comes from the core, so the cache
+/// would otherwise grow with nothing to gain. Every window sharing a profile needs the same
+/// arguments.
+#[cfg(target_os = "windows")]
+pub(crate) const BROWSER_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disk-cache-size=16777216";
+
+/// Removes the window profiles of side-by-side builds and `--new-instance` windows that nobody
+/// opened for two weeks. A profile still in use keeps its lock file and is left alone.
+#[cfg(not(target_os = "macos"))]
+fn remove_stale_instances(dir: &std::path::Path) {
+    const STALE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir())
+            || last_change(&path).is_none_or(|at| at.elapsed().is_ok_and(|age| age < STALE))
+        {
+            continue;
+        }
+        match std::fs::remove_file(path.join("EBWebView").join("lockfile")) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => continue,
+            _ => {}
+        }
+        let _ = std::fs::remove_dir_all(&path);
+    }
+}
+
+/// When a file in `dir` last changed, or the folder itself when it holds none.
+#[cfg(not(target_os = "macos"))]
+fn last_change(dir: &std::path::Path) -> Option<std::time::SystemTime> {
+    let mut newest = None;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        for entry in std::fs::read_dir(&current).into_iter().flatten().flatten() {
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if metadata.is_dir() {
+                stack.push(entry.path());
+            } else {
+                newest = newest.max(metadata.modified().ok());
+            }
+        }
+    }
+    newest.or_else(|| std::fs::symlink_metadata(dir).ok()?.modified().ok())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -910,6 +966,44 @@ pub(crate) fn open_external(app: &AppHandle, url: &Url) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn unused_window_profiles_go_after_two_weeks() {
+        let root = tempfile_dir();
+        let instances = root.join("webview-instances");
+        let profile = |name: &str, days: u64| {
+            let dir = instances.join(name).join("EBWebView").join("Default");
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = std::fs::File::create(dir.join("Cache")).unwrap();
+            file.set_modified(
+                std::time::SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60),
+            )
+            .unwrap();
+        };
+        profile("old-build", 20);
+        profile("recent-build", 3);
+        std::fs::write(instances.join("note.txt"), "kept").unwrap();
+        remove_stale_instances(&instances);
+        assert!(!instances.join("old-build").exists());
+        assert!(instances.join("recent-build").exists());
+        assert!(instances.join("note.txt").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn tempfile_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "verre-desktop-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn instance_tags_and_titles_distinguish_parallel_builds() {

@@ -132,6 +132,8 @@ pub async fn open_host(window: WebviewWindow, address: String) -> Result<(), Str
         .inner_size(1100.0, 780.0)
         .min_inner_size(480.0, 520.0)
         .center();
+    #[cfg(target_os = "windows")]
+    let builder = builder.additional_browser_args(super::BROWSER_ARGS);
     #[cfg(not(target_os = "macos"))]
     let builder = {
         let tag = app
