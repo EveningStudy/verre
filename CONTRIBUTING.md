@@ -32,9 +32,10 @@ Every change must keep the rules in `AGENTS.md`. In short:
 
 1. **Zero injection** — what the user typed reaches the agent unchanged. No
    added prompts, instructions, tools, MCP servers, or settings.
-2. **Zero footprint** — Verre writes its own data only under `~/.verre`, opens
-   other agents' stores read-only, and never silently writes hidden files into
-   workspaces.
+2. **Native data sovereignty** — Verre writes its own data only under
+   `~/.verre`, opens other agents' stores read-only, and never silently writes
+   hidden files into workspaces. A rename or delete the user asks for goes
+   through the agent's own interface, never through its files.
 3. **Native runtimes only** — run the official agent binaries installed on the
    machine. Never download an agent binary, never read or store credentials.
 4. **No orphans** — every managed agent process dies when Verre exits, and
@@ -45,6 +46,10 @@ Every change must keep the rules in `AGENTS.md`. In short:
    every agent; native protocol capabilities surface through unified slots.
 7. **Progressive disclosure** — primary canvas focuses on user intent, pending
    actions, and final answers; secondary details stay collapsed or in drawers.
+8. **Bounded, visible data** — everything Verre stores has a limit or a cleanup
+   trigger and shows up in Settings → Storage; user work files are never removed.
+9. **No silent failure** — failed reads, an unavailable index, drafts that cannot
+   be kept and unrecognised commands are shown, not hidden.
 
 ## Tests with live agents
 

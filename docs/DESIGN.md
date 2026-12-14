@@ -6,7 +6,7 @@ Verre is a thin, calm, glass-like window over native coding agents. Features are
 
 When two goals pull in opposite directions, resolve them in this strict order:
 
-1. **Verre's product philosophy (`AGENTS.md`):** zero injection, zero footprint (strict read-only on other tools' stores; no silent workspace files), native runtimes only, no orphans, light in both runtime and scope, capability-driven equality across agents, and progressive disclosure. Nothing overrides this.
+1. **Verre's product philosophy (`AGENTS.md`):** zero injection, native data sovereignty (strict read-only on other tools' stores; user-requested session management only through the agent's own interface; no silent workspace files), native runtimes only, no orphans, light in both runtime and scope, capability-driven equality across agents, progressive disclosure, bounded and visible data, and no silent failure. Nothing overrides this.
 2. **T3 Code as the concrete UI/UX baseline:** for how controls look, where buttons live, how layouts respond to width, and how settings are grouped, follow T3 Code rather than inventing ad-hoc patterns.
 3. **The specific feature request:** fit it cleanly into (1) and (2). If it cannot fit cleanly, stop and propose a simpler shape before writing code.
 
