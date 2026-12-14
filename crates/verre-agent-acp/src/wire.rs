@@ -143,6 +143,16 @@ impl Connection {
         self.dispatch.lock().unwrap().sessions.remove(id);
     }
 
+    /// Whether a session the agent opened in this process is still in use in Verre.
+    pub fn has_sessions(&self) -> bool {
+        self.dispatch
+            .lock()
+            .unwrap()
+            .sessions
+            .values()
+            .any(|session| session.strong_count() > 0)
+    }
+
     pub fn session(&self, id: &str) -> Option<Arc<AcpSession>> {
         self.dispatch
             .lock()

@@ -228,6 +228,10 @@ impl Agent for Antigravity {
         self.acp.attach(native_id, cwd, sink).await
     }
 
+    async fn delete(&self, native_id: &str, cwd: Option<&Path>) -> Result<()> {
+        self.acp.delete(native_id, cwd).await
+    }
+
     async fn shutdown(&self) {
         self.acp.shutdown().await;
     }

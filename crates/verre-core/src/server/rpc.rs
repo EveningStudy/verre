@@ -389,18 +389,24 @@ async fn call(
                 .await?;
             empty()
         }
-        "projects.archiveThreads" => {
-            let params = parse(params)?;
-            let core = state.core.clone();
-            output(
-                tokio::task::spawn_blocking(move || core.archive_project_threads(params))
-                    .await
-                    .map_err(internal)??,
-            )
-        }
+        "projects.archiveThreads" => output(
+            core.archive_project_threads_everywhere(parse(params)?)
+                .await?,
+        ),
         "threads.update" => output(ThreadResult {
-            thread: core.update_thread(parse(params)?)?,
+            thread: core.update_thread_everywhere(parse(params)?).await?,
         }),
+        "threads.delete" => {
+            if !client.manages_host(&core.home) {
+                return Err(AgentError::new(
+                    ErrorCode::Unauthorized,
+                    "Only this computer or a device that manages it can delete sessions",
+                ));
+            }
+            let params: ThreadDeleteParams = parse(params)?;
+            core.delete_thread(&params.thread_id).await?;
+            empty()
+        }
         "threads.acknowledgeFailure" => output(ThreadResult {
             thread: core.acknowledge_failure(parse(params)?)?,
         }),

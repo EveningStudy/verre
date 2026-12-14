@@ -1827,6 +1827,19 @@ export const actions = {
     }
   },
 
+  /** Permanently deletes the session through its agent's own interface. */
+  async deleteThread(threadId: string): Promise<boolean> {
+    try {
+      await client().request("threads.delete", { threadId });
+    } catch (error) {
+      toast.error(errorMessage(error));
+      return false;
+    }
+    const route = get().route;
+    if (route.view === "thread" && route.threadId === threadId) actions.navigate({ view: "empty" }, true);
+    return true;
+  },
+
   async acknowledgeFailure(threadId: string, failureId: string) {
     try {
       const { thread } = await client().request("threads.acknowledgeFailure", { threadId, failureId });

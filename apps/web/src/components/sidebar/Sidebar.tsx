@@ -27,6 +27,7 @@ import {
   SettingsIcon,
   SquarePenIcon,
   SquareTerminalIcon,
+  Trash2Icon,
   UnplugIcon,
   XIcon,
 } from "lucide-react";
@@ -34,6 +35,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRe
 import type { AppInfo, Project, ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { normalizePathKey as normalize, relativeTime } from "~/lib/format";
+import { managementOf, resumeCommand } from "~/lib/sessionManagement";
 import { ariaShortcut, formatShortcut, useBinding } from "~/lib/keyboard";
 import { cn, copyText } from "~/lib/utils";
 import { RpcFailure } from "~/api/protocol";
@@ -42,6 +44,7 @@ import { actions, compareActive, hasUnseenFailure, hiddenProjectKeys, isActiveRo
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { UsageOverviewButton } from "../chat/RateLimits";
+import { DeleteThreadDialog } from "../DeleteThreadDialog";
 import { FolderBrowser } from "../FolderBrowser";
 import { useNow } from "../hooks";
 import { ProjectMonogram } from "../ProjectMonogram";
@@ -57,6 +60,7 @@ import {
   MenuCheckboxItem,
   MenuGroupLabel,
   MenuItem,
+  MenuItemHint,
   MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
@@ -173,6 +177,16 @@ function byPinThenRecent(a: ThreadSummary, b: ThreadSummary) {
 }
 
 const RenameContext = createContext<(thread: ThreadSummary) => void>(() => undefined);
+const DeleteContext = createContext<(thread: ThreadSummary) => void>(() => undefined);
+
+/** Hands the session to its agent's own command line: Verre lets go of it first, so only one of
+ * them writes the session, then the terminal opens in its folder with the command copied. */
+async function continueInTerminal(thread: ThreadSummary, command: string, cwd: string, t: ReturnType<typeof useT>) {
+  if (thread.live && !(await actions.detach(thread.id))) return;
+  const copied = await copyText(command);
+  await actions.openExternal(cwd, "terminal");
+  toast.info(copied ? t("thread.resumeCopied") : command);
+}
 
 function toggleThreadArchive(thread: ThreadSummary, t: ReturnType<typeof useT>) {
   const next = !thread.archived;
@@ -198,10 +212,16 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
   const local = useIsLocalDesktop();
   const app = useStore((s) => s.app);
   const rename = useContext(RenameContext);
+  const remove = useContext(DeleteContext);
   const cwd = thread.cwd?.trim() ? thread.cwd : null;
   const projects = useStore((s) => s.projects);
+  const agents = useStore((s) => s.agents);
+  const canManageHost = useCanManageHost();
   const quick = isQuickChatFolder(cwd, projects, app);
   const failureId = hasUnseenFailure(thread) ? thread.unseenFailureId : null;
+  const management = managementOf(agents, thread.agentId);
+  const resume = thread.resumable ? resumeCommand(management, thread.nativeId) : null;
+  const agentName = agents.find((agent) => agent.id === thread.agentId)?.name ?? thread.agentId;
   return (
     <>
       {failureId ? (
@@ -237,6 +257,12 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
               {t("open.folder")}
             </MenuItem>
           ) : null}
+          {local && resume ? (
+            <MenuItem onClick={() => void continueInTerminal(thread, resume, cwd, t)}>
+              <SquareTerminalIcon />
+              {t("thread.continueInTerminal")}
+            </MenuItem>
+          ) : null}
         </>
       ) : null}
       <MenuSeparator />
@@ -244,6 +270,12 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
         <CopyIcon />
         {t("thread.copyId")}
       </MenuItem>
+      {resume && !local ? (
+        <MenuItem onClick={() => copy(resume, t)}>
+          <SquareTerminalIcon />
+          {t("thread.copyResume")}
+        </MenuItem>
+      ) : null}
       {cwd ? (
         <MenuItem onClick={() => copy(cwd, t)}>
           <CopyIcon />
@@ -264,6 +296,18 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
           <UnplugIcon />
           {t("thread.detach")}
         </MenuItem>
+      ) : null}
+      {canManageHost ? (
+        <>
+          <MenuSeparator />
+          <MenuItem destructive disabled={!management.delete} onClick={() => remove(thread)}>
+            <Trash2Icon />
+            <span className="flex min-w-0 flex-col">
+              <span className="truncate">{t("thread.delete")}</span>
+              {!management.delete ? <MenuItemHint>{t("thread.deleteUnsupported", { agent: agentName })}</MenuItemHint> : null}
+            </span>
+          </MenuItem>
+        </>
       ) : null}
     </>
   );
@@ -1052,6 +1096,7 @@ export function SidebarContent() {
   const scope = usePrefs((s) => s.sidebarScope);
   const minute = Math.floor(now / 60_000);
   const [renaming, setRenaming] = useState<ThreadSummary | null>(null);
+  const [deleting, setDeleting] = useState<ThreadSummary | null>(null);
 
   const filtering = filters.agentIds.length > 0 || filters.sources.length > 0;
   const scoped = scope === "verre";
@@ -1433,6 +1478,7 @@ export function SidebarContent() {
 
   return (
     <RenameContext value={setRenaming}>
+      <DeleteContext value={setDeleting}>
       <div className="flex h-full min-h-0 flex-col select-none">
         <div {...drag} className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 ps-4 pe-2", chromeClass)}>
           {brand ? (
@@ -1544,8 +1590,16 @@ export function SidebarContent() {
         </footer>
       </div>
       {renaming ? (
-        <RenameDialog open onOpenChange={(open) => !open && setRenaming(null)} threadId={renaming.id} title={renaming.title} />
+        <RenameDialog
+          open
+          onOpenChange={(open) => !open && setRenaming(null)}
+          threadId={renaming.id}
+          agentId={renaming.agentId}
+          title={renaming.title}
+        />
       ) : null}
+      {deleting ? <DeleteThreadDialog thread={deleting} onOpenChange={(open) => !open && setDeleting(null)} /> : null}
+      </DeleteContext>
     </RenameContext>
   );
 }

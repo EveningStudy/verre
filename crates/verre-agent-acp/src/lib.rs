@@ -18,10 +18,12 @@ use verre_proto::{
     ConfigChoice, ConfigOption,
 };
 
+pub use commands::DeleteCommand;
 pub use mapping::ensure_antigravity_turbo_option;
 pub use quota::QuotaCommand;
 pub use verre_agent_api::process::SpawnSpec;
 
+mod commands;
 mod devin_history;
 mod interaction;
 mod kiro_history;
@@ -49,6 +51,11 @@ pub struct AcpAgent {
     refused: Mutex<HashSet<String>>,
     previous_method: Option<Arc<Mutex<Option<String>>>>,
     quota: Option<Arc<quota::QuotaReader>>,
+    delete_command: Option<DeleteCommand>,
+    resume_command: Option<Vec<String>>,
+    /// Unused sessions Verre opened to read options, deleted with `delete_command` once the
+    /// agent process that holds them has stopped.
+    unused: Arc<Mutex<Vec<String>>>,
 }
 
 struct Runtime {
@@ -57,6 +64,7 @@ struct Runtime {
     methods: Vec<AuthMethod>,
     prepared: Mutex<Option<(Instant, Arc<AcpSession>)>>,
     auth_probe: OnceCell<()>,
+    unused: Option<Arc<Mutex<Vec<String>>>>,
 }
 
 const PREPARED_TTL: Duration = Duration::from_secs(60);
@@ -98,12 +106,17 @@ impl AcpAgent {
             resumes: Mutex::new(None),
             refused: Mutex::default(),
             quota: None,
+            delete_command: None,
+            resume_command: None,
+            unused: Arc::default(),
         }
     }
 
     pub fn antigravity() -> Self {
         Self::new("antigravity", "Antigravity", standard_spec("agy"))
             .with_quota(QuotaCommand::ANTIGRAVITY)
+            .with_delete_command(DeleteCommand::ANTIGRAVITY)
+            .with_resume_command(&["agy", "--conversation", "{id}"])
     }
 
     pub fn devin() -> Self {
@@ -122,6 +135,40 @@ impl AcpAgent {
     pub fn with_quota(mut self, command: QuotaCommand) -> Self {
         self.quota = Some(quota::QuotaReader::new(command));
         self
+    }
+
+    /// The agent deletes sessions with its own command; its ACP server offers no delete.
+    pub fn with_delete_command(mut self, command: DeleteCommand) -> Self {
+        self.delete_command = Some(command);
+        self
+    }
+
+    /// The agent's own command that resumes a session in a terminal; `{id}` is the session ID.
+    pub fn with_resume_command(mut self, command: &[&str]) -> Self {
+        self.resume_command = Some(command.iter().map(|part| (*part).to_owned()).collect());
+        self
+    }
+
+    fn session_management(&self, caps: Option<&Capabilities>) -> verre_proto::SessionManagement {
+        verre_proto::SessionManagement {
+            delete: self.delete_command.is_some() || caps.is_some_and(|caps| caps.delete),
+            resume_command: self.resume_command.clone(),
+            ..Default::default()
+        }
+    }
+
+    /// Deletes the unused sessions Verre opened to read options. Their agent process has stopped.
+    async fn delete_unused(&self) {
+        let Some(command) = self.delete_command else {
+            return;
+        };
+        let ids = std::mem::take(&mut *self.unused.lock().unwrap());
+        let Ok(spec) = self.resolved_spec() else {
+            return;
+        };
+        if command.run(&spec, &ids).await.is_err() {
+            self.unused.lock().unwrap().extend(ids);
+        }
     }
 
     pub async fn wire_log(&self) -> Option<Arc<WireLog>> {
@@ -181,6 +228,10 @@ impl AcpAgent {
             connection,
             prepared: Mutex::new(None),
             auth_probe: OnceCell::new(),
+            unused: self
+                .delete_command
+                .is_some()
+                .then(|| Arc::clone(&self.unused)),
             capabilities: Capabilities {
                 image: agent["promptCapabilities"]["image"]
                     .as_bool()
@@ -500,6 +551,8 @@ impl Runtime {
             let _ = self
                 .call("session/delete", json!({ "sessionId": session.id }))
                 .await;
+        } else if let Some(unused) = &self.unused {
+            unused.lock().unwrap().push(session.id.clone());
         }
     }
 
@@ -544,6 +597,7 @@ impl Agent for AcpAgent {
             capabilities: AgentCapabilities {
                 mid_turn_input: self.steering,
                 history_edit: self.history_edit_capabilities(),
+                session_management: self.session_management(None),
                 ..AgentCapabilities::default()
             },
             error: (!installed)
@@ -619,6 +673,7 @@ impl Agent for AcpAgent {
                     history_edit: self.history_edit_capabilities(),
                     side_question: false,
                     mention_targets: false,
+                    session_management: self.session_management(Some(caps)),
                 };
                 info.auth.methods.clone_from(&runtime.methods);
                 if self.id != "devin"
@@ -1025,6 +1080,42 @@ impl Agent for AcpAgent {
             }
             runtime.connection.stop().await;
         }
+        drop(current);
+        self.delete_unused().await;
+    }
+
+    async fn delete(&self, native_id: &str, cwd: Option<&Path>) -> Result<()> {
+        if let Some(command) = self.delete_command {
+            let runtime = self.runtime.lock().await.clone();
+            if let Some(runtime) = runtime.filter(|runtime| runtime.connection.alive()) {
+                let idle = {
+                    let _lifecycle = runtime.connection.lifecycle.lock().await;
+                    let prepared = runtime.prepared.lock().unwrap().take();
+                    if let Some((_, session)) = prepared {
+                        runtime.discard_prepared(session).await;
+                    }
+                    !runtime.connection.has_sessions()
+                };
+                if idle {
+                    self.shutdown().await;
+                }
+            }
+            return command
+                .run(&self.resolved_spec()?, &[native_id.to_owned()])
+                .await;
+        }
+        let runtime = self.runtime(cwd).await?;
+        if !runtime.capabilities.delete {
+            return Err(AgentError::new(
+                ErrorCode::BadRequest,
+                "This agent has no way to delete a session",
+            ));
+        }
+        runtime.close_session(native_id).await;
+        runtime
+            .call("session/delete", json!({ "sessionId": native_id }))
+            .await
+            .map(|_| ())
     }
 
     async fn maintain(&self) {

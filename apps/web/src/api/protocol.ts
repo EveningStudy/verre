@@ -43,6 +43,7 @@ import type { StorageSetParams } from "./bindings/StorageSetParams";
 import type { StorageStatus } from "./bindings/StorageStatus";
 import type { ThreadAcknowledgeFailureParams } from "./bindings/ThreadAcknowledgeFailureParams";
 import type { ThreadForkParams } from "./bindings/ThreadForkParams";
+import type { ThreadDeleteParams } from "./bindings/ThreadDeleteParams";
 import type { ThreadDetachParams } from "./bindings/ThreadDetachParams";
 import type { ThreadIdParams } from "./bindings/ThreadIdParams";
 import type { ThreadTurnsResult } from "./bindings/ThreadTurnsResult";
@@ -113,6 +114,7 @@ export interface Methods {
   "threads.update": [ThreadUpdateParams, ThreadResult];
   "threads.acknowledgeFailure": [ThreadAcknowledgeFailureParams, ThreadResult];
   "threads.detach": [ThreadDetachParams, Empty];
+  "threads.delete": [ThreadDeleteParams, Empty];
   "threads.raw": [ThreadRawParams, ThreadRawResult];
   "threads.rollback": [ThreadRollbackParams, ThreadOpenResult];
   "threads.rewindFiles": [ThreadRewindFilesParams, RewindFilesResult];

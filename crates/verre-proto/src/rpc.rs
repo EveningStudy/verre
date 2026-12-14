@@ -635,6 +635,13 @@ pub struct ThreadUpdateParams {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
+pub struct ThreadDeleteParams {
+    pub thread_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
 pub struct ThreadAcknowledgeFailureParams {
     pub thread_id: String,
     pub failure_id: String,
@@ -1250,6 +1257,10 @@ pub struct Settings {
     pub notifications_enabled: bool,
     pub notifications: NotificationSettings,
     pub voice: VoiceSettings,
+    /// After the first turn of a session that has no name, ask agents that can
+    /// (`SessionManagement.autoTitle`) for a short title and save it as the session's own name.
+    /// Each title is one extra model request on the user's account, so it is off by default.
+    pub auto_title: bool,
 }
 
 impl Default for Settings {
@@ -1265,6 +1276,7 @@ impl Default for Settings {
             notifications_enabled: true,
             notifications: NotificationSettings::default(),
             voice: VoiceSettings::default(),
+            auto_title: false,
         }
     }
 }

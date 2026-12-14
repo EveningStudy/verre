@@ -527,7 +527,79 @@ pub trait Agent: Send + Sync + 'static {
             "Agent does not support conversation rollback",
         ))
     }
+    /// Renames a stored session in the agent's own records, the way the agent's own rename does.
+    /// Unless `manages_attached_sessions`, the session is not attached in Verre.
+    async fn rename(&self, _native_id: &str, _cwd: Option<&Path>, _title: &str) -> Result<()> {
+        Err(AgentError::new(
+            ErrorCode::BadRequest,
+            "This agent has no rename of its own",
+        ))
+    }
+    /// Archives or restores a stored session in the agent's own records. Unless
+    /// `manages_attached_sessions`, the session is not attached in Verre.
+    async fn set_archived(
+        &self,
+        _native_id: &str,
+        _cwd: Option<&Path>,
+        _archived: bool,
+    ) -> Result<()> {
+        Err(AgentError::new(
+            ErrorCode::BadRequest,
+            "This agent has no archive of its own",
+        ))
+    }
+    /// Whether `rename` and `set_archived` also work while the session is attached in Verre, so
+    /// the core need not release it first.
+    fn manages_attached_sessions(&self) -> bool {
+        false
+    }
+    /// Permanently deletes a stored session through the agent's own interface. The session is
+    /// not attached in Verre.
+    async fn delete(&self, _native_id: &str, _cwd: Option<&Path>) -> Result<()> {
+        Err(AgentError::new(
+            ErrorCode::BadRequest,
+            "This agent has no way to delete a session",
+        ))
+    }
+    /// Asks the agent, in a side request that does not enter the conversation, for a short title
+    /// of the attached session's conversation so far.
+    async fn suggest_title(&self, _native_id: &str) -> Result<String> {
+        Err(AgentError::new(
+            ErrorCode::BadRequest,
+            "This agent cannot suggest a title",
+        ))
+    }
     async fn shutdown(&self);
+}
+
+/// The first line of a suggested title, without quotes, a `Title:` label or trailing full stop,
+/// and at most 80 characters. `None` when nothing is left.
+pub fn clean_title(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let line = line
+        .strip_prefix("Title:")
+        .or_else(|| line.strip_prefix("title:"))
+        .unwrap_or(line)
+        .trim();
+    let mut line = line;
+    loop {
+        let next = line
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*' | '“' | '”' | '「' | '」'))
+            .trim_end_matches(['.', '。'])
+            .trim();
+        if next == line {
+            break;
+        }
+        line = next;
+    }
+    let title: String = line
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(80)
+        .collect();
+    (!title.is_empty()).then_some(title)
 }
 
 #[async_trait]
@@ -570,4 +642,23 @@ pub trait Session: Send + Sync + 'static {
     fn background_processes(&self) -> usize {
         0
     }
+}
+
+#[cfg(test)]
+#[test]
+fn suggested_titles_keep_one_plain_line() {
+    assert_eq!(
+        clean_title("\n  \"Fix the login flow.\"\nExtra").as_deref(),
+        Some("Fix the login flow")
+    );
+    assert_eq!(
+        clean_title("Title: **Refactor   storage**").as_deref(),
+        Some("Refactor storage")
+    );
+    assert_eq!(clean_title("「修复登录」。").as_deref(), Some("修复登录"));
+    assert_eq!(clean_title(" \n\"\" ").as_deref(), None);
+    assert_eq!(
+        clean_title(&"word ".repeat(40)).unwrap().chars().count(),
+        80
+    );
 }

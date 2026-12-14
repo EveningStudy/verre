@@ -104,6 +104,10 @@ pub(crate) struct Device {
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(crate) struct ThreadOverlay {
     pub title: Option<String>,
+    /// The agent's own title when `title` was given. A different one later means the session
+    /// was renamed in the agent's own app, and that name wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_base: Option<String>,
     pub archived: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<i64>,

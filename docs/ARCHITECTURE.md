@@ -139,6 +139,22 @@ Asking an agent for its sessions can launch it, and agents write their own logs 
 
 Historical `TurnEnd` items carry completion metadata supported by the source. A generic ACP replay can infer a boundary when a settled answer is followed by the next user input. Native completion events can also close the final turn. Timestamps, elapsed time and token usage are optional.
 
+### Session management
+
+Renaming, archiving and deleting go through each agent's own interface, as if the user did it in that agent (`AgentCapabilities.sessionManagement`). What an agent keeps no record of stays in Verre's overlay, and the client says so in the rename dialog and the menu.
+
+| Agent | Rename | Archive | Delete | Resume in a terminal |
+|---|---|---|---|---|
+| Codex | `thread/name/set` | `thread/archive`, `thread/unarchive` | `thread/delete` | `codex resume <id>` |
+| Claude Code | its own `/rename`, run as a local command in `claude -p --resume <id>`; Claude saves the name without a model request | Verre only | none | `claude --resume <id>` |
+| Antigravity | Verre only | Verre only | `agy conversations clean --yes <id>` | `agy --conversation <id>` |
+| Kiro, Devin and other ACP agents | Verre only | Verre only | ACP `session/delete` when advertised | Kiro: `kiro-cli chat --resume-id <id>` |
+
+- Codex refuses to resume an archived session, so continuing an archived Codex conversation restores it first, as an archived thread in Verre comes back when it continues.
+- A running `agy acp` keeps the files of the conversations it opened locked on Windows. Deleting an Antigravity conversation stops that process first when no other conversation needs it. Sessions Verre opened only to read the new-thread page's options and never used are deleted with the same command once the process has stopped.
+- Verre keeps the agent's own title beside a name given in Verre (`ThreadOverlay.title_base`). A different title later means the session was renamed in the agent's own app, and that name wins.
+- With **Title new conversations automatically** on (off by default), the first confirmed turn of a session started in Verre asks agents with `sessionManagement.autoTitle` for a short title in a side request (Codex `thread/sample`, which answers from the conversation without adding to it), and saves the answer with the agent's own rename, unless the user named the session meanwhile. Each title is one model request on the user's account.
+
 ### Native response references
 
 The web client recognizes standalone `visualize` references and inline citations in agent messages. When a completed response approaches the viewport, the client can request an HTML file under the conversation's working directory with `workspaceOnly: true`. The same relative-path and link checks apply locally and remotely. Only declarative `data-viz-chart` JSON from an inert template is rendered. Verre draws supported line and bar charts itself, without executing file scripts or loading external resources. Other formats retain a source-file action. Citation numbers identify the original source IDs within a message when no URL is available. Copies and Markdown exports preserve paths and source IDs. Native history and raw events stay unchanged.

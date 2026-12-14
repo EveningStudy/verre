@@ -31,7 +31,9 @@ in the pull request.
 Every change must keep the rules in `AGENTS.md`. In short:
 
 1. **Zero injection** — what the user typed reaches the agent unchanged. No
-   added prompts, instructions, tools, MCP servers, or settings.
+   added prompts, instructions, tools, MCP servers, or settings. The only
+   request Verre writes itself is the opt-in automatic title, a side request
+   that never enters the conversation.
 2. **Native data sovereignty** — Verre writes its own data only under
    `~/.verre`, opens other agents' stores read-only, and never silently writes
    hidden files into workspaces. A rename or delete the user asks for goes

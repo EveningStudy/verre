@@ -469,6 +469,12 @@ impl ClaudeSession {
                         state.commands = slash_commands(&row["commands"]);
                         events.push(SessionEvent::Commands(state.commands.clone()));
                     }
+                    Some("session_title_changed") => {
+                        if let Some(title) = string(row, "title").filter(|title| !title.is_empty())
+                        {
+                            events.push(SessionEvent::Title(title.into()));
+                        }
+                    }
                     _ => state
                         .timeline
                         .notice(row, string(row, "parent_tool_use_id"), &mut events),

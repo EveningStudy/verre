@@ -1168,7 +1168,7 @@ impl Core {
         });
     }
 
-    fn publish_history(&self, changes: Changes) {
+    pub(crate) fn publish_history(&self, changes: Changes) {
         if changes.upserted.is_empty() && changes.removed.is_empty() {
             return;
         }

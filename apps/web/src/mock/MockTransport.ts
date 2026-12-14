@@ -843,6 +843,13 @@ export class MockTransport implements Transport {
       this.updateSummary(this.thread(params.threadId), { live: false });
       return {};
     },
+    "threads.delete": (params) => {
+      this.thread(params.threadId);
+      if (this.runs.has(params.threadId)) throw new RpcFailure("busy", "Wait for the current turn to finish");
+      this.threads.delete(params.threadId);
+      this.emit({ event: "threads.removed", data: { threadIds: [params.threadId] } });
+      return {};
+    },
     "threads.raw": (params) => ({ entries: this.thread(params.threadId).raw.slice(-(params.limit ?? 2000)) }),
     "threads.rollback": (params) => {
       const thread = this.thread(params.threadId);

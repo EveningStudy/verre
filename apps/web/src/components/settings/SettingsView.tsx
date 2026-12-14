@@ -831,6 +831,33 @@ function CommitText({
   );
 }
 
+/** Off by default: each title is a model request on the user's account that the user did not type. */
+function AutoTitleSetting() {
+  const t = useT();
+  const { settings, update } = useSettings();
+  const local = useIsLocalDesktop();
+  const agents = useStore((s) => s.agents);
+  const [saving, setSaving] = useState(false);
+  const capable = agents.filter((agent) => agent.capabilities.sessionManagement.autoTitle).map((agent) => agent.name);
+  const label = t("settings.autoTitle");
+  return (
+    <Row
+      label={label}
+      hint={capable.length ? t("settings.autoTitleHint", { agents: capable.join(", ") }) : t("settings.autoTitleNone")}
+    >
+      <Switch
+        aria-label={label}
+        checked={settings?.autoTitle ?? false}
+        disabled={!settings || saving || !local || (!capable.length && !settings.autoTitle)}
+        onCheckedChange={(autoTitle) => {
+          setSaving(true);
+          void update({ autoTitle }).finally(() => setSaving(false));
+        }}
+      />
+    </Row>
+  );
+}
+
 function CloseToTraySetting() {
   const t = useT();
   const { settings, update } = useSettings();
@@ -1524,6 +1551,10 @@ function ThreadsSection() {
         <Row label={t("settings.hideDisabledHistory")} hint={t("settings.hideDisabledHistoryHint")}>
           <Switch checked={hideDisabled} aria-label={t("settings.hideDisabledHistory")} onCheckedChange={setHideDisabledAgentHistory} />
         </Row>
+      </Group>
+      <SubTitle>{t("settings.titles")}</SubTitle>
+      <Group>
+        <AutoTitleSetting />
       </Group>
       <SubTitle>{t("settings.permissions")}</SubTitle>
       <Group>

@@ -7,7 +7,7 @@ use std::{
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
-use verre_agent_acp::{AcpAgent, SpawnSpec};
+use verre_agent_acp::{AcpAgent, DeleteCommand, SpawnSpec};
 use verre_agent_api::{Agent, Session, SessionEvent, StartRequest, WireLog};
 use verre_proto::{
     rpc::ErrorCode, ContentBlock, ItemKind, PermissionOptionKind, RawDirection, RequestBody,
@@ -230,15 +230,42 @@ async fn devin_round_trip() {
     );
 }
 
-#[tokio::test]
-#[ignore = "launches the installed Antigravity agent for handshake calls only"]
-async fn antigravity_handshake() {
-    let cwd = scratch("antigravity");
+fn antigravity(cwd: &Path) -> AcpAgent {
     let program = env::var_os("VERRE_ACP_AGY").map_or_else(|| PathBuf::from("agy"), PathBuf::from);
     let mut spec = SpawnSpec::new(program);
-    spec.cwd = Some(cwd.clone());
+    spec.cwd = Some(cwd.to_owned());
     spec.args = vec!["acp".into()];
-    let agent = AcpAgent::new("antigravity", "Antigravity", spec);
+    AcpAgent::new("antigravity", "Antigravity", spec)
+        .with_delete_command(DeleteCommand::ANTIGRAVITY)
+}
+
+/// The sessions the agent lists in `cwd`; other folders may change while the test runs.
+async fn session_ids(agent: &AcpAgent, cwd: &Path) -> Vec<String> {
+    let ids = agent
+        .list(None)
+        .await
+        .unwrap()
+        .sessions
+        .into_iter()
+        .filter(|session| {
+            session
+                .cwd
+                .as_ref()
+                .and_then(|path| fs::canonicalize(path).ok())
+                == fs::canonicalize(cwd).ok()
+        })
+        .map(|session| session.native_id)
+        .collect();
+    agent.shutdown().await;
+    ids
+}
+
+#[tokio::test]
+#[ignore = "launches the installed Antigravity agent for handshake calls only; no other Antigravity may run, since it would hold the unused session open"]
+async fn antigravity_handshake() {
+    let cwd = scratch("antigravity");
+    let before = session_ids(&antigravity(&cwd), &cwd).await;
+    let agent = antigravity(&cwd);
     let info = agent.info().await;
     println!("Antigravity version {:?}", info.version);
     assert!(info.error.is_none(), "{info:?}");
@@ -266,4 +293,38 @@ async fn antigravity_handshake() {
         assert!(sent.iter().any(|sent| sent == method), "Missing {method}");
     }
     assert!(!sent.iter().any(|sent| sent == "session/prompt"));
+    let after = session_ids(&antigravity(&cwd), &cwd).await;
+    assert!(
+        after.iter().all(|id| before.contains(id)),
+        "The session opened to read options was left behind"
+    );
+}
+
+#[tokio::test]
+#[ignore = "launches the installed Antigravity agent and spends one short prompt of its quota"]
+async fn antigravity_deletes_a_conversation_with_its_own_command() {
+    let cwd = scratch("antigravity");
+    let agent = antigravity(&cwd);
+    assert!(agent.info().await.capabilities.session_management.delete);
+    let (sink, mut events) = mpsc::unbounded_channel();
+    let session = agent
+        .start(
+            StartRequest {
+                cwd: cwd.clone(),
+                content: vec![text("Reply with exactly: OK")],
+                options: BTreeMap::from([("thought_level".into(), "low".into())]),
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+    let (_, _, _, reason) = turn(session.as_ref(), &mut events).await;
+    assert_eq!(reason, StopReason::EndTurn);
+    let id = session.native_id().to_owned();
+    session.detach().await;
+    assert!(session_ids(&antigravity(&cwd), &cwd).await.contains(&id));
+    agent.delete(&id, Some(&cwd)).await.unwrap();
+    assert!(!session_ids(&antigravity(&cwd), &cwd).await.contains(&id));
+    let again = agent.delete(&id, Some(&cwd)).await;
+    assert!(again.is_err(), "Deleting a deleted conversation succeeded");
 }

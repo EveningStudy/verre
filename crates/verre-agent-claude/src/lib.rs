@@ -9,8 +9,10 @@ use std::{
 
 use serde_json::Value;
 use verre_agent_api::{
-    async_trait, gateway_origin, process::SpawnSpec, Agent, AgentError, AgentOptions, EventSink,
-    Result, Session, SessionPage, StartRequest, Transcript,
+    async_trait, gateway_origin,
+    process::{Process, SpawnSpec},
+    Agent, AgentError, AgentOptions, EventSink, Result, Session, SessionPage, StartRequest,
+    Transcript, WireLog,
 };
 use verre_proto::{
     rpc::{AuthenticateResult, ErrorCode},
@@ -206,6 +208,7 @@ impl Agent for ClaudeAgent {
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
                 mention_targets: false,
+                session_management: session_management(),
             },
             error: (!installed).then(|| "Claude Code executable not found".into()),
             rate_limits: Vec::new(),
@@ -266,6 +269,7 @@ impl Agent for ClaudeAgent {
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
                 mention_targets: false,
+                session_management: session_management(),
             },
             error: error
                 .filter(|_| !auth_required)
@@ -431,11 +435,100 @@ impl Agent for ClaudeAgent {
             .await?)
     }
 
+    /// Runs Claude Code's own `/rename` on the stored session. It is a local command: Claude
+    /// saves the name without a model request.
+    async fn rename(&self, native_id: &str, cwd: Option<&Path>, title: &str) -> Result<()> {
+        history::validate_id(native_id)?;
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if title.is_empty() {
+            return Err(bad_request("Enter a name"));
+        }
+        let root = self.projects.clone();
+        let id = native_id.to_owned();
+        let stored = disk(move || history::original_cwd(&root, &id)).await?;
+        let mut spec = self.spawn_spec()?.clone();
+        spec.cwd = Some(
+            stored
+                .or_else(|| cwd.map(Path::to_path_buf))
+                .ok_or_else(|| {
+                    AgentError::new(
+                        ErrorCode::NotResumable,
+                        "Claude session has no known working directory",
+                    )
+                })?,
+        );
+        spec.args = [
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--resume",
+            native_id,
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        let (process, mut stdout) =
+            Process::spawn(spec, Arc::new(WireLog::new(0))).map_err(|error| {
+                AgentError::new(
+                    ErrorCode::AgentUnavailable,
+                    format!("Could not start Claude Code: {error}"),
+                )
+            })?;
+        let command = serde_json::json!({
+            "type": "user",
+            "message": {"role": "user", "content": format!("/rename {title}")},
+        });
+        let renamed = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            process.send_line(command.to_string()).await.ok()?;
+            process.close_stdin();
+            let mut renamed = false;
+            while let Some(line) = stdout.recv().await {
+                let row: Value = serde_json::from_str(&line.ok()?).unwrap_or_default();
+                match (string(&row, "type"), string(&row, "subtype")) {
+                    (Some("system"), Some("session_title_changed")) => renamed = true,
+                    (Some("result"), _) => return Some(renamed),
+                    _ => {}
+                }
+            }
+            Some(renamed)
+        })
+        .await
+        .ok()
+        .flatten();
+        if renamed.is_none() {
+            let _ = process.kill().await;
+        } else {
+            let _ = process.wait().await;
+        }
+        match renamed {
+            Some(true) => Ok(()),
+            Some(false) => Err(AgentError::new(
+                ErrorCode::AgentUnavailable,
+                "Claude Code did not confirm the new name",
+            )),
+            None => Err(AgentError::new(
+                ErrorCode::AgentUnavailable,
+                "Claude Code did not finish renaming the session",
+            )),
+        }
+    }
+
     async fn shutdown(&self) {
         let sessions = std::mem::take(&mut *self.sessions.lock().unwrap());
         for session in sessions.into_iter().filter_map(|session| session.upgrade()) {
             session.detach().await;
         }
+    }
+}
+
+fn session_management() -> verre_proto::SessionManagement {
+    verre_proto::SessionManagement {
+        rename: true,
+        resume_command: Some(vec!["claude".into(), "--resume".into(), "{id}".into()]),
+        ..Default::default()
     }
 }
 

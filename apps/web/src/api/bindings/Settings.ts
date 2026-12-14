@@ -32,4 +32,10 @@ externalEditor: string | null,
 /**
  * Show native desktop notifications when background threads need input or finish.
  */
-notificationsEnabled: boolean, notifications: NotificationSettings, voice: VoiceSettings, };
+notificationsEnabled: boolean, notifications: NotificationSettings, voice: VoiceSettings, 
+/**
+ * After the first turn of a session that has no name, ask agents that can
+ * (`SessionManagement.autoTitle`) for a short title and save it as the session's own name.
+ * Each title is one extra model request on the user's account, so it is off by default.
+ */
+autoTitle: boolean, };

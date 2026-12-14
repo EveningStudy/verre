@@ -106,6 +106,32 @@ pub struct AgentCapabilities {
     /// `agents.mentions` lists entries of the agent's own catalogue for the composer's `@` menu.
     #[serde(default)]
     pub mention_targets: bool,
+    #[serde(default)]
+    pub session_management: SessionManagement,
+}
+
+/// What the agent's own interface lets Verre do to a stored session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct SessionManagement {
+    /// `threads.update` with a title renames the session in the agent's own records. Otherwise
+    /// the name is kept only in Verre.
+    pub rename: bool,
+    /// `threads.delete` permanently deletes the session from the agent's own records.
+    pub delete: bool,
+    /// `threads.update` with `archived` archives or restores the session in the agent's own
+    /// records too. Otherwise archiving is kept only in Verre.
+    pub archive: bool,
+    /// The agent can write a short title for a conversation in a side request that does not
+    /// enter the conversation. Verre asks once after the first turn when `Settings.autoTitle`
+    /// is on and the session has no name yet.
+    pub auto_title: bool,
+    /// The agent's own command that resumes a session in a terminal. An element `{id}` stands for
+    /// the session's native ID; the command runs in the session's working folder.
+    #[ts(optional)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_command: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

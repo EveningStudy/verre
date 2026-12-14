@@ -251,6 +251,72 @@ async fn installed_app_server() {
     agent.shutdown().await;
 }
 
+#[tokio::test]
+#[ignore = "uses two short provider requests on the installed Codex"]
+async fn installed_session_management_round_trip() {
+    let agent = CodexAgent::default();
+    let cwd = scratch();
+    let catalog = agent.options(Some(&cwd), &BTreeMap::new()).await.unwrap();
+    let mut options = BTreeMap::from([("model".into(), cheap_model(&catalog.options))]);
+    let dependent = agent.options(Some(&cwd), &options).await.unwrap();
+    if let Some(effort) = lowest_effort(&dependent.options) {
+        options.insert("effort".into(), effort);
+    }
+    let (sink, mut events) = mpsc::unbounded_channel();
+    let session = agent
+        .start(
+            StartRequest {
+                cwd: cwd.clone(),
+                content: text("Reply OK."),
+                options,
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+    let id = session.native_id().to_owned();
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while let Some(event) = events.recv().await {
+            if matches!(event, SessionEvent::TurnConfirmed { .. }) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("turn finished");
+    let title = agent.suggest_title(&id).await.unwrap();
+    assert!(!title.is_empty() && title.chars().count() <= 80, "{title}");
+    agent.rename(&id, None, &title).await.unwrap();
+    let renamed = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(event) = events.recv().await {
+            if let SessionEvent::Title(name) = event {
+                return name;
+            }
+        }
+        String::new()
+    })
+    .await
+    .unwrap_or_default();
+    assert_eq!(renamed, title);
+    let transcript = agent.read(&id, None).await.unwrap();
+    assert!(!transcript.items.iter().any(|item| matches!(
+        &item.kind,
+        ItemKind::UserMessage { content } if content.iter().any(|block| matches!(
+            block, ContentBlock::Text { text } if text.contains("short title")
+        ))
+    )));
+    session.detach().await;
+    agent.set_archived(&id, None, true).await.unwrap();
+    agent.set_archived(&id, None, true).await.unwrap();
+    let (sink, _events) = mpsc::unbounded_channel();
+    let resumed = agent.attach(&id, Some(&cwd), sink).await.unwrap();
+    resumed.detach().await;
+    agent.delete(&id, None).await.unwrap();
+    assert!(agent.read(&id, None).await.is_err());
+    agent.shutdown().await;
+    std::fs::remove_dir_all(cwd).unwrap();
+}
+
 fn text(text: &str) -> Vec<ContentBlock> {
     vec![ContentBlock::Text { text: text.into() }]
 }

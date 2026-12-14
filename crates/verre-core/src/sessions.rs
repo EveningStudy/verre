@@ -119,11 +119,17 @@ struct Timeline {
     side_questions: usize,
     /// A live session added items since the timeline was last built from stored history.
     session_items: bool,
+    /// Ask the agent for a title once the first turn of this new session is confirmed.
+    title_requested: bool,
 }
 
 impl Sessions {
     pub(crate) fn get(&self, id: &str) -> Option<Arc<Thread>> {
         self.0.lock().unwrap().get(id).cloned()
+    }
+
+    pub(crate) fn remove(&self, id: &str) {
+        self.0.lock().unwrap().remove(id);
     }
 
     fn insert(&self, thread: Arc<Thread>) -> Arc<Thread> {
@@ -496,6 +502,10 @@ impl Core {
         let mut state = Timeline::new(summary.clone());
         state.initial_options = initial_options;
         state.options_before = options_before;
+        state.title_requested = self.home.settings().auto_title
+            && agent
+                .snapshot()
+                .is_some_and(|info| info.capabilities.session_management.auto_title);
         match session.current_options() {
             Some(options) => {
                 if params
@@ -670,6 +680,10 @@ impl Thread {
 
     pub(crate) fn is_live(&self) -> bool {
         self.state.lock().unwrap().session.is_some()
+    }
+
+    pub(crate) fn summary(&self) -> ThreadSummary {
+        self.state.lock().unwrap().summary.clone()
     }
 
     pub(crate) fn invalidate_idle_options(&self, core: &Core, agents: &BTreeSet<String>) {
@@ -1051,8 +1065,13 @@ impl Thread {
                 });
                 core.push_thread(&state.summary, crate::push::PushKind::Finished);
                 let initial = state.vouch_confirmed(generation);
+                let title =
+                    std::mem::take(&mut state.title_requested).then(|| state.summary.clone());
                 drop(state);
                 self.turn_confirmed(&core, generation, initial);
+                if let Some(summary) = title {
+                    core.request_title(summary);
+                }
                 return true;
             }
             SessionEvent::Item(draft) => {
@@ -2177,6 +2196,7 @@ impl Timeline {
             history_reload_needed: false,
             side_questions: 0,
             session_items: false,
+            title_requested: false,
         }
     }
 

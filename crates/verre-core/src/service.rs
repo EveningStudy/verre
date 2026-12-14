@@ -1310,7 +1310,12 @@ impl Core {
         overlays: &BTreeMap<String, crate::home::ThreadOverlay>,
     ) -> ThreadSummary {
         if let Some(overlay) = overlays.get(&thread.id) {
-            if let Some(title) = &overlay.title {
+            if let Some(title) = overlay.title.as_ref().filter(|_| {
+                overlay
+                    .title_base
+                    .as_ref()
+                    .is_none_or(|base| *base == thread.title)
+            }) {
                 thread.title.clone_from(title);
             }
             if let Some(archived) = overlay.archived {
@@ -1375,6 +1380,11 @@ impl Core {
         }
         let archive_changed = params.archived.is_some();
         let title_changed = params.title.is_some();
+        let native_title = match (&actor, &existing) {
+            (Some(live), _) => live.summary().title,
+            (None, Some(thread)) => thread.title.clone(),
+            (None, None) => String::new(),
+        };
         let current_updated_at = match (&existing, &actor) {
             (Some(thread), Some(live)) => thread.updated_at.max(live.updated_at()),
             (Some(thread), None) => thread.updated_at,
@@ -1383,8 +1393,10 @@ impl Core {
         };
         self.home.change_state(|state| {
             let overlay = state.threads.entry(params.thread_id.clone()).or_default();
-            if params.title.is_some() {
-                overlay.title = params.title;
+            if let Some(title) = params.title {
+                let title = title.trim();
+                overlay.title = (!title.is_empty()).then(|| title.to_owned());
+                overlay.title_base = overlay.title.is_some().then_some(native_title);
             }
             if let Some(archived) = params.archived {
                 overlay.archived = Some(archived);
@@ -1883,6 +1895,7 @@ impl Core {
     async fn housekeeping(self: &Arc<Self>) {
         let core = Arc::clone(self);
         let _ = tokio::task::spawn_blocking(move || {
+            core.record_title_bases();
             core.home.prune_raw();
             match core.store.compact_if_wasteful() {
                 Ok(0) => {}
