@@ -58,6 +58,8 @@ pub struct Core {
     storage_change: Mutex<()>,
     pub(crate) idle_options: std::sync::Mutex<crate::sessions::IdleOptionReads>,
     agent_config_epochs: std::sync::Mutex<HashMap<String, u64>>,
+    /// When cached options were last checked against their agent, by `option_key`.
+    options_checked: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     updater: RwLock<Arc<dyn UpdateDriver>>,
     pub home: Home,
 }
@@ -134,6 +136,7 @@ impl Core {
             storage_change: Mutex::new(()),
             idle_options: Default::default(),
             agent_config_epochs: Default::default(),
+            options_checked: Default::default(),
             updater: RwLock::new(Arc::new(GithubReleasesUpdater)),
         })
     }
@@ -977,7 +980,7 @@ impl Core {
     }
 
     pub(crate) async fn agent_options(
-        &self,
+        self: &Arc<Self>,
         params: AgentOptionsParams,
     ) -> Result<AgentOptionsResult> {
         self.check_agent_enabled(&params.agent_id)?;
@@ -1030,6 +1033,7 @@ impl Core {
         {
             merge_independent(&mut cached);
             normalize_agent_options(agent.id(), &mut cached.options);
+            self.revalidate_options(&agent, key, cwd, selected, epoch, &cached.options);
             return Ok(cached);
         }
         // Two-tier lookup: fall back to any cached (agent, version, *, selected) snapshot from
@@ -1047,6 +1051,7 @@ impl Core {
             if let Some(mut cached) = fallback {
                 merge_independent(&mut cached);
                 normalize_agent_options(agent.id(), &mut cached.options);
+                self.revalidate_options(&agent, key, cwd, selected, epoch, &cached.options);
                 return Ok(cached);
             }
         }
@@ -1081,6 +1086,83 @@ impl Core {
             }
         }
         Ok(result)
+    }
+
+    /// Served from the cache, options are read again in the background for agents that read them
+    /// without starting anything, at most every ten minutes per key, so models the agent's
+    /// service added appear without an update of the agent. A change is cached and announced.
+    fn revalidate_options(
+        self: &Arc<Self>,
+        agent: &Arc<dyn verre_agent_api::Agent>,
+        key: String,
+        cwd: Option<std::path::PathBuf>,
+        selected: BTreeMap<String, String>,
+        epoch: u64,
+        shown: &[ConfigOption],
+    ) {
+        const AGAIN: Duration = Duration::from_secs(600);
+        if agent.options_need_session() || !agent.options_are_passive() {
+            return;
+        }
+        {
+            let mut checked = self.options_checked.lock().unwrap();
+            checked.retain(|_, at| at.elapsed() < AGAIN);
+            if checked.contains_key(&key) {
+                return;
+            }
+            checked.insert(key.clone(), std::time::Instant::now());
+        }
+        let core = Arc::clone(self);
+        let agent = Arc::clone(agent);
+        let shown = shown.to_vec();
+        tokio::spawn(async move {
+            let registry = core.registry();
+            let fresh = core
+                .user_agent_call_on(&registry, agent.id(), || {
+                    agent.options(cwd.as_deref(), &selected)
+                })
+                .await;
+            let fresh = match fresh {
+                Ok(fresh) => fresh,
+                Err(error) => {
+                    core.home.log(&format!(
+                        "Could not check the cached options of {}: {error}",
+                        agent.id()
+                    ));
+                    return;
+                }
+            };
+            let mut result = AgentOptionsResult {
+                options: fresh.options,
+                commands: fresh.commands,
+                needs_session: false,
+            };
+            normalize_agent_options(agent.id(), &mut result.options);
+            if result.options == shown {
+                return;
+            }
+            let current = core
+                .agent_config_epochs
+                .lock()
+                .unwrap()
+                .get(agent.id())
+                .copied()
+                .unwrap_or(0);
+            if current != epoch {
+                return;
+            }
+            if let Err(error) = core
+                .home
+                .change_state(|state| cache_options(state, key, result))
+            {
+                core.home
+                    .log(&format!("Could not cache new options: {error}"));
+                return;
+            }
+            core.publish(ServerEvent::AgentOptionsChanged {
+                agent_id: agent.id().to_owned(),
+            });
+        });
     }
 
     /// What a thread without a running agent shows. The options its own session last reported

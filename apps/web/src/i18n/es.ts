@@ -189,6 +189,8 @@ export const es: Record<MessageKey, string> = {
   "composer.deliveryUnknown": "Verre no pudo confirmar la entrega. Revisa el historial del hilo y elige Enviar de todos modos o edita el borrador.",
   "composer.draftNotKept": "Este borrador es demasiado grande para conservarlo si Verre se cierra. Envíalo o cópialo en un lugar seguro.",
   "composer.draftImagesLost": "Las imágenes de este borrador recuperado no se conservaron. Vuelve a añadirlas antes de enviar.",
+  "composer.unlistedCommand": "{agent} no indicó ningún comando {command}, así que esto llega a {agent} tal como lo escribiste.",
+  "composer.optionsFailed": "No se pudieron leer las opciones · Reintentar",
   "composer.resendAnyway": "Enviar de todos modos",
   "composer.steer": "Enviar ahora",
   "composer.queue": "Poner en cola",

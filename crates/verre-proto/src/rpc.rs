@@ -91,6 +91,10 @@ pub enum ServerEvent {
     AgentsUpdated { agents: Vec<AgentInfo> },
     #[serde(rename = "agents.changed")]
     AgentChanged { agent: AgentInfo },
+    /// A background read found that the agent now offers other options than those cached and
+    /// already returned by `agents.options`; clients showing that agent's options ask again.
+    #[serde(rename = "agents.optionsChanged")]
+    AgentOptionsChanged { agent_id: String },
     #[serde(rename = "projects.updated")]
     ProjectsUpdated { projects: Vec<Project> },
     /// Background history indexing progress for one agent.

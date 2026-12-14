@@ -43,6 +43,8 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const [defaults, setDefaults] = useState<Record<string, string>>({});
   const [needsSession, setNeedsSession] = useState(false);
+  const [optionsError, setOptionsError] = useState<string | null>(null);
+  const [optionsAttempt, setOptionsAttempt] = useState(0);
   const [loadingOptions, setLoadingOptions] = useState(false);
   const [optionsReadyFor, setOptionsReadyFor] = useState<string | null>(null);
   const [defaultModelAcceptedFor, setDefaultModelAcceptedFor] = useState<string | null>(null);
@@ -66,6 +68,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     agents.find((a) => a.id === agentId && usable(a)) ??
     agents.find((a) => usable(a) && a.auth.state !== "required") ??
     agents.find(usable);
+  const optionsRevision = useStore((s) => (agent ? (s.optionsRevision[agent.id] ?? 0) : 0));
   const visibleProjects = useMemo(() => {
     return projects
       .filter((p) => p.exists && !p.hidden && !isScratchOrTempPath(p.path) && !isQuickChatFolder(p.path, projects, app))
@@ -183,6 +186,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
 
   useEffect(() => {
     const seq = ++reqSeqRef.current;
+    setOptionsError(null);
     if (!agent || agent.auth.state === "required" || missingFolder) {
       setBaseOptions([]);
       setDefaults({});
@@ -204,8 +208,8 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
         if (reqSeqRef.current !== seq) return;
         return hydrateLoadedOptions(agent.id, effectiveCwd, realProjectCwd, result, seq);
       })
-      .catch(() => {
-        if (reqSeqRef.current === seq) setNeedsSession(true);
+      .catch((error) => {
+        if (reqSeqRef.current === seq) setOptionsError(errorMessage(error));
       })
       .finally(() => {
         if (reqSeqRef.current === seq) {
@@ -213,7 +217,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           setLoadingOptions(false);
         }
       });
-  }, [agent?.id, agent?.auth.state, agent?.version, effectiveCwd, realProjectCwd, bypassMemoryScope, missingFolder]);
+  }, [agent?.id, agent?.auth.state, agent?.version, effectiveCwd, realProjectCwd, bypassMemoryScope, missingFolder, optionsAttempt, optionsRevision]);
 
   const options = useMemo(
     () =>
@@ -392,6 +396,17 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
                 onChange={setAgentId}
               />
               {loadingOptions ? <Spinner className="mx-1.5 size-3.5 text-muted-foreground" /> : null}
+              {optionsError && !loadingOptions && agent ? (
+                <button
+                  type="button"
+                  title={optionsError}
+                  onClick={() => setOptionsAttempt((attempt) => attempt + 1)}
+                  className={cn(composerControlClass, "text-destructive-foreground")}
+                >
+                  <RefreshCwIcon />
+                  <span>{t("composer.optionsFailed")}</span>
+                </button>
+              ) : null}
               {needsSession && !loadingOptions && agent ? (
                 <button
                   type="button"

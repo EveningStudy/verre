@@ -51,6 +51,25 @@ Trimmed handshake and history probe from the installed server:
   (`plugin://`, `app://`, `mcp://`, `skill://`, or a path ending in
   `SKILL.md`). It is not a file mention, so Verre drops `file` hints for Codex
   and the mentioned path stays in the text, as in the Codex TUI.
+- The app-server reports no slash commands. `/compact` and `/review` of the
+  Codex TUI exist as `thread/compact/start` and `review/start`, so the adapter
+  lists those two and runs the method when a message is exactly one of them,
+  also as the first message of a new thread. `/review` reviews the uncommitted
+  changes, and `/review <text>` uses the text as custom instructions, delivered
+  inline. A review reports its reviewer's turn on the parent thread with
+  `turn/started`, so the turn Verre tracks is the one `review/start` returned.
+  Any other `/word` goes out as typed and the composer says so.
+- `thread/name/set`, `thread/archive`, `thread/unarchive` and `thread/delete`
+  work on stored threads without resuming them. `thread/resume` refuses an
+  archived thread, so continuing one unarchives it first. Unarchiving a thread
+  that is still loaded fails with an active-writer error, which is not
+  transient. `thread/delete` keeps the review sub-threads a thread spawned, so
+  Verre deletes those exact sub-sessions with it. `thread/sample` answers a
+  one-off prompt from the thread's context without adding it to the rollout;
+  the opt-in automatic title uses it.
+- A catalog list that fails for another reason than an older Codex lacking the
+  method makes `agents.options` fail instead of returning, and caching, a
+  partial set of choices.
 - `account/read` reported a ChatGPT account alongside the custom model catalog.
   `account/rateLimits/read` returned a snapshot. Rolling notifications can omit
   previously observed fields, so the adapter merges snapshots by limit ID.
@@ -98,8 +117,12 @@ after the user changes it.
 `node scripts/check-native-options.mjs codex` compares the installed app-server schema (with
 `--experimental`) with the decision recorded for every field of `thread/start`, `thread/resume`,
 `turn/start`, `thread/settings/update` and `Model`, and checks that each request still has the fields
-Verre sends in it. Run it after Codex updates; a new or missing field fails the check until it is
-recorded there.
+Verre sends in it. It also compares every app-server request, notification and server request with
+`scripts/native-surface.json`, so a new native capability shows up even where Verre has no decision
+table yet; record it with `--update-surface` once decided. Run it after Codex updates; a new or
+missing field or method fails the check until it is recorded. The weekly
+`.github/workflows/native-drift.yml` runs it against the latest Codex and opens or updates an issue
+when something changed.
 
 ## Contract gaps
 

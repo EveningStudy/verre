@@ -187,6 +187,8 @@ export const en = {
   "composer.deliveryUnknown": "Verre could not confirm delivery. Check your thread history, then choose Send anyway or edit the draft.",
   "composer.draftNotKept": "This draft is too large to keep if Verre closes. Send it or copy it somewhere safe.",
   "composer.draftImagesLost": "The images in this restored draft were not kept. Add them again before sending.",
+  "composer.unlistedCommand": "{agent} didn't report a {command} command, so this goes to {agent} exactly as typed.",
+  "composer.optionsFailed": "Couldn't read options · Retry",
   "composer.resendAnyway": "Send anyway",
   "composer.steer": "Send now",
   "composer.queue": "Queue message",

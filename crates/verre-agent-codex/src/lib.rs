@@ -1,5 +1,6 @@
 mod binary;
 mod catalog;
+mod commands;
 mod interaction;
 #[cfg(test)]
 mod live;
@@ -235,9 +236,15 @@ impl Agent for CodexAgent {
         selected: &BTreeMap<String, String>,
     ) -> Result<AgentOptions> {
         let app = self.app().await?;
+        let catalog = catalog::Catalog::load(&app, cwd).await?;
+        if let Some(reason) = &catalog.unread {
+            return Err(unavailable(format!(
+                "Codex did not report all of its settings: {reason}"
+            )));
+        }
         Ok(AgentOptions {
-            options: catalog::Catalog::load(&app, cwd).await?.options(selected),
-            commands: Vec::new(),
+            options: catalog.options(selected),
+            commands: commands::list(),
         })
     }
 
@@ -313,15 +320,19 @@ impl Agent for CodexAgent {
             .ok_or_else(|| unavailable("Codex returned a thread without an id"))?;
         let live = Live::register(app, id, sink, catalog)?;
         live.hydrate(&response, 0, &req.options);
-        if let Err(error) = live
-            .start_turn(
-                content,
-                input,
-                turn_options,
-                req.options.get("mode").map(String::as_str),
-            )
-            .await
-        {
+        let started = match commands::parse(&content) {
+            Some(command) => live.run_command(command).await,
+            None => {
+                live.start_turn(
+                    content,
+                    input,
+                    turn_options,
+                    req.options.get("mode").map(String::as_str),
+                )
+                .await
+            }
+        };
+        if let Err(error) = started {
             live.detach().await;
             return Err(error);
         }

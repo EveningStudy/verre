@@ -1,14 +1,19 @@
 use std::{collections::BTreeMap, path::Path};
 
 use serde_json::{json, Value};
-use verre_agent_api::Result;
-use verre_proto::{ConfigCategory, ConfigChoice, ConfigOption};
+use verre_agent_api::{AgentError, Result};
+use verre_proto::{rpc::ErrorCode, ConfigCategory, ConfigChoice, ConfigOption};
 
 use crate::{
     bad_request,
     mapping::{array, string},
     unavailable, App,
 };
+
+/// A method an older Codex does not have, so its list is simply not offered.
+fn offered_by_older_codex(error: &AgentError) -> bool {
+    matches!(error.code, ErrorCode::NotResumable | ErrorCode::BadRequest)
+}
 
 #[derive(Default)]
 pub(crate) struct Catalog {
@@ -23,6 +28,8 @@ pub(crate) struct Catalog {
     default_service_tier: Option<String>,
     /// Codex's own `fast_mode` feature switch; off hides the speed choice as Codex does.
     speed_disabled: bool,
+    /// Why a list Codex offers could not be read, so the options shown would miss choices.
+    pub(crate) unread: Option<String>,
 }
 
 /// The tier Codex documents as standard speed.
@@ -34,15 +41,27 @@ impl Catalog {
             models: pages(app, "model/list", json!({})).await?,
             ..Self::default()
         };
-        if let Ok(response) = app.call("collaborationMode/list", json!({})).await {
-            catalog.modes = array(&response["data"]).to_vec();
+        let mut unread = None;
+        let mut note = |error: AgentError| {
+            if !offered_by_older_codex(&error) {
+                unread.get_or_insert(error.message);
+            }
+        };
+        match app.call("collaborationMode/list", json!({})).await {
+            Ok(response) => catalog.modes = array(&response["data"]).to_vec(),
+            Err(error) => note(error),
         }
         let params = cwd.map_or_else(|| json!({}), |cwd| json!({"cwd": cwd}));
-        catalog.permissions = pages(app, "permissionProfile/list", params)
-            .await
-            .unwrap_or_default();
+        match pages(app, "permissionProfile/list", params).await {
+            Ok(permissions) => catalog.permissions = permissions,
+            Err(error) => note(error),
+        }
         let params = cwd.map_or_else(|| json!({}), |cwd| json!({"cwd": cwd}));
-        if let Ok(response) = app.call("config/read", params).await {
+        let config = app.call("config/read", params).await;
+        if let Err(error) = &config {
+            note(error.clone());
+        }
+        if let Ok(response) = config {
             let config = &response["config"];
             catalog.default_approval = choice_id(&config["approval_policy"]);
             catalog.default_sandbox = string(config, "sandbox_mode");
@@ -57,9 +76,16 @@ impl Catalog {
                 }
             });
         }
-        let requirements = app.requirements().await;
+        let requirements = match app.call("configRequirements/read", json!({})).await {
+            Ok(mut response) => response["requirements"].take(),
+            Err(error) => {
+                note(error);
+                Value::Null
+            }
+        };
         catalog.approvals = requirements["allowedApprovalPolicies"].as_array().cloned();
         catalog.sandboxes = requirements["allowedSandboxModes"].as_array().cloned();
+        catalog.unread = unread;
         Ok(catalog)
     }
 

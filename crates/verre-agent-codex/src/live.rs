@@ -284,6 +284,23 @@ async fn installed_session_management_round_trip() {
     })
     .await
     .expect("turn finished");
+    session.send(text("/compact")).await.unwrap();
+    let notices = notices_until_confirmed(&mut events).await;
+    assert!(
+        notices.iter().any(|text| text.contains("compacted")),
+        "{notices:?}"
+    );
+    session
+        .send(text(
+            "/review Reply with one word: OK. Do not run any tools.",
+        ))
+        .await
+        .unwrap();
+    let notices = notices_until_confirmed(&mut events).await;
+    assert!(
+        notices.iter().any(|text| text.contains("review")),
+        "{notices:?}"
+    );
     let title = agent.suggest_title(&id).await.unwrap();
     assert!(!title.is_empty() && title.chars().count() <= 80, "{title}");
     agent.rename(&id, None, &title).await.unwrap();
@@ -313,8 +330,45 @@ async fn installed_session_management_round_trip() {
     resumed.detach().await;
     agent.delete(&id, None).await.unwrap();
     assert!(agent.read(&id, None).await.is_err());
+    let reviewers: Vec<_> = agent
+        .list(None)
+        .await
+        .unwrap()
+        .sessions
+        .into_iter()
+        .filter(|session| session.parent_native_id.as_deref() == Some(id.as_str()))
+        .collect();
+    assert!(
+        !reviewers.is_empty(),
+        "the review ran in a sub-agent session"
+    );
+    for reviewer in reviewers {
+        agent.delete(&reviewer.native_id, None).await.unwrap();
+    }
     agent.shutdown().await;
     std::fs::remove_dir_all(cwd).unwrap();
+}
+
+async fn notices_until_confirmed(
+    events: &mut mpsc::UnboundedReceiver<SessionEvent>,
+) -> Vec<String> {
+    let mut notices = Vec::new();
+    tokio::time::timeout(Duration::from_secs(180), async {
+        while let Some(event) = events.recv().await {
+            match event {
+                SessionEvent::Item(item) => {
+                    if let ItemKind::Notice { text, .. } = item.kind {
+                        notices.push(text);
+                    }
+                }
+                SessionEvent::TurnConfirmed { .. } => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("command turn finished");
+    notices
 }
 
 fn text(text: &str) -> Vec<ContentBlock> {

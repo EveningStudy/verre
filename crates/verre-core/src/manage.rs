@@ -129,10 +129,40 @@ impl Core {
             agent.delete(&summary.native_id, cwd)
         })
         .await?;
-        self.sessions.remove(thread_id);
-        let mut changes = self.store.remove(vec![thread_id.to_owned()])?;
-        if !changes.removed.iter().any(|id| id == thread_id) {
-            changes.removed.push(thread_id.to_owned());
+        let mut gone = vec![thread_id.to_owned()];
+        // Sub-agent sessions the agent ran for this conversation, such as a Codex review, are
+        // part of it; the agent's own delete keeps them, and nothing else would show them again.
+        for (child, link) in self.store.children(thread_id).unwrap_or_default() {
+            let Ok(Some(native)) = self.store.get(&child) else {
+                continue;
+            };
+            if native.agent_id != summary.agent_id
+                || !native.internal
+                || link.confidence != verre_proto::LinkConfidence::Exact
+            {
+                continue;
+            }
+            let cwd = native.cwd.as_deref().map(Path::new);
+            match self
+                .user_agent_call_on(&registry, &summary.agent_id, || {
+                    agent.delete(&native.native_id, cwd)
+                })
+                .await
+            {
+                Ok(()) => gone.push(child),
+                Err(error) => self.home.log(&format!(
+                    "Could not delete {child} with its parent: {error}"
+                )),
+            }
+        }
+        for id in &gone {
+            self.sessions.remove(id);
+        }
+        let mut changes = self.store.remove(gone.clone())?;
+        for id in gone {
+            if !changes.removed.contains(&id) {
+                changes.removed.push(id);
+            }
         }
         self.publish_history(changes);
         Ok(())
@@ -464,14 +494,39 @@ mod tests {
             text: "{}".into(),
         };
         core.home.write_raw("codex:native", &[wire]).unwrap();
+        let child = crate::service::summary(
+            "codex",
+            SessionRecord {
+                native_id: "review".into(),
+                title: "Review".into(),
+                preview: None,
+                cwd: None,
+                created_at: None,
+                updated_at: 2,
+                source: ThreadSource::Cli,
+                origin: None,
+                model: None,
+                resumable: true,
+                parent_native_id: Some("native".into()),
+                internal: true,
+            },
+        );
+        core.store
+            .mark(&child, Some("codex:native"), "review", "Review")
+            .unwrap();
+        assert_eq!(core.store.children("codex:native").unwrap().len(), 1);
         let mut events = core.events.subscribe();
         core.delete_thread("codex:native").await.unwrap();
-        assert_eq!(*agent.calls.lock().unwrap(), ["delete native"]);
+        assert_eq!(
+            *agent.calls.lock().unwrap(),
+            ["delete native", "delete review"]
+        );
         assert!(core.store.get("codex:native").unwrap().is_none());
+        assert!(core.store.get("codex:review").unwrap().is_none());
         assert!(core.home.read_state(|state| state.threads.is_empty()));
         assert!(core.home.read_raw("codex:native").unwrap().is_empty());
         let removed = std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
-            matches!(&*event, ServerEvent::ThreadsRemoved { thread_ids } if thread_ids == &["codex:native"])
+            matches!(&*event, ServerEvent::ThreadsRemoved { thread_ids } if thread_ids.contains(&"codex:native".to_owned()) && thread_ids.contains(&"codex:review".to_owned()))
         });
         assert!(removed);
 

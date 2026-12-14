@@ -892,7 +892,10 @@ impl State {
                 "auto",
                 "bypassPermissions",
             ];
-            let choices = modes.into_iter().map(choice).collect();
+            let mut choices: Vec<_> = modes.into_iter().map(choice).collect();
+            if !modes.contains(&mode.as_str()) {
+                choices.push(choice(mode));
+            }
             options.push(option(
                 "mode",
                 "Permission mode",

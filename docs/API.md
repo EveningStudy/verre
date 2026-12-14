@@ -36,7 +36,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `agents.refresh` | `Empty` | `AgentsResult` | Re-detect binaries, versions and auth state, and refresh official rate limits where available. |
 | `agents.authenticate` | `AuthenticateParams` | `AuthenticateResult` | Runs the agent's own sign-in method. A result with a URL or code requires a follow-up step. The local client checks the agent's sign-in status when the window regains focus. |
 | `agents.mentions` | `AgentMentionsParams` | `AgentMentionsResult` | Entries of the agent's own catalogue for the composer's `@` menu, such as Codex skills, when `capabilities.mentionTargets` is true. Each carries the text to insert, written in the agent's own syntax. The list is what the agent offers in that folder, including its user-level entries. Remote clients are limited to known project roots. |
-| `agents.options` | `AgentOptionsParams` | `AgentOptionsResult` | Options and slash commands for a new thread, from Verre's versioned cache of the native options. A response with `needsSession: true` may contain partial options. An explicit `prepare: true` refreshes the options and may prepare the session that the next start will use. |
+| `agents.options` | `AgentOptionsParams` | `AgentOptionsResult` | Options and slash commands for a new thread, from Verre's versioned cache of the native options. A response with `needsSession: true` may contain partial options. An explicit `prepare: true` refreshes the options and may prepare the session that the next start will use. A cached answer for an agent that reads its options without starting anything is checked again in the background, at most every ten minutes per cache key; a change is cached and announced with `agents.optionsChanged`. A failed or incomplete read is an error and is not cached. |
 | `projects.list` | `Empty` | `ProjectsResult` | Includes hidden projects. Missing directories sort last. |
 | `projects.add` | `ProjectAddParams` | `Project` | Local or HTTPS management device. Adds a folder to Verre's list. |
 | `projects.remove` | `ProjectAddParams` | `Empty` | Removes a manually added folder that no session points at; paired devices may call it, since it only narrows what they reach. Projects discovered from sessions can only be hidden. |
@@ -102,6 +102,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 - `thread.completed`: the native runtime confirmed a live turn ended with a normal stop reason. Emitted once per turn and never inferred from history, idle status, or startup events. Carries `{ thread: ThreadSummary }` and reaches all connections.
 - `threads.upserted` / `threads.removed`: the thread list changed (new session, title, status, link, history refresh). Sent to every connection.
 - `agents.changed`: a single agent with a newly observed official rate-limit snapshot. The core also broadcasts the updated agent list via `agents.updated`.
+- `agents.optionsChanged`: `{ agentId }`. A background read found other options than the cached ones `agents.options` returned; clients showing that agent's options ask again.
 - `agents.updated`, `projects.updated`, `index.progress`, `remote.updated`, `voice.progress`, `update.progress`.
 - `storage.updated`: `storage.set` changed a folder. Carries the new `StorageStatus`; clients update `AppInfo.quickChatDirs` from it.
 - `app.navigate`: the desktop shell asks its window to show a thread, for example after a notification click. Only local clients receive it.
@@ -111,7 +112,7 @@ Listings and searches use the local index immediately. During a rebuild its init
 
 ## Content rules
 
-- A `text` block is what the user typed, unchanged, including `@path` mentions and `/commands`.
+- A `text` block is what the user typed, unchanged, including `@path` mentions and `/commands`. When an agent's own interface offers a slash command as a method rather than text, its adapter lists the command and a message that is exactly that command runs the method (Codex `/compact` and `/review`). Clients say when a message starts with a `/command` the agent did not report, because it goes out as typed.
 - `file` blocks accompany a mention as a hint. Adapters map them to the agent's native file mention when one exists and ignore them otherwise; a message is never rejected because of them.
 - A chosen mention target is inserted into the text, so it reaches the agent as typed and needs no block of its own.
 - `projects.list` returns hidden projects too; clients filter on `hidden`. A hidden project hides the threads whose `cwd` is that folder, not threads in its subfolders, which are other projects.

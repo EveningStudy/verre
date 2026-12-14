@@ -2222,6 +2222,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cached_options_of_passive_agents_are_checked_again_in_the_background() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let agent = Arc::new(InventoryAgent {
+            id: "qwen",
+            auth: Mutex::new(None),
+            initial_usage: None,
+            listing: Mutex::new(Ok(SessionPage::default())),
+        });
+        let core = Core::new(home, Registry::new([agent as Arc<dyn Agent>]).unwrap());
+        let key = json!(["qwen", null, null, {}]).to_string();
+        let stale = serde_json::from_value(json!({
+            "options": [{
+                "id": "model", "name": "Model", "category": "model", "currentValue": "retired",
+                "choices": [{"name": "Retired", "value": "retired"}]
+            }],
+            "commands": [],
+            "needsSession": false
+        }))
+        .unwrap();
+        core.home
+            .change_state(|state| state.options.insert(key, stale))
+            .unwrap();
+        let params = || AgentOptionsParams {
+            agent_id: "qwen".into(),
+            cwd: None,
+            selected: None,
+            prepare: None,
+        };
+        let mut events = core.events.subscribe();
+        let shown = core.agent_options(params()).await.unwrap();
+        assert_eq!(shown.options[0].current_value, "retired");
+        let changed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let verre_proto::rpc::ServerEvent::AgentOptionsChanged { agent_id } =
+                    &*events.recv().await.unwrap()
+                {
+                    break agent_id.clone();
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(changed, "qwen");
+        let fresh = core.agent_options(params()).await.unwrap();
+        assert_eq!(fresh.options[0].current_value, "auto");
+    }
+
+    #[tokio::test]
     async fn old_state_options_are_normalized_in_agent_options_and_thread_open() {
         let root = tempfile::tempdir().unwrap();
         let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();

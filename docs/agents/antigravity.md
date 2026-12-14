@@ -8,6 +8,10 @@ This is the integration Google documents for ACP clients ("Any ACP client can la
 
 ACP carries no account quota. Since Antigravity CLI 1.5.22, Verre reads it with the CLI's own `agy usage --json`, which queries the account without starting a conversation or spending quota. Verre runs it when it detects agents and again at most every 30 seconds after a turn ends. Each model group's 5-hour and weekly buckets appear as limits such as `Gemini Models (5h)`.
 
+ACP gives Antigravity no session delete either. Its CLI has one, `agy conversations clean --yes <id>`, and Verre's Delete runs exactly that. On Windows a running `agy` keeps the files of the conversations it opened locked, so Verre first stops its own Antigravity runtime when no other conversation is open in it. If another Antigravity window still has the conversation open, the delete fails and says so.
+
+Antigravity reports its models and modes only inside a conversation, so the new-thread page reads them from a conversation Verre opens for that purpose and uses for the first message. One that goes unused is deleted with the same command when Verre's Antigravity runtime stops, because only then are its files free.
+
 ## Policy background (checked 2026-11-23)
 
 Google's statements, newest first. Forum replies are from Google staff and describe how published policy applies; they are not legal advice, and Google can change the policy.

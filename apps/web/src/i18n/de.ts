@@ -189,6 +189,8 @@ export const de: Record<MessageKey, string> = {
   "composer.deliveryUnknown": "Verre konnte die Zustellung nicht bestätigen. Prüfe den Verlauf und wähle Trotzdem senden oder bearbeite den Entwurf.",
   "composer.draftNotKept": "Dieser Entwurf ist zu groß, um ein Schließen von Verre zu überstehen. Sende ihn oder kopiere ihn an einen sicheren Ort.",
   "composer.draftImagesLost": "Die Bilder dieses wiederhergestellten Entwurfs wurden nicht behalten. Füge sie vor dem Senden erneut hinzu.",
+  "composer.unlistedCommand": "{agent} hat keinen Befehl {command} gemeldet, daher geht dies genau so an {agent}, wie es dasteht.",
+  "composer.optionsFailed": "Optionen nicht lesbar · Erneut versuchen",
   "composer.resendAnyway": "Trotzdem senden",
   "composer.steer": "Sofort senden",
   "composer.queue": "Einreihen",

@@ -145,7 +145,7 @@ fn app_server() {
             "thread/start" => {
                 started += 1;
                 cwd = params["cwd"].clone();
-                if started < 3 {
+                if started < 3 || started == 4 {
                     assert_eq!(params, &json!({"cwd": cwd}));
                 } else {
                     assert_eq!(
@@ -374,6 +374,25 @@ fn app_server() {
                 );
                 json!({})
             }
+            "review/start" => {
+                assert_eq!(
+                    params,
+                    &json!({"threadId": "thread-4", "delivery": "inline",
+                        "target": {"type": "custom", "instructions": "check auth"}})
+                );
+                send(json!({"id": message["id"], "result": {
+                    "turn": {"id": "review-turn", "status": "inProgress"}
+                }}));
+                send(event(
+                    "turn/started",
+                    json!({"threadId": "thread-4", "turn": {"id": "reviewer-turn"}}),
+                ));
+                send(event(
+                    "turn/completed",
+                    json!({"threadId": "thread-4", "turn": {"id": "review-turn", "status": "completed"}}),
+                ));
+                continue;
+            }
             "thread/unsubscribe" if params["threadId"] == "saved" => break,
             "thread/unsubscribe" => json!({"status": "unsubscribed"}),
             _ => panic!("unexpected request: {message}"),
@@ -537,6 +556,29 @@ async fn test_adapter() {
         .await
         .unwrap();
     third.detach().await;
+    let (sink, mut review_events) = mpsc::unbounded_channel();
+    let review = agent
+        .start(
+            StartRequest {
+                cwd: PathBuf::from("scratch"),
+                options: BTreeMap::new(),
+                content: vec![text("/review check auth")],
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+    loop {
+        match recv(&mut review_events).await {
+            SessionEvent::TurnConfirmed { .. } => break,
+            SessionEvent::Item(item) => assert!(
+                !matches!(item.kind, ItemKind::UserMessage { .. }),
+                "a command is not sent as a message"
+            ),
+            _ => {}
+        }
+    }
+    review.detach().await;
     let mut deltas = Vec::new();
     let request = loop {
         match recv(&mut events).await {

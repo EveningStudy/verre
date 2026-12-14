@@ -58,7 +58,7 @@ the user changes it.
 |---|---|---|
 | Model | `--model`, `set_model`; list from `initialize.models` | Composer model picker |
 | Effort | `--effort`, `apply_flag_settings` `effortLevel`; per model `supportedEffortLevels` | Composer thinking level |
-| Permission mode | `--permission-mode`, `set_permission_mode` | Composer mode |
+| Permission mode | `--permission-mode`, `set_permission_mode` | Composer mode. The seven modes 2.1.346 documents are listed; a mode Claude reports beyond them is shown as reported |
 | Fast mode | `apply_flag_settings` `fastMode`, right after `initialize` or when changed; per model `supportsFastMode` | Composer → more options → Speed. Print mode needs this opt-in (`fast_mode_disabled_reason: sdk_opt_in_required`). Hidden when Claude reports any other block, unless Fast is already chosen; then the Fast choice shows the reason |
 | Fallback model | `--fallback-model` | Not offered; follows the Claude settings |
 | Thinking off | per model `supportsThinkingOff` | Not offered |
@@ -66,7 +66,13 @@ the user changes it.
 
 `node scripts/check-native-options.mjs claude` compares the installed `claude --help` flags and
 the model fields of `initialize` with the decision recorded for each. Run it after Claude Code
-updates; a new flag or model field fails the check until it is recorded there.
+updates; a new flag or model field fails the check until it is recorded there. The weekly
+`.github/workflows/native-drift.yml` checks the latest Claude Code's flags the same way; it skips the
+model fields with `--no-claude-models`, because reading them needs a signed-in Claude Code.
+
+## Session management
+
+Claude Code's own `/rename <name>` is a local command: sent as the only message of a one-off `claude -p --resume <id>` over stream-json, it ended with `duration_api_ms: 0` and `num_turns: 0`, wrote a `custom-title` record and a `/rename` command record to the transcript, and Verre's history hides the command record. Verre renames this way after releasing its own session. Claude Code has no command that deletes one session (`claude rm` keeps the history and `claude purge` removes a whole project), so Verre offers no delete for Claude and never removes its files.
 
 ## History and contract gaps
 

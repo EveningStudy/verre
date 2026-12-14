@@ -17,6 +17,7 @@ import { OptionPicker, composerControlClass, isDangerChoice } from "./OptionPick
 import { RateLimitBadge, type UsageTone, rateLimitSource, usageChipClass, usageValueClass } from "./RateLimits";
 import { VoiceButton } from "./VoiceButton";
 import { useComposerFit } from "./composerFit";
+import { unlistedCommand } from "./slashCommand";
 
 /** `@` offers files and the agent's own mention targets, such as Codex skills. */
 type Trigger = { kind: "mention" | "command"; query: string; start: number; end: number };
@@ -486,6 +487,7 @@ export function Composer(props: ComposerProps) {
   const canSend = hasContent && !props.readOnly && !props.sendBlocked && !sending;
   const unconfirmed = useStore((s) => !!s.unconfirmedDrafts[props.draftKey]);
   const draftNotice = useStore((s) => s.draftNotices[props.draftKey]);
+  const unknownCommand = props.readOnly ? null : unlistedCommand(draft, props.commands);
 
   const submit = async () => {
     if (!canSend) return;
@@ -595,6 +597,14 @@ export function Composer(props: ComposerProps) {
           >
             <XIcon className="size-3" />
           </button>
+        </div>
+      ) : null}
+      {unknownCommand && !trigger ? (
+        <div role="status" className="mb-1.5 flex items-center gap-2 rounded-lg border border-border/70 bg-card/75 px-2.5 py-1 text-xs text-muted-foreground">
+          <InfoIcon className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+            {t("composer.unlistedCommand", { command: `/${unknownCommand}`, agent: props.agentName })}
+          </span>
         </div>
       ) : null}
       {draftNotice && !props.readOnly ? (

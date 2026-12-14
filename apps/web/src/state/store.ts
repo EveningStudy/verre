@@ -161,6 +161,8 @@ interface State {
   app: AppInfo | null;
   agents: AgentInfo[];
   agentsLoading: boolean;
+  /** Bumped when the core finds an agent now offers other options than it returned from cache. */
+  optionsRevision: Record<string, number>;
   projects: Project[];
   settings: Settings | null;
   threads: Record<string, ThreadSummary>;
@@ -379,6 +381,7 @@ export const useStore = create<State>(() => ({
   app: null,
   agents: [],
   agentsLoading: true,
+  optionsRevision: {},
   projects: [],
   settings: null,
   threads: {},
@@ -616,6 +619,11 @@ function handleEvent(event: ServerEvent) {
     case "agents.updated":
       set({ agents: event.data.agents, agentsLoading: false });
       break;
+    case "agents.optionsChanged": {
+      const id = event.data.agentId;
+      set({ optionsRevision: { ...get().optionsRevision, [id]: (get().optionsRevision[id] ?? 0) + 1 } });
+      break;
+    }
     case "agents.changed": {
       const updated = event.data.agent;
       const current = get().agents;
