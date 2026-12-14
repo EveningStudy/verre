@@ -70,6 +70,9 @@ jobs:
       - name: Check web i18n
         run: pnpm --dir apps/web check:i18n
 
+      - name: Test web
+        run: pnpm --dir apps/web test
+
       - name: Build web
         run: pnpm --dir apps/web build
 

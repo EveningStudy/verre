@@ -10,6 +10,7 @@
     "build:mock": "vite build --mode mock --outDir dist-mock",
     "check:i18n": "node scripts/check-i18n.mjs",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "preview": "vite preview",
     "shots": "node scripts/shots.mjs"
   },
@@ -36,6 +37,7 @@
     "@vitejs/plugin-react": "^6.3.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8"
+    "vite": "^8.3.8",
+    "vitest": "5.1.2"
   }
 }

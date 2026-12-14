@@ -45,7 +45,10 @@ import {
   unlockNotificationAudio,
 } from "~/lib/notifications";
 import { connectPrefs, type Filters, flushPrefs, getPrefs, getStoredUnreadCompleted, type PrefsData, resolvedLanguage, sanitizeFilters, savePrefs, saveUnreadCompleted, setSidebarCollapsed, usePrefs } from "./prefs";
+import { hasUnseenFailure, isBusy, needsThreadAttention } from "./threadState";
 import { errorMessage, toast } from "./toast";
+
+export { hasUnseenFailure, needsThreadAttention };
 
 interface HistoryPage {
   items: Item[];
@@ -429,16 +432,7 @@ function patchOpen(threadId: string, patch: (thread: OpenThread) => Partial<Open
   set({ open: { ...get().open, [threadId]: { ...thread, ...patch(thread) } } });
 }
 
-const BUSY = new Set<ThreadSummary["status"]>(["running", "awaiting_input"]);
 const ACTIVE_ORDER: Partial<Record<ThreadStatus, number>> = { awaiting_input: 0, error: 1, running: 2 };
-
-export function hasUnseenFailure(thread: ThreadSummary) {
-  return thread.status === "error" && !!thread.unseenFailureId;
-}
-
-export function needsThreadAttention(thread: ThreadSummary) {
-  return BUSY.has(thread.status) || hasUnseenFailure(thread);
-}
 
 /** Whether a thread takes side questions right now: a resumable thread whose agent has them. */
 export function canAskSide(state: Pick<State, "threads" | "open" | "agents">, threadId: string) {
@@ -804,7 +798,7 @@ export function isActiveRootThread(
     !thread.parent &&
     (needsThreadAttention(thread) || !!unreadCompleted[thread.id]) &&
     !isCatalogStub(thread) &&
-    (BUSY.has(thread.status) || filters.showArchived || !thread.archived) &&
+    (isBusy(thread) || filters.showArchived || !thread.archived) &&
     (thread.live || !thread.internal || filters.showInternal)
   );
 }
