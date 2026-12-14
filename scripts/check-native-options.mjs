@@ -1,14 +1,32 @@
 #!/usr/bin/env node
 // Compares the settings that the installed Codex and Claude Code accept with the decisions recorded
-// below, so a new native switch fails this check instead of silently missing from Verre.
+// below, so a new native switch fails this check instead of silently missing from Verre. It also
+// compares every Codex app-server method and notification with scripts/native-surface.json, so a
+// new native capability is noticed even where Verre has no decision table yet.
 // Run after the agent CLIs update and before a release: node scripts/check-native-options.mjs
 // It starts each CLI only to read its own schema, help and model catalog; it sends no prompt.
+//   [codex|claude]     check one agent only
+//   --json <file>      also write { hasDrift, count, findings, markdown } and exit 0 (CI)
+//   --no-claude-models skip Claude's model catalog, which needs a signed-in Claude Code
+//   --update-surface   record the Codex methods and notifications installed now as known
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
+
+const SURFACE = join(dirname(fileURLToPath(import.meta.url)), "native-surface.json");
+const args = process.argv.slice(2);
+const option = (name) => args.includes(name);
+const jsonOut = args.includes("--json") ? args[args.indexOf("--json") + 1] : null;
+const only = args.find((arg) => arg === "codex" || arg === "claude");
+const findings = [];
+function report(line) {
+  findings.push(line);
+  console.log(line);
+}
 
 // "option": a Verre composer option. "verre": Verre fills or reads it itself.
 // "never: …": breaks a product rule. "unused: …": deliberately left to the agent's own defaults.
@@ -192,8 +210,8 @@ const CLAUDE_MODEL_FIELDS = {
 function compare(label, native, known) {
   const missing = [...native].filter((name) => !(name in known)).sort();
   const stale = Object.keys(known).filter((name) => !native.has(name)).sort();
-  for (const name of missing) console.log(`NEW   ${label} ${name}: decide how Verre handles it, then record it here`);
-  for (const name of stale) console.log(`GONE  ${label} ${name}: no longer offered; remove it here and check the adapter`);
+  for (const name of missing) report(`NEW   ${label} ${name}: decide how Verre handles it, then record it here`);
+  for (const name of stale) report(`GONE  ${label} ${name}: no longer offered; remove it here and check the adapter`);
   if (!missing.length && !stale.length) console.log(`ok    ${label}: ${native.size} fields`);
   return missing.length + stale.length;
 }
@@ -219,14 +237,56 @@ function codex() {
     for (const [name, required] of Object.entries(CODEX_REQUIRED)) {
       const present = new Set(fields(name));
       for (const field of required.filter((field) => !present.has(field))) {
-        console.log(`GONE  Codex ${name}.${field}: Verre uses it there; update the adapter`);
+        report(`GONE  Codex ${name}.${field}: Verre uses it there; update the adapter`);
         problems += 1;
       }
     }
-    return problems + compare("Codex request", request, CODEX_REQUEST_FIELDS) + compare("Codex model", new Set(fields("Model")), CODEX_MODEL_FIELDS);
+    return (
+      problems +
+      compare("Codex request", request, CODEX_REQUEST_FIELDS) +
+      compare("Codex model", new Set(fields("Model")), CODEX_MODEL_FIELDS) +
+      surface(dir, version)
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** Every `method` a schema file in `dir` names, by file: requests the client may send and
+ * notifications the server may send. */
+function methods(dir, file) {
+  const found = new Set();
+  const walk = (value) => {
+    if (!value || typeof value !== "object") return;
+    for (const name of value.properties?.method?.enum ?? []) found.add(name);
+    for (const child of Object.values(value)) walk(child);
+  };
+  walk(JSON.parse(readFileSync(join(dir, file), "utf8")));
+  return found;
+}
+
+function surface(dir, version) {
+  const names = ["ClientRequest.json", "ServerNotification.json", "ServerRequest.json"].filter((file) =>
+    readdirSync(dir).includes(file),
+  );
+  const now = Object.fromEntries(names.map((file) => [file.replace(".json", ""), [...methods(dir, file)].sort()]));
+  if (option("--update-surface")) {
+    writeFileSync(SURFACE, `${JSON.stringify({ codex: { version, ...now } }, null, 2)}\n`);
+    console.log(`ok    Codex surface recorded for ${version}`);
+    return 0;
+  }
+  const known = JSON.parse(readFileSync(SURFACE, "utf8")).codex;
+  let problems = 0;
+  for (const [kind, list] of Object.entries(now)) {
+    const before = new Set(known[kind] ?? []);
+    const added = list.filter((name) => !before.has(name));
+    const removed = [...before].filter((name) => !list.includes(name));
+    for (const name of added) report(`NEW   Codex ${kind} ${name}: see whether Verre should use it, then --update-surface`);
+    for (const name of removed) report(`GONE  Codex ${kind} ${name}: check whether Verre used it, then --update-surface`);
+    if (!added.length && !removed.length) console.log(`ok    Codex ${kind}: ${list.length} methods (recorded for ${known.version})`);
+    problems += added.length + removed.length;
+  }
+  return problems;
 }
 
 /** The program itself rather than a shell, so stopping it cannot leave Claude Code running. */
@@ -279,17 +339,31 @@ async function claude() {
   console.log(`claude ${run("claude", ["--version"]).trim()}`);
   const cwd = mkdtempSync(join(tmpdir(), "verre-claude-check-"));
   try {
-    return compare("Claude flag", flags, CLAUDE_FLAGS) + compare("Claude model", await claudeModels(cwd), CLAUDE_MODEL_FIELDS);
+    const flagProblems = compare("Claude flag", flags, CLAUDE_FLAGS);
+    if (option("--no-claude-models")) return flagProblems;
+    return flagProblems + compare("Claude model", await claudeModels(cwd), CLAUDE_MODEL_FIELDS);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
 }
 
-const only = process.argv[2];
 let problems = 0;
 if (!only || only === "codex") problems += codex();
 if (!only || only === "claude") problems += await claude();
-if (problems) {
+if (jsonOut) {
+  const markdown = problems
+    ? [
+        "## Native settings to decide",
+        "",
+        `\`scripts/check-native-options.mjs\` found **${problems}** change(s) in the latest Codex and Claude Code:`,
+        "",
+        ...findings.map((line) => `- \`${line.replace(/\s+/g, " ")}\``),
+        "",
+        "Decide how Verre handles each one (see `docs/agents/codex-notes.md` and `claude-notes.md`), then record it in the script or with `--update-surface`.",
+      ].join("\n")
+    : "Codex and Claude Code offer nothing Verre has not decided on.";
+  writeFileSync(jsonOut, JSON.stringify({ hasDrift: problems > 0, count: problems, findings, markdown: `${markdown}\n` }, null, 2));
+} else if (problems) {
   console.log(`\n${problems} native setting(s) need a decision. See docs/agents/codex-notes.md and claude-notes.md.`);
   process.exit(1);
 }

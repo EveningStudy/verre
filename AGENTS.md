@@ -40,7 +40,7 @@ Every feature or UI change must protect the whole product from incremental bloat
 
 - Rust: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 - Web: `pnpm --dir apps/web install`, `pnpm --dir apps/web typecheck`, `pnpm --dir apps/web build`, `pnpm --dir apps/web dev`.
-- Native settings: `node scripts/check-native-options.mjs` after Codex or Claude Code updates and before a release. It reads their schema, help and model list without sending a prompt, and fails on any setting Verre has not decided on.
+- Native settings: `node scripts/check-native-options.mjs` after Codex or Claude Code updates and before a release. It reads their schema, help and model list without sending a prompt, and fails on any setting or Codex method Verre has not decided on (`--update-surface` records the Codex methods once decided). `.github/workflows/native-drift.yml` runs it weekly against the latest releases.
 - On this Windows machine cargo lives in `~/.cargo/bin`; add it to `PATH` if the shell does not have it.
 
 ## Conventions
