@@ -64,7 +64,11 @@ export function basename(path: string | null | undefined) {
 
 export function tildePath(path: string | null | undefined, home: string | null | undefined) {
   if (!path) return "";
-  if (home && path.toLowerCase().startsWith(home.toLowerCase())) return `~${path.slice(home.length)}`;
+  if (!home) return path;
+  const root = home.replace(/[\\/]+$/, "");
+  if (!root) return path;
+  const next = path[root.length];
+  if (path.toLowerCase().startsWith(root.toLowerCase()) && (next === undefined || next === "/" || next === "\\")) return `~${path.slice(root.length)}`;
   return path;
 }
 
