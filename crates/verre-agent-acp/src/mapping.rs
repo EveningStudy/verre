@@ -554,6 +554,7 @@ fn config_option(value: &Value) -> Option<ConfigOption> {
 
 pub fn command(value: &Value) -> Option<SlashCommand> {
     Some(SlashCommand {
+        native: None,
         name: string(value, "name")?,
         description: string(value, "description"),
         input_hint: string(&value["input"], "hint"),

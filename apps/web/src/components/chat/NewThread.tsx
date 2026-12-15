@@ -68,6 +68,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     agents.find((a) => a.id === agentId && usable(a)) ??
     agents.find((a) => usable(a) && a.auth.state !== "required") ??
     agents.find(usable);
+  const canPrepare = agent && (agent.kind !== "acp" || agent.capabilities.sessionManagement.delete);
   const optionsRevision = useStore((s) => (agent ? (s.optionsRevision[agent.id] ?? 0) : 0));
   const visibleProjects = useMemo(() => {
     return projects
@@ -179,8 +180,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
       })
       .catch((error) => {
         if (reqSeqRef.current !== seq) return;
-        setNeedsSession(true);
-        if (prepareModel) toast.error(errorMessage(error));
+        setOptionsError(errorMessage(error));
       });
   };
 
@@ -240,6 +240,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
       .request("agents.options", { agentId: agent.id, ...(effectiveCwd ? { cwd: effectiveCwd } : {}), prepare: true })
       .then((result) => {
         if (reqSeqRef.current !== seq) return;
+        setOptionsError(null);
         return hydrateLoadedOptions(agent.id, effectiveCwd, realProjectCwd, result, seq, true);
       })
       .catch((error) => toast.error(errorMessage(error)))
@@ -263,10 +264,22 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
         agentId: agent.id,
         ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
         selected: { [optionId]: value },
-        prepare: true,
+        ...(canPrepare ? { prepare: true } : {}),
       })
       .then((result) => {
         if (reqSeqRef.current !== seq) return;
+        if (!canPrepare && result.needsSession) {
+          setDefaultModelAcceptedFor(null);
+          setNeedsSession(true);
+          setBaseOptions((options) => options.filter((option) => option.category !== "thought_level"));
+          setOverrides((current) => {
+            const next = { ...current, [optionId]: value };
+            for (const option of baseOptions) if (option.category === "thought_level") delete next[option.id];
+            return next;
+          });
+          rememberAgentOption(agent.id, realProjectCwd, changed, value, defaults[optionId], value, bypassMemoryScope);
+          return;
+        }
         const applied = result.options.find((option) => option.id === optionId);
         if (result.needsSession || applied?.currentValue !== value) throw new Error(t("composer.modelUnavailable"));
         setDefaultModelAcceptedFor(null);
@@ -394,6 +407,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
                 current={agent}
                 loading={agentsLoading}
                 onChange={setAgentId}
+                onRefresh={!loadingOptions && !needsSignIn && !missingFolder && !needsSession && canPrepare ? prepareOptions : undefined}
               />
               {loadingOptions ? <Spinner className="mx-1.5 size-3.5 text-muted-foreground" /> : null}
               {optionsError && !loadingOptions && agent ? (
@@ -407,7 +421,10 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
                   <span>{t("composer.optionsFailed")}</span>
                 </button>
               ) : null}
-              {needsSession && !loadingOptions && agent ? (
+              {needsSession && !loadingOptions && agent && !canPrepare ? (
+                <span className="text-xs text-muted-foreground">{t("composer.optionsAfterSend")}</span>
+              ) : null}
+              {needsSession && !loadingOptions && canPrepare ? (
                 <button
                   type="button"
                   onClick={prepareOptions}
@@ -456,10 +473,12 @@ function AgentPicker({
   agents,
   current,
   loading,
+  onRefresh,
   onChange,
 }: {
   agents: AgentInfo[];
   current: AgentInfo | undefined;
+  onRefresh?: () => void;
   loading: boolean;
   onChange: (id: string) => void;
 }) {
@@ -516,6 +535,7 @@ function AgentPicker({
           </MenuRadioGroup>
         )}
         <MenuSeparator />
+        {onRefresh ? <MenuItem onClick={onRefresh}><RefreshCwIcon />{t("composer.refreshOptions")}</MenuItem> : null}
         <MenuItem
           disabled={loading}
           onClick={() => {

@@ -38,5 +38,12 @@ export default defineConfig({
   build: {
     target: "es2022",
     chunkSizeWarningLimit: 900,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: "ui", test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler|@base-ui|@floating-ui)[\\/]/ }],
+        },
+      },
+    },
   },
 });

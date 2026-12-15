@@ -2,11 +2,14 @@
 //! keeps no record of stays in Verre's overlay, and clients say so from
 //! `AgentCapabilities.sessionManagement`.
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{atomic::Ordering, Arc},
+};
 
 use verre_agent_api::{Agent, Result};
 use verre_proto::{
-    rpc::{ProjectAddParams, ProjectArchiveResult, ThreadUpdateParams},
+    rpc::{ProjectArchiveParams, ProjectArchiveResult, ThreadUpdateParams},
     SessionManagement, ThreadSummary,
 };
 
@@ -43,23 +46,32 @@ impl Core {
         self: &Arc<Self>,
         params: ThreadUpdateParams,
     ) -> Result<ThreadSummary> {
+        let _change = self.history_edits.write().await;
+        self.apply_thread_update(params).await
+    }
+
+    async fn apply_thread_update(
+        self: &Arc<Self>,
+        mut params: ThreadUpdateParams,
+    ) -> Result<ThreadSummary> {
         let title = params
             .title
             .as_deref()
             .map(str::trim)
-            .filter(|title| !title.is_empty());
+            .filter(|title| !title.is_empty())
+            .map(str::to_owned);
+        let mut native_changed = false;
+        let mut native_id_changed = None;
         if title.is_some() || params.archived.is_some() {
             let summary = self.known_summary(&params.thread_id)?;
             let registry = self.registry();
             if let Ok(agent) = registry.get(&summary.agent_id) {
                 let manage = Self::management(agent.as_ref());
-                let rename = title.filter(|_| manage.rename);
-                let archive = params
-                    .archived
-                    .filter(|archived| manage.archive && *archived != summary.archived);
+                let rename = title.as_deref().filter(|_| manage.rename);
+                let archive = params.archived.filter(|_| manage.archive);
                 if rename.is_some() || archive.is_some() {
                     self.check_agent_enabled(&summary.agent_id)?;
-                    if !agent.manages_attached_sessions() {
+                    if archive.is_some() || !agent.manages_attached_sessions() {
                         self.release_for_change(&summary.id).await?;
                     }
                     let cwd = summary.cwd.as_deref().map(Path::new);
@@ -68,109 +80,192 @@ impl Core {
                             agent.rename(&summary.native_id, cwd, title)
                         })
                         .await?;
+                        self.store.set_native_title(&summary.id, title)?;
+                        self.session_change_gen.fetch_add(1, Ordering::AcqRel);
+                        if self.home.read_state(|state| {
+                            state
+                                .threads
+                                .get(&summary.id)
+                                .is_some_and(|o| o.title.is_some() || o.title_base.is_some())
+                        }) {
+                            self.home.change_state(|state| {
+                                if let Some(old) = state.threads.get_mut(&summary.id) {
+                                    old.title = None;
+                                    old.title_base = None;
+                                }
+                            })?;
+                        }
+                        if let Some(actor) = self.sessions.get(&summary.id) {
+                            actor.set_native_title(title.to_owned());
+                        }
+                        params.title = None;
+                        native_changed = true;
+                        native_id_changed = Some(summary.id.clone());
                     }
                     if let Some(archived) = archive {
                         self.user_agent_call_on(&registry, &summary.agent_id, || {
                             agent.set_archived(&summary.native_id, cwd, archived)
                         })
                         .await?;
+                        self.store.set_archived(&summary.id, archived)?;
+                        self.session_change_gen.fetch_add(1, Ordering::AcqRel);
+                        if self.home.read_state(|state| {
+                            state
+                                .threads
+                                .get(&summary.id)
+                                .is_some_and(|o| o.archived.is_some())
+                        }) {
+                            self.home.change_state(|state| {
+                                if let Some(old) = state.threads.get_mut(&summary.id) {
+                                    old.archived = None;
+                                    old.archived_at = None;
+                                }
+                            })?;
+                        }
+                        if let Some(actor) = self.sessions.get(&summary.id) {
+                            actor.refresh_listing();
+                        }
+                        self.project_refresh_requested
+                            .store(true, Ordering::Release);
+                        params.archived = None;
+                        native_changed = true;
+                        native_id_changed = Some(summary.id.clone());
                     }
                 }
             }
         }
+        if native_changed
+            && params.title.is_none()
+            && params.archived.is_none()
+            && params.pinned.is_none()
+        {
+            let id = native_id_changed.as_deref().unwrap_or(&params.thread_id);
+            let updated = self.overlay(self.known_summary(id)?);
+            self.publish(verre_proto::rpc::ServerEvent::ThreadsUpserted {
+                threads: vec![updated.clone()],
+            });
+            return Ok(updated);
+        }
         self.update_thread(params)
     }
 
-    /// `projects.archiveThreads`, then the same in the agents' own records where they keep it.
     pub(crate) async fn archive_project_threads_everywhere(
         self: &Arc<Self>,
-        params: ProjectAddParams,
+        params: ProjectArchiveParams,
     ) -> Result<ProjectArchiveResult> {
         let core = Arc::clone(self);
-        let result = tokio::task::spawn_blocking(move || core.archive_project_threads(params))
-            .await
-            .map_err(internal)??;
-        let registry = self.registry();
-        for id in &result.archived_thread_ids {
-            let Ok(summary) = self.known_summary(id) else {
-                continue;
-            };
-            let Ok(agent) = registry.get(&summary.agent_id) else {
-                continue;
-            };
-            if !Self::management(agent.as_ref()).archive || summary.archived {
-                continue;
-            }
-            let cwd = summary.cwd.as_deref().map(Path::new);
-            if let Err(error) = self
-                .user_agent_call_on(&registry, &summary.agent_id, || {
-                    agent.set_archived(&summary.native_id, cwd, true)
+        let (mut result, native) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let registry = core.registry();
+            let (native, local): (Vec<_>, Vec<_>) =
+                core.archive_candidates(params)?.into_iter().partition(|s| {
+                    registry
+                        .get(&s.agent_id)
+                        .is_ok_and(|a| Self::management(a.as_ref()).archive)
+                });
+            Ok((core.archive_local(local)?, native))
+        })
+        .await
+        .map_err(internal)??;
+        for candidate in native {
+            let _change = self.history_edits.write().await;
+            let id = candidate.id;
+            let attempt = async {
+                let current = self.overlay(self.known_summary(&id)?);
+                if current.pinned
+                    || current.live
+                    || current.archived
+                    || current.updated_at != candidate.updated_at
+                {
+                    return Err(crate::bad_request("Conversation changed during archive"));
+                }
+                self.apply_thread_update(ThreadUpdateParams {
+                    thread_id: id.clone(),
+                    archived: Some(true),
+                    title: None,
+                    pinned: None,
                 })
                 .await
-            {
-                self.home.log(&format!(
-                    "Archived {id} in Verre, but its agent did not: {error}"
-                ));
+            }
+            .await;
+            match attempt {
+                Ok(_) => result.archived_thread_ids.push(id),
+                Err(error) => {
+                    result.failures.insert(id, error.to_string());
+                }
             }
         }
+        result.archived_count = result.archived_thread_ids.len() as u32;
         Ok(result)
     }
 
-    /// `threads.delete`: removes the session from the agent's own records through the agent's
-    /// own interface, then everything Verre kept about it.
-    pub(crate) async fn delete_thread(self: &Arc<Self>, thread_id: &str) -> Result<()> {
+    pub(crate) fn delete_children(&self, thread_id: &str) -> Result<Vec<String>> {
+        let summary = self.known_summary(thread_id)?;
+        let mut children = Vec::new();
+        for (child, link) in self.store.children(thread_id)? {
+            if link.confidence != verre_proto::LinkConfidence::Exact {
+                continue;
+            }
+            if self
+                .store
+                .get(&child)?
+                .is_some_and(|s| s.agent_id == summary.agent_id && s.internal)
+            {
+                children.push(child);
+            }
+        }
+        children.sort();
+        children.dedup();
+        Ok(children)
+    }
+
+    pub(crate) async fn delete_thread(
+        self: &Arc<Self>,
+        thread_id: &str,
+        confirmed: &[String],
+    ) -> Result<()> {
+        let _change = self.history_edits.write().await;
         let summary = self.known_summary(thread_id)?;
         self.check_agent_enabled(&summary.agent_id)?;
         let registry = self.registry();
         let agent = registry.get(&summary.agent_id)?;
+        let children = self.delete_children(thread_id)?;
+        let mut confirmed = confirmed.to_vec();
+        confirmed.sort();
+        confirmed.dedup();
+        if children != confirmed {
+            return Err(crate::bad_request(
+                "Linked conversations changed. Check the deletion again.",
+            ));
+        }
         self.release_for_change(thread_id).await?;
-        let cwd = summary.cwd.as_deref().map(Path::new);
-        self.user_agent_call_on(&registry, &summary.agent_id, || {
-            agent.delete(&summary.native_id, cwd)
-        })
-        .await?;
-        let mut gone = vec![thread_id.to_owned()];
-        // Sub-agent sessions the agent ran for this conversation, such as a Codex review, are
-        // part of it; the agent's own delete keeps them, and nothing else would show them again.
-        for (child, link) in self.store.children(thread_id).unwrap_or_default() {
-            let Ok(Some(native)) = self.store.get(&child) else {
-                continue;
-            };
-            if native.agent_id != summary.agent_id
-                || !native.internal
-                || link.confidence != verre_proto::LinkConfidence::Exact
-            {
-                continue;
-            }
-            let cwd = native.cwd.as_deref().map(Path::new);
-            match self
-                .user_agent_call_on(&registry, &summary.agent_id, || {
-                    agent.delete(&native.native_id, cwd)
-                })
-                .await
-            {
-                Ok(()) => gone.push(child),
-                Err(error) => self.home.log(&format!(
-                    "Could not delete {child} with its parent: {error}"
-                )),
-            }
+        for child in &children {
+            self.release_for_change(child).await?;
         }
-        for id in &gone {
+        // Keep the parent available for retry if a child refuses deletion.
+        for id in children
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(thread_id))
+        {
+            let native = self.known_summary(id)?;
+            self.user_agent_call_on(&registry, &summary.agent_id, || {
+                agent.delete(&native.native_id, native.cwd.as_deref().map(Path::new))
+            })
+            .await?;
             self.sessions.remove(id);
+            let changes = self.store.remove(vec![id.to_owned()])?;
+            self.session_change_gen.fetch_add(1, Ordering::AcqRel);
+            self.publish_history(changes);
         }
-        let mut changes = self.store.remove(gone.clone())?;
-        for id in gone {
-            if !changes.removed.contains(&id) {
-                changes.removed.push(id);
-            }
-        }
-        self.publish_history(changes);
         Ok(())
     }
 
     /// After the first turn of a session started in Verre, asks its agent for a short title in a
     /// side request and saves it as the session's own name, unless the user named it meanwhile.
-    pub(crate) fn request_title(self: &Arc<Self>, summary: ThreadSummary) {
+    pub(crate) fn request_title(
+        self: &Arc<Self>,
+        summary: ThreadSummary,
+    ) -> tokio::task::JoinHandle<()> {
         let core = Arc::clone(self);
         tokio::spawn(async move {
             let registry = core.registry();
@@ -186,7 +281,17 @@ impl Core {
                 })
             };
             let result = async {
-                if !agent.manages_attached_sessions() || named(&core) {
+                let skip = || {
+                    !core.home.settings().auto_title
+                        || named(&core)
+                        || core.sessions.get(&summary.id).is_none()
+                };
+                let has_name = || {
+                    core.user_agent_call_on(&registry, &summary.agent_id, || {
+                        agent.has_native_name(&summary.native_id)
+                    })
+                };
+                if !agent.manages_attached_sessions() || skip() || has_name().await? || skip() {
                     return Ok(());
                 }
                 let title = core
@@ -194,7 +299,8 @@ impl Core {
                         agent.suggest_title(&summary.native_id)
                     })
                     .await?;
-                if named(&core) {
+                let _change = core.history_edits.write().await;
+                if skip() || has_name().await? || skip() {
                     return Ok(());
                 }
                 let cwd = summary.cwd.as_deref().map(Path::new);
@@ -208,7 +314,7 @@ impl Core {
                 core.home
                     .log(&format!("Could not title {}: {error}", summary.id));
             }
-        });
+        })
     }
 
     /// Names given in Verre before it kept the agent's title beside them yield to a later rename
@@ -334,6 +440,19 @@ mod tests {
             self.call(format!("delete {native_id}"))
         }
 
+        fn manages_attached_sessions(&self) -> bool {
+            self.management.auto_title
+        }
+        async fn has_native_name(&self, _: &str) -> Result<bool> {
+            let mut calls = self.calls.lock().unwrap();
+            let named = self.refuse && calls.iter().any(|s| s == "sample");
+            calls.push("read".into());
+            Ok(named)
+        }
+        async fn suggest_title(&self, _: &str) -> Result<String> {
+            self.calls.lock().unwrap().push("sample".into());
+            Ok("Generated".into())
+        }
         async fn shutdown(&self) {}
     }
 
@@ -402,6 +521,111 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn auto_title_checks_for_a_native_rename_after_sampling() {
+        for renamed in [true, false] {
+            let (_dir, core, agent) = setup(
+                SessionManagement {
+                    auto_title: true,
+                    rename: true,
+                    ..Default::default()
+                },
+                renamed,
+            );
+            core.home
+                .update_settings(serde_json::json!({"autoTitle": true}), |_, _| Ok(()))
+                .unwrap();
+            let thread = core.thread("codex:native").await.unwrap();
+            core.request_title(thread.summary()).await.unwrap();
+            let calls = agent.calls.lock().unwrap();
+            assert_eq!(calls[..3], ["read", "sample", "read"]);
+            assert_eq!(
+                calls.iter().any(|s| s == "rename native Generated"),
+                !renamed
+            );
+        }
+    }
+
+    fn archive(archived: bool) -> ThreadUpdateParams {
+        ThreadUpdateParams {
+            title: None,
+            archived: Some(archived),
+            ..rename("")
+        }
+    }
+
+    #[tokio::test]
+    async fn immediate_undo_reaches_the_agent_and_later_native_changes_win() {
+        let (_dir, core, agent) = setup(
+            SessionManagement {
+                archive: true,
+                ..Default::default()
+            },
+            false,
+        );
+        for archived in [true, false] {
+            let result = core
+                .update_thread_everywhere(archive(archived))
+                .await
+                .unwrap();
+            assert_eq!(result.archived, archived);
+            assert_eq!(
+                core.store.get(&result.id).unwrap().unwrap().archived,
+                archived
+            );
+        }
+        assert_eq!(
+            *agent.calls.lock().unwrap(),
+            ["archive native true", "archive native false"]
+        );
+        let mut thread = core.store.get("codex:native").unwrap().unwrap();
+        thread.archived = true;
+        thread.updated_at += 5;
+        core.store.mark(&thread, None, "external", "title").unwrap();
+        assert!(
+            core.overlay(core.store.get(&thread.id).unwrap().unwrap())
+                .archived
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_batch_item_stays_visible_and_out_of_undo() {
+        let (dir, core, agent) = setup(
+            SessionManagement {
+                archive: true,
+                ..Default::default()
+            },
+            true,
+        );
+        let mut thread = core.store.get("codex:native").unwrap().unwrap();
+        let path = crate::files::normalize(dir.path())
+            .to_string_lossy()
+            .into_owned();
+        thread.cwd = Some(path.clone());
+        core.store.mark(&thread, None, "batch", "title").unwrap();
+        let skipped = core
+            .archive_project_threads_everywhere(ProjectArchiveParams {
+                path: path.clone(),
+                thread_ids: Some(["codex:unrelated".to_owned()].into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(skipped.archived_count, 0);
+        assert!(agent.calls.lock().unwrap().is_empty());
+        let result = core
+            .archive_project_threads_everywhere(ProjectArchiveParams {
+                path,
+                thread_ids: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(*agent.calls.lock().unwrap(), ["archive native true"]);
+        assert_eq!(result.archived_count, 0);
+        assert!(result.archived_thread_ids.is_empty());
+        assert!(result.failures.contains_key(&thread.id));
+        assert!(!core.overlay(thread).archived);
+    }
+
+    #[tokio::test]
     async fn a_new_name_goes_to_an_agent_that_keeps_names_and_a_later_native_one_wins() {
         let management = SessionManagement {
             rename: true,
@@ -414,6 +638,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(thread.title, "Mine");
+        assert_eq!(
+            core.store.get("codex:native").unwrap().unwrap().title,
+            "Mine"
+        );
+        assert!(core.home.read_state(|state| state
+            .threads
+            .get("codex:native")
+            .and_then(|o| o.title.as_ref())
+            .is_none()));
+        let second = core
+            .update_thread_everywhere(rename("Final"))
+            .await
+            .unwrap();
+        assert_eq!(second.title, "Final");
+        assert_eq!(shown(&core), "Final");
         core.update_thread_everywhere(ThreadUpdateParams {
             title: None,
             archived: Some(true),
@@ -423,10 +662,14 @@ mod tests {
         .unwrap();
         assert_eq!(
             *agent.calls.lock().unwrap(),
-            ["rename native Mine", "archive native true"]
+            [
+                "rename native Mine",
+                "rename native Final",
+                "archive native true"
+            ]
         );
-        index(&core, "Mine");
-        assert_eq!(shown(&core), "Mine");
+        index(&core, "Final");
+        assert_eq!(shown(&core), "Final");
         index(&core, "Renamed in the agent's app");
         assert_eq!(shown(&core), "Renamed in the agent's app");
     }
@@ -514,24 +757,47 @@ mod tests {
         core.store
             .mark(&child, Some("codex:native"), "review", "Review")
             .unwrap();
-        assert_eq!(core.store.children("codex:native").unwrap().len(), 1);
+        assert_eq!(
+            core.delete_children("codex:native").unwrap(),
+            ["codex:review"]
+        );
+        assert!(core.delete_thread("codex:native", &[]).await.is_err());
+        assert!(agent.calls.lock().unwrap().is_empty());
         let mut events = core.events.subscribe();
-        core.delete_thread("codex:native").await.unwrap();
+        core.delete_thread("codex:native", &["codex:review".into()])
+            .await
+            .unwrap();
         assert_eq!(
             *agent.calls.lock().unwrap(),
-            ["delete native", "delete review"]
+            ["delete review", "delete native"]
         );
         assert!(core.store.get("codex:native").unwrap().is_none());
         assert!(core.store.get("codex:review").unwrap().is_none());
         assert!(core.home.read_state(|state| state.threads.is_empty()));
         assert!(core.home.read_raw("codex:native").unwrap().is_empty());
-        let removed = std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
-            matches!(&*event, ServerEvent::ThreadsRemoved { thread_ids } if thread_ids.contains(&"codex:native".to_owned()) && thread_ids.contains(&"codex:review".to_owned()))
-        });
-        assert!(removed);
+        let removed: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match &*event {
+                ServerEvent::ThreadsRemoved { thread_ids } => Some(thread_ids.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(removed, ["codex:review", "codex:native"]);
 
-        let (_root, core, _agent) = setup(management, true);
-        assert!(core.delete_thread("codex:native").await.is_err());
+        let (_root, core, agent) = setup(management.clone(), true);
+        core.store
+            .mark(&child, Some("codex:native"), "review", "Review")
+            .unwrap();
+        assert!(core
+            .delete_thread("codex:native", std::slice::from_ref(&child.id))
+            .await
+            .is_err());
+        assert_eq!(*agent.calls.lock().unwrap(), ["delete review"]);
+        assert!(core.store.get(&child.id).unwrap().is_some());
+        assert!(core.store.get("codex:native").unwrap().is_some());
+        let (_root, core, agent) = setup(management, true);
+        assert!(core.delete_thread("codex:native", &[]).await.is_err());
+        assert_eq!(*agent.calls.lock().unwrap(), ["delete native"]);
         assert!(core.store.get("codex:native").unwrap().is_some());
     }
 }

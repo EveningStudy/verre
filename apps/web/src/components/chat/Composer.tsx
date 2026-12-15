@@ -487,7 +487,9 @@ export function Composer(props: ComposerProps) {
   const canSend = hasContent && !props.readOnly && !props.sendBlocked && !sending;
   const unconfirmed = useStore((s) => !!s.unconfirmedDrafts[props.draftKey]);
   const draftNotice = useStore((s) => s.draftNotices[props.draftKey]);
-  const unknownCommand = props.readOnly ? null : unlistedCommand(draft, props.commands);
+  const unknownCommand = props.readOnly ? null : unlistedCommand(draft, props.commands, attachments.length);
+  const completingCommand = trigger?.kind === "command" && suggestions.length > 0 &&
+    !suggestions.some((item) => item.label.toLowerCase() === "/" + unknownCommand?.toLowerCase());
 
   const submit = async () => {
     if (!canSend) return;
@@ -599,7 +601,7 @@ export function Composer(props: ComposerProps) {
           </button>
         </div>
       ) : null}
-      {unknownCommand && !(trigger?.kind === "command" && suggestions.length > 0) ? (
+      {unknownCommand && !completingCommand ? (
         <div role="status" className="mb-1.5 flex items-center gap-2 rounded-lg border border-border/70 bg-card/75 px-2.5 py-1 text-xs text-muted-foreground">
           <InfoIcon className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">

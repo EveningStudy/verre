@@ -47,6 +47,8 @@ pub struct AcpAgent {
     connection: Mutex<Weak<Connection>>,
     /// Whether the last runtime that started can load or resume sessions; kept after it exits.
     resumes: Mutex<Option<bool>>,
+    /// Whether the last runtime that started advertises `session/delete`; kept after it exits.
+    deletes: Mutex<Option<bool>>,
     /// Sessions the agent listed but could not find when asked to continue them.
     refused: Mutex<HashSet<String>>,
     previous_method: Option<Arc<Mutex<Option<String>>>>,
@@ -104,6 +106,7 @@ impl AcpAgent {
             directories: Mutex::new(HashMap::new()),
             connection: Mutex::new(Weak::new()),
             resumes: Mutex::new(None),
+            deletes: Mutex::new(None),
             refused: Mutex::default(),
             quota: None,
             delete_command: None,
@@ -150,8 +153,13 @@ impl AcpAgent {
     }
 
     fn session_management(&self, caps: Option<&Capabilities>) -> verre_proto::SessionManagement {
+        let delete = self.delete_command.is_some()
+            || caps
+                .map(|caps| caps.delete)
+                .or_else(|| *self.deletes.lock().unwrap())
+                .unwrap_or(false);
         verre_proto::SessionManagement {
-            delete: self.delete_command.is_some() || caps.is_some_and(|caps| caps.delete),
+            delete,
             resume_command: self.resume_command.clone(),
             ..Default::default()
         }
@@ -263,6 +271,7 @@ impl AcpAgent {
         });
         *self.resumes.lock().unwrap() =
             Some(runtime.capabilities.load || runtime.capabilities.resume);
+        *self.deletes.lock().unwrap() = Some(runtime.capabilities.delete);
         *current = Some(Arc::clone(&runtime));
         *self.connection.lock().unwrap() = Arc::downgrade(&runtime.connection);
         Ok(runtime)
@@ -785,6 +794,12 @@ impl Agent for AcpAgent {
     ) -> Result<AgentOptions> {
         let cwd = self.cwd(cwd)?;
         let runtime = self.runtime(Some(&cwd)).await?;
+        if !runtime.capabilities.delete && self.delete_command.is_none() {
+            return Err(AgentError::new(
+                ErrorCode::BadRequest,
+                "Options are available after the first message. This agent cannot remove a temporary session.",
+            ));
+        }
         let _lifecycle = runtime.connection.lifecycle.lock().await;
         let previous = runtime.prepared.lock().unwrap().take();
         let session = match previous {

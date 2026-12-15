@@ -27,7 +27,6 @@ import {
   SettingsIcon,
   SquarePenIcon,
   SquareTerminalIcon,
-  Trash2Icon,
   UnplugIcon,
   XIcon,
 } from "lucide-react";
@@ -35,7 +34,6 @@ import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRe
 import type { AppInfo, Project, ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { normalizePathKey as normalize, relativeTime } from "~/lib/format";
-import { managementOf, resumeCommand } from "~/lib/sessionManagement";
 import { ariaShortcut, formatShortcut, useBinding } from "~/lib/keyboard";
 import { cn, copyText } from "~/lib/utils";
 import { RpcFailure } from "~/api/protocol";
@@ -49,6 +47,7 @@ import { FolderBrowser } from "../FolderBrowser";
 import { useNow } from "../hooks";
 import { ProjectMonogram } from "../ProjectMonogram";
 import { RenameDialog } from "../RenameDialog";
+import { ThreadDeleteMenuItem, ThreadResumeMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
 import { Button } from "../ui/button";
 import {
   ContextMenu,
@@ -60,7 +59,6 @@ import {
   MenuCheckboxItem,
   MenuGroupLabel,
   MenuItem,
-  MenuItemHint,
   MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
@@ -179,30 +177,6 @@ function byPinThenRecent(a: ThreadSummary, b: ThreadSummary) {
 const RenameContext = createContext<(thread: ThreadSummary) => void>(() => undefined);
 const DeleteContext = createContext<(thread: ThreadSummary) => void>(() => undefined);
 
-/** Hands the session to its agent's own command line: Verre lets go of it first, so only one of
- * them writes the session, then the terminal opens in its folder with the command copied. */
-async function continueInTerminal(thread: ThreadSummary, command: string, cwd: string, t: ReturnType<typeof useT>) {
-  if (thread.live && !(await actions.detach(thread.id))) return;
-  const copied = await copyText(command);
-  await actions.openExternal(cwd, "terminal");
-  toast.info(copied ? t("thread.resumeCopied") : command);
-}
-
-function toggleThreadArchive(thread: ThreadSummary, t: ReturnType<typeof useT>) {
-  const next = !thread.archived;
-  const wasUnread = next && !!useStore.getState().unreadCompleted[thread.id];
-  void actions.updateThread(thread.id, { archived: next }).then((ok) => {
-    if (ok && next) {
-      toast.info(t("thread.archivedToast"), {
-        label: t("common.undo"),
-        onClick: () =>
-          void actions.updateThread(thread.id, { archived: false }).then((restored) => {
-            if (restored && wasUnread) actions.restoreUnread(thread.id);
-          }),
-      });
-    }
-  });
-}
 function copy(text: string, t: ReturnType<typeof useT>) {
   void copyText(text).then((ok) => (ok ? toast.success(t("common.copied")) : undefined));
 }
@@ -215,13 +189,8 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
   const remove = useContext(DeleteContext);
   const cwd = thread.cwd?.trim() ? thread.cwd : null;
   const projects = useStore((s) => s.projects);
-  const agents = useStore((s) => s.agents);
-  const canManageHost = useCanManageHost();
   const quick = isQuickChatFolder(cwd, projects, app);
   const failureId = hasUnseenFailure(thread) ? thread.unseenFailureId : null;
-  const management = managementOf(agents, thread.agentId);
-  const resume = thread.resumable ? resumeCommand(management, thread.nativeId) : null;
-  const agentName = agents.find((agent) => agent.id === thread.agentId)?.name ?? thread.agentId;
   return (
     <>
       {failureId ? (
@@ -257,12 +226,7 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
               {t("open.folder")}
             </MenuItem>
           ) : null}
-          {local && resume ? (
-            <MenuItem onClick={() => void continueInTerminal(thread, resume, cwd, t)}>
-              <SquareTerminalIcon />
-              {t("thread.continueInTerminal")}
-            </MenuItem>
-          ) : null}
+          {local ? <ThreadResumeMenuItem thread={thread} cwd={cwd} /> : null}
         </>
       ) : null}
       <MenuSeparator />
@@ -270,12 +234,7 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
         <CopyIcon />
         {t("thread.copyId")}
       </MenuItem>
-      {resume && !local ? (
-        <MenuItem onClick={() => copy(resume, t)}>
-          <SquareTerminalIcon />
-          {t("thread.copyResume")}
-        </MenuItem>
-      ) : null}
+      {!local ? <ThreadResumeMenuItem thread={thread} cwd={cwd} /> : null}
       {cwd ? (
         <MenuItem onClick={() => copy(cwd, t)}>
           <CopyIcon />
@@ -297,18 +256,7 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
           {t("thread.detach")}
         </MenuItem>
       ) : null}
-      {canManageHost ? (
-        <>
-          <MenuSeparator />
-          <MenuItem destructive disabled={!management.delete} onClick={() => remove(thread)}>
-            <Trash2Icon />
-            <span className="flex min-w-0 flex-col">
-              <span className="truncate">{t("thread.delete")}</span>
-              {!management.delete ? <MenuItemHint>{t("thread.deleteUnsupported", { agent: agentName })}</MenuItemHint> : null}
-            </span>
-          </MenuItem>
-        </>
-      ) : null}
+      <ThreadDeleteMenuItem thread={thread} onDelete={remove} />
     </>
   );
 }
@@ -513,21 +461,32 @@ const ProjectHeader = memo(function ProjectHeader({ row }: { row: Extract<Sideba
   const [refusal, setRefusal] = useState<string | null>(null);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
-  const archive = async () => {
+  const archive = async (threadIds?: string[]) => {
+    if (archiving) return;
     setArchiving(true);
     try {
-      const result = await actions.archiveProjectThreads(project.path);
+      const result = await actions.archiveProjectThreads(project.path, threadIds);
       const archivedCount = result.archivedCount;
       const archivedThreadIds = result.archivedThreadIds ?? [];
-      if (archivedCount === 0) {
+      const failed = Object.keys(result.failures ?? {});
+      if (failed.length) {
+        toast.error(t("sidebar.archiveFailed", { count: failed.length }) + " " + result.failures[failed[0]!]!, {
+          label: t("common.retry"),
+          onClick: () => void archive(failed),
+        });
+      }
+      if (archivedCount === 0 && !failed.length) {
         toast.info(t("sidebar.archiveProjectEmpty"));
-      } else {
+      } else if (archivedCount) {
         toast.success(
           t("sidebar.archiveProjectDone", { count: archivedCount }),
           archivedThreadIds.length > 0
             ? {
                 label: t("common.undo"),
-                onClick: () => void actions.setThreadsArchived(archivedThreadIds, false),
+                onClick: () =>
+                  void actions.setThreadsArchived(archivedThreadIds, false).then(({ failed: undoFailed, firstError }) => {
+                    if (undoFailed.length && firstError) toast.error(firstError);
+                  }),
               }
             : undefined,
         );

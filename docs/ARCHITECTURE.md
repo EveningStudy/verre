@@ -150,10 +150,13 @@ Renaming, archiving and deleting go through each agent's own interface, as if th
 | Antigravity | Verre only | Verre only | `agy conversations clean --yes <id>` | `agy --conversation <id>` |
 | Kiro, Devin and other ACP agents | Verre only | Verre only | ACP `session/delete` when advertised | Kiro: `kiro-cli chat --resume-id <id>` |
 
+- Native rename and archive changes update the disposable index immediately and clear any local override. Only agents without native support keep a persistent override. A failed batch item is excluded from undo.
+- Before permanent deletion the client previews the linked internal sessions and confirms their IDs. Each completed deletion clears associated drafts on connected clients.
+- ACP option preparation requires an advertised delete method or a preset cleanup command. Otherwise cached choices and session-independent options remain available before the first message.
 - Codex refuses to resume an archived session, so continuing an archived Codex conversation restores it first, as an archived thread in Verre comes back when it continues.
 - A running `agy acp` keeps the files of the conversations it opened locked on Windows. Deleting an Antigravity conversation stops that process first when no other conversation needs it. Sessions Verre opened only to read the new-thread page's options and never used are deleted with the same command once the process has stopped.
 - Verre keeps the agent's own title beside a name given in Verre (`ThreadOverlay.title_base`). A different title later means the session was renamed in the agent's own app, and that name wins.
-- With **Title new conversations automatically** on (off by default), the first confirmed turn of a session started in Verre asks agents with `sessionManagement.autoTitle` for a short title in a side request (Codex `thread/sample`, which answers from the conversation without adding to it), and saves the answer with the agent's own rename, unless the user named the session meanwhile. Each title is one model request on the user's account.
+- With **Title new conversations automatically** on (off by default), the first confirmed turn of a session started in Verre asks agents with `sessionManagement.autoTitle` for a short title in a side request (Codex `thread/sample`, which answers from the conversation without adding to it), and saves the answer with the agent's own rename, unless the user named the session meanwhile. Verre checks for a native name before sampling and again before saving. Each title is one model request on the user's account.
 
 ### Native response references
 

@@ -475,7 +475,7 @@ fn remove_stale_instances(dir: &std::path::Path) {
     for entry in entries.flatten() {
         let path = entry.path();
         if !entry.file_type().is_ok_and(|kind| kind.is_dir())
-            || last_change(&path).is_none_or(|at| at.elapsed().is_ok_and(|age| age < STALE))
+            || last_change(&path).is_none_or(|at| !at.elapsed().is_ok_and(|age| age >= STALE))
         {
             continue;
         }

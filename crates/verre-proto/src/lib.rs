@@ -209,6 +209,10 @@ pub struct ConfigOption {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct SlashCommand {
+    // Dispatched as an exact, text-only native command. Arguments require an input hint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub native: Option<bool>,
     pub name: String,
     pub description: Option<String>,
     pub input_hint: Option<String>,

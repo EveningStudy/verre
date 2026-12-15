@@ -116,6 +116,16 @@ impl Antigravity {
         })
     }
 
+    fn forget_cached(&self, native_id: &str) {
+        self.acp_records
+            .lock()
+            .unwrap()
+            .retain(|record| record.native_id != native_id);
+        for cache in self.caches.iter() {
+            *cache.lock().unwrap() = ListCache::default();
+        }
+    }
+
     /// Whether CLI sessions the agent did not list can be continued. Before the agent has started
     /// in this process, being installed is the best guess, so a scan that never asked it (or a
     /// listing that came back empty) does not turn every session read-only; `attach` corrects a
@@ -229,7 +239,9 @@ impl Agent for Antigravity {
     }
 
     async fn delete(&self, native_id: &str, cwd: Option<&Path>) -> Result<()> {
-        self.acp.delete(native_id, cwd).await
+        self.acp.delete(native_id, cwd).await?;
+        self.forget_cached(native_id);
+        Ok(())
     }
 
     async fn shutdown(&self) {
@@ -299,5 +311,48 @@ mod tests {
             merge_acp_record(&mut disk, None, &acp);
             assert_eq!(disk.updated_at, 2);
         }
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_deleted_session_removes_it_from_offline_listings() {
+        let home = tempfile::tempdir().unwrap();
+        let adapter = Antigravity::new(
+            AcpAgent::new(
+                "antigravity",
+                "Antigravity",
+                SpawnSpec::new(std::env::current_exe().unwrap()),
+            ),
+            home.path().into(),
+        );
+        adapter.acp_records.lock().unwrap().push(SessionRecord {
+            native_id: "gone".into(),
+            title: "Deleted".into(),
+            preview: None,
+            cwd: None,
+            created_at: None,
+            updated_at: 10,
+            source: ThreadSource::Cli,
+            origin: None,
+            model: None,
+            resumable: true,
+            parent_native_id: None,
+            internal: false,
+        });
+        assert!(adapter
+            .list_without_runtime()
+            .await
+            .unwrap()
+            .unwrap()
+            .sessions
+            .iter()
+            .any(|record| record.native_id == "gone"));
+        adapter.forget_cached("gone");
+        assert!(adapter
+            .list_without_runtime()
+            .await
+            .unwrap()
+            .unwrap()
+            .sessions
+            .is_empty());
     }
 }

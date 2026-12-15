@@ -1302,6 +1302,7 @@ fn slash_commands(value: &Value) -> Vec<SlashCommand> {
         .flatten()
         .filter_map(|command| {
             Some(SlashCommand {
+                native: None,
                 name: string(command, "name")
                     .or_else(|| command.as_str())?
                     .trim_start_matches('/')

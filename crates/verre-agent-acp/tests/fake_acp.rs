@@ -218,6 +218,12 @@ fn fake(scenario: &str) {
                     "test"
                 };
                 let mut result = json!({ "protocolVersion":1, "agentCapabilities":{"loadSession":true, "sessionCapabilities":{"list":{},"close":{},"delete":{},"resume":{}}, "promptCapabilities":{"image":true}}, "authMethods":[{"id":method,"name":"Test"}], "_meta":{"ignored":true} });
+                if scenario == "no-delete" {
+                    result["agentCapabilities"]["sessionCapabilities"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("delete");
+                }
                 if scenario == "kiro-native-options" {
                     result["agentCapabilities"]["_meta"] = json!({
                         "kiro": {"extensionMethods": ["_kiro/permissions/presets/list"]}
@@ -248,6 +254,7 @@ fn fake(scenario: &str) {
                 continue;
             }
             Some("session/new") => {
+                assert_ne!(scenario, "no-delete");
                 if scenario == "kiro-native-options" && session_count > 0 {
                     assert_eq!(
                         params["_meta"],
@@ -1385,6 +1392,21 @@ async fn native_quota_command() {
 }
 
 async fn suites() {
+    let protected = agent("no-delete");
+    assert!(
+        !protected
+            .info()
+            .await
+            .capabilities
+            .session_management
+            .delete
+    );
+    let err = protected
+        .prepare_options(None, &BTreeMap::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::BadRequest);
+    protected.shutdown().await;
     devin_history_replay().await;
     acp_replay_boundaries().await;
     kiro_native_history_metadata().await;

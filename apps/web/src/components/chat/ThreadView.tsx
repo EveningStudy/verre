@@ -34,10 +34,12 @@ import { type OpenThread, actions, canAskSide, useIsLocalDesktop, useStore } fro
 import { rememberAgentOption, usePrefs } from "~/state/prefs";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
+import { DeleteThreadDialog } from "../DeleteThreadDialog";
 import { useEditedFiles } from "../drawer/ChangesPanel";
 import { RightDrawer } from "../RightDrawer";
 import { MobileSidebarButton } from "../Shell";
 import { isQuickChatFolder, isScratchOrTempPath } from "../sidebar/Sidebar";
+import { ThreadDeleteMenuItem, ThreadResumeMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, Tip } from "../ui/overlay";
 import { Badge, Spinner } from "../ui/primitives";
@@ -313,6 +315,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
   });
   const local = useIsLocalDesktop();
   const [editing, setEditing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const drag = useWindowDragProps();
   const chromeClass = useHeaderChromeClass("main");
   const cwd = summary.cwd?.trim() ? summary.cwd : null;
@@ -420,19 +423,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
               {summary.pinned ? <PinOffIcon /> : <PinIcon />}
               {summary.pinned ? t("thread.unpin") : t("thread.pin")}
             </MenuItem>
-            <MenuItem
-              onClick={() => {
-                const next = !summary.archived;
-                void actions.updateThread(threadId, { archived: next }).then((ok) => {
-                  if (ok && next) {
-                    toast.info(t("thread.archivedToast"), {
-                      label: t("common.undo"),
-                      onClick: () => void actions.updateThread(threadId, { archived: false }),
-                    });
-                  }
-                });
-              }}
-            >
+            <MenuItem onClick={() => toggleThreadArchive(summary, t)}>
               {summary.archived ? <ArchiveRestoreIcon /> : <ArchiveIcon />}
               {summary.archived ? t("thread.unarchive") : t("thread.archive")}
             </MenuItem>
@@ -442,6 +433,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
                 <span className="min-w-0 truncate">{t("sidebar.newThreadIn", { name: projectLabel ?? basename(cwd) })}</span>
               </MenuItem>
             ) : null}
+            <ThreadResumeMenuItem thread={summary} cwd={cwd} />
             {agent?.capabilities.fork.whole && summary.resumable ? (
               <MenuItem disabled={!idle} onClick={() => void actions.forkThread(threadId)}>
                 <GitForkIcon />
@@ -500,6 +492,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
               <UnplugIcon />
               {t("thread.detach")}
             </MenuItem>
+            <ThreadDeleteMenuItem thread={summary} onDelete={() => setDeleting(true)} />
             {cwd || source ? (
               <>
                 <MenuSeparator />
@@ -512,6 +505,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
           </MenuPopup>
         </Menu>
       </div>
+      {deleting ? <DeleteThreadDialog thread={summary} onOpenChange={setDeleting} /> : null}
     </header>
   );
 }

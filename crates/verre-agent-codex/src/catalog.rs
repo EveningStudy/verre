@@ -99,6 +99,21 @@ impl Catalog {
         }
     }
 
+    pub(crate) fn lowest_effort(&self, selected: &BTreeMap<String, String>) -> Option<String> {
+        let supported: Vec<&str> = self
+            .model(selected)
+            .into_iter()
+            .flat_map(|entry| array(&entry["supportedReasoningEfforts"]))
+            .filter_map(|entry| entry["reasoningEffort"].as_str())
+            .collect();
+        for preferred in ["none", "minimal", "low", "medium"] {
+            if supported.contains(&preferred) {
+                return Some(preferred.to_owned());
+            }
+        }
+        supported.first().map(|effort| (*effort).to_owned())
+    }
+
     pub(crate) fn options(&self, selected: &BTreeMap<String, String>) -> Vec<ConfigOption> {
         let model = self.model(selected);
         let models = self.models.iter().filter_map(|model| {

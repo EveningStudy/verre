@@ -837,22 +837,27 @@ export class MockTransport implements Transport {
     },
     "projects.archiveThreads": (params) => {
       const threads = [...this.threads.values()].filter(({ summary }) =>
-        summary.cwd === params.path && !summary.live &&
+        (!params.threadIds || params.threadIds.includes(summary.id)) && summary.cwd === params.path && !summary.live &&
         (summary.status === "idle" || summary.status === "error") &&
         !summary.archived && !summary.pinned && !summary.parent && !summary.internal,
       );
       for (const thread of threads) this.updateSummary(thread, { archived: true });
-      return { archivedCount: threads.length, archivedThreadIds: threads.map(({ summary }) => summary.id) };
+      return { failures: {}, archivedCount: threads.length, archivedThreadIds: threads.map(({ summary }) => summary.id) };
     },
     "threads.detach": (params) => {
       this.updateSummary(this.thread(params.threadId), { live: false });
       return {};
     },
+    "threads.deletePreview": ({ threadId }) => [...this.threads.values()]
+      .filter(({ summary }) => summary.parent?.threadId === threadId && summary.parent.confidence === "exact" &&
+        summary.internal && summary.agentId === this.thread(threadId).summary.agentId)
+      .map(({ summary }) => summary.id).sort(),
     "threads.delete": (params) => {
       this.thread(params.threadId);
       if (this.runs.has(params.threadId)) throw new RpcFailure("busy", "Wait for the current turn to finish");
-      this.threads.delete(params.threadId);
-      this.emit({ event: "threads.removed", data: { threadIds: [params.threadId] } });
+      const threadIds = [...params.childIds, params.threadId];
+      for (const id of threadIds) this.threads.delete(id);
+      this.emit({ event: "threads.removed", data: { threadIds } });
       return {};
     },
     "threads.raw": (params) => ({ entries: this.thread(params.threadId).raw.slice(-(params.limit ?? 2000)) }),

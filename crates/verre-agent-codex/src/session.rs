@@ -140,6 +140,11 @@ impl Live {
         self.emit(SessionEvent::Commands(crate::commands::list()));
     }
 
+    pub(crate) fn lowest_effort(&self) -> Option<String> {
+        let selected = self.state.lock().unwrap().selected.clone();
+        self.catalog.lowest_effort(&selected)
+    }
+
     pub(crate) async fn start_turn(
         &self,
         content: Vec<ContentBlock>,

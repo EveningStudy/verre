@@ -541,11 +541,27 @@ impl Home {
         }
     }
 
-    pub(crate) fn clear_raw(&self) -> Result<()> {
-        let Ok(entries) = fs::read_dir(self.root.join("raw")) else {
-            return Ok(());
+    pub(crate) fn clear_diagnostics(&self) -> Result<()> {
+        self.clear_raw()?;
+        let _guard = self.log_lock.lock().unwrap();
+        for name in ["logs/core.log", "logs/core.log.1"] {
+            match fs::remove_file(self.root.join(name)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(internal(e)),
+            }
+        }
+        Ok(())
+    }
+
+    fn clear_raw(&self) -> Result<()> {
+        let entries = match fs::read_dir(self.root.join("raw")) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(internal(e)),
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = entry.map_err(internal)?;
             match fs::remove_file(entry.path()) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -1040,6 +1056,13 @@ fn wire_logs_keep_the_last_week_within_their_total_and_go_with_their_session() {
         .read_state(|state| !state.threads.contains_key("fresh")
             && state.threads["other"].pinned == Some(true)));
 
-    home.clear_raw().unwrap();
+    home.log("test");
+    let root = home.root();
+    let log = root.join("logs/core.log");
+    assert!(log.exists());
+    fs::copy(&log, root.join("logs/core.log.1")).unwrap();
+    home.clear_diagnostics().unwrap();
+    assert!(!log.exists());
+    assert!(!root.join("logs/core.log.1").exists());
     assert!(home.read_raw("newest").unwrap().is_empty());
 }

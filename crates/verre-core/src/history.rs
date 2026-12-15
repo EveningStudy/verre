@@ -555,6 +555,7 @@ impl Core {
         failed_before: &HashMap<String, String>,
     ) -> Result<Synced> {
         let id = agent.id();
+        let change_gen = self.session_change_gen.load(Ordering::Acquire);
         let store = self.store.clone();
         let agent_id = id.to_owned();
         let stored = blocking(move || store.marks(&agent_id)).await?;
@@ -778,8 +779,14 @@ impl Core {
                 let mark = entry.mark.clone();
                 let hint = entry.hint;
                 let thread = entry.thread.clone();
+                let _edit_guard = self.history_edits.read().await;
+                if self.session_change_gen.load(Ordering::Acquire) != change_gen {
+                    self.request_history_refresh();
+                    return Ok(Synced::default());
+                }
                 let updated =
                     blocking(move || store.mark(&thread, hint.as_deref(), &mark, &title)).await?;
+                drop(_edit_guard);
                 changes.upserted.extend(updated.upserted);
                 if changes.upserted.len() >= 32 && id != "deepseek" {
                     self.publish_history(std::mem::take(&mut changes));
@@ -810,7 +817,13 @@ impl Core {
                 .filter(|id| self.sessions.get(id).is_none())
                 .collect();
             if !removed.is_empty() {
+                let _edit_guard = self.history_edits.read().await;
+                if self.session_change_gen.load(Ordering::Acquire) != change_gen {
+                    self.request_history_refresh();
+                    return Ok(Synced::default());
+                }
                 let removed = blocking(move || store.remove(removed)).await?;
+                drop(_edit_guard);
                 changes.upserted.extend(removed.upserted);
                 changes.removed.extend(removed.removed);
             }
@@ -818,6 +831,11 @@ impl Core {
         #[cfg(feature = "acp")]
         if let Some(root) = paths.first().filter(|_| id == "deepseek").cloned() {
             let store = self.store.clone();
+            let _edit_guard = self.history_edits.read().await;
+            if self.session_change_gen.load(Ordering::Acquire) != change_gen {
+                self.request_history_refresh();
+                return Ok(Synced::default());
+            }
             let archive_changes = blocking(move || {
                 native::deepseek::archives(&root).map_or_else(
                     || Ok(Vec::new()),
@@ -825,6 +843,7 @@ impl Core {
                 )
             })
             .await?;
+            drop(_edit_guard);
             let changed_ids: HashSet<_> = archive_changes
                 .iter()
                 .map(|summary| summary.id.as_str())
@@ -870,6 +889,7 @@ impl Core {
                 return Ok(());
             }
             first = false;
+            let change_gen = self.session_change_gen.load(Ordering::Acquire);
             let _history_guard = if agent.history_edit_capabilities().rollback_conversation {
                 Some(self.history_edits.read().await)
             } else {
@@ -897,15 +917,29 @@ impl Core {
             };
             match read {
                 Ok(Ok(Some(transcript))) => {
-                    let title = self.overlay(thread.clone()).title;
+                    let _index_guard = if _history_guard.is_none() {
+                        Some(self.history_edits.read().await)
+                    } else {
+                        None
+                    };
+                    if self.session_change_gen.load(Ordering::Acquire) != change_gen {
+                        self.request_history_refresh();
+                        synced.scanned += 1;
+                        continue;
+                    }
+                    let Some(saved) = self.store.get(&thread.id)? else {
+                        synced.scanned += 1;
+                        continue;
+                    };
+                    let title = self.overlay(saved.clone()).title;
                     let store = self.store.clone();
-                    let saved = thread.clone();
                     let (changes, transcript) = blocking(move || {
                         let projection = Projection::from_history(&saved, &transcript.items);
                         let changes = store.index(&saved, Some(&mark), &projection, &title)?;
                         Ok((changes, transcript))
                     })
                     .await?;
+                    drop(_index_guard);
                     self.publish_history(changes);
                     if let Some(actor) = self.sessions.get(&thread.id) {
                         actor.refresh_history(
@@ -2223,6 +2257,11 @@ mod tests {
 
     #[tokio::test]
     async fn cached_options_of_passive_agents_are_checked_again_in_the_background() {
+        check_background_refresh(false).await;
+        check_background_refresh(true).await;
+    }
+
+    async fn check_background_refresh(commands_only: bool) {
         let root = tempfile::tempdir().unwrap();
         let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
         let agent = Arc::new(InventoryAgent {
@@ -2232,8 +2271,8 @@ mod tests {
             listing: Mutex::new(Ok(SessionPage::default())),
         });
         let core = Core::new(home, Registry::new([agent as Arc<dyn Agent>]).unwrap());
-        let key = json!(["qwen", null, null, {}]).to_string();
-        let stale = serde_json::from_value(json!({
+        let key = json!(["qwen", null, core.home.scratch_root().unwrap(), {}]).to_string();
+        let mut stale: verre_proto::rpc::AgentOptionsResult = serde_json::from_value(json!({
             "options": [{
                 "id": "model", "name": "Model", "category": "model", "currentValue": "retired",
                 "choices": [{"name": "Retired", "value": "retired"}]
@@ -2242,6 +2281,22 @@ mod tests {
             "needsSession": false
         }))
         .unwrap();
+        if commands_only {
+            let fresh = core
+                .registry()
+                .get("qwen")
+                .unwrap()
+                .options(None, &BTreeMap::new())
+                .await
+                .unwrap();
+            stale.options = fresh.options;
+            stale.commands.push(verre_proto::SlashCommand {
+                native: None,
+                name: "retired".into(),
+                description: None,
+                input_hint: None,
+            });
+        }
         core.home
             .change_state(|state| state.options.insert(key, stale))
             .unwrap();
@@ -2253,7 +2308,11 @@ mod tests {
         };
         let mut events = core.events.subscribe();
         let shown = core.agent_options(params()).await.unwrap();
-        assert_eq!(shown.options[0].current_value, "retired");
+        assert_eq!(
+            shown.options[0].current_value,
+            if commands_only { "auto" } else { "retired" }
+        );
+        assert_eq!(shown.commands.len(), usize::from(commands_only));
         let changed = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if let verre_proto::rpc::ServerEvent::AgentOptionsChanged { agent_id } =
@@ -2268,6 +2327,7 @@ mod tests {
         assert_eq!(changed, "qwen");
         let fresh = core.agent_options(params()).await.unwrap();
         assert_eq!(fresh.options[0].current_value, "auto");
+        assert!(fresh.commands.is_empty());
     }
 
     #[tokio::test]

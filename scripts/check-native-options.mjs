@@ -8,7 +8,7 @@
 //   [codex|claude]     check one agent only
 //   --json <file>      also write { hasDrift, count, findings, markdown } and exit 0 (CI)
 //   --no-claude-models skip Claude's model catalog, which needs a signed-in Claude Code
-//   --update-surface   record the Codex methods and notifications installed now as known
+//   --update-surface   record the installed Codex methods, notifications and protocol contracts
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -165,7 +165,7 @@ const CLAUDE_FLAGS = {
   "--model": "option",
   "--name": "unused: Verre keeps Claude's own title",
   "--no-chrome": "unused",
-  "--no-session-persistence": "unused: Verre keeps native history",
+  "--no-session-persistence": "verre",
   "--output-format": "verre",
   "--permission-mode": "option",
   "--permission-prompts": "verre",
@@ -217,7 +217,11 @@ function compare(label, native, known) {
 }
 
 function run(command, args, options = {}) {
-  const result = spawnSync(command, args, { encoding: "utf8", shell: process.platform === "win32", windowsHide: true, ...options });
+  const settings = { encoding: "utf8", windowsHide: true, ...options };
+  // npm installs .cmd shims on Windows. Pass only fixed switches here and paths through cwd.
+  const result = process.platform === "win32" && command !== "where"
+    ? spawnSync("cmd.exe", ["/d", "/c", command, ...args], settings)
+    : spawnSync(command, args, settings);
   if (result.error || result.status !== 0) {
     throw new Error(`${command} ${args.join(" ")} failed: ${result.error?.message ?? result.stderr}`);
   }
@@ -227,7 +231,7 @@ function run(command, args, options = {}) {
 function codex() {
   const dir = mkdtempSync(join(tmpdir(), "verre-codex-schema-"));
   try {
-    run("codex", ["app-server", "generate-json-schema", "--experimental", "--out", dir]);
+    run("codex", ["app-server", "generate-json-schema", "--experimental", "--out", "."], { cwd: dir });
     const schema = JSON.parse(readFileSync(join(dir, "codex_app_server_protocol.v2.schemas.json"), "utf8"));
     const fields = (name) => Object.keys(schema.definitions?.[name]?.properties ?? {});
     const request = new Set(Object.keys(CODEX_REQUIRED).flatMap(fields));
@@ -245,7 +249,7 @@ function codex() {
       problems +
       compare("Codex request", request, CODEX_REQUEST_FIELDS) +
       compare("Codex model", new Set(fields("Model")), CODEX_MODEL_FIELDS) +
-      surface(dir, version)
+      surface(dir, version, schema.definitions)
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -265,11 +269,58 @@ function methods(dir, file) {
   return found;
 }
 
-function surface(dir, version) {
+/** Track required inputs, fields Verre reads or sends, and enum variants for native Codex operations. */
+function contracts(definitions) {
+  const operations = {
+    ThreadArchiveParams: [],
+    ThreadArchiveResponse: [],
+    ThreadUnarchiveParams: [],
+    ThreadUnarchiveResponse: ["thread"],
+    ThreadDeleteParams: [],
+    ThreadDeleteResponse: [],
+    ThreadSetNameParams: [],
+    ThreadSetNameResponse: [],
+    ThreadSampleParams: ["effort"],
+    ThreadSampleResponse: ["text"],
+    ThreadReadParams: ["includeTurns"],
+    ThreadReadResponse: ["thread"],
+    ThreadTurnsListParams: ["itemsView", "sortDirection", "limit"],
+    ThreadTurnsListResponse: ["data"],
+    ThreadCompactStartParams: [],
+    ThreadCompactStartResponse: [],
+    ReviewStartParams: ["delivery"],
+    ReviewStartResponse: ["reviewThreadId", "turn"],
+  };
+  const entries = [];
+  const shape = (type) => type?.$ref?.split("/").pop() ?? type?.type ?? type?.anyOf?.map(shape).sort().join("|") ?? "?";
+  for (const [name, used] of [...Object.entries(CODEX_REQUIRED), ...Object.entries(operations)]) {
+    const type = definitions[name];
+    if (!type) continue;
+    entries.push(name);
+    const wanted = new Set([...used, ...(type.required ?? [])]);
+    for (const [field, spec] of Object.entries(type.properties ?? {})) {
+      if (!wanted.has(field)) continue;
+      entries.push(name + "." + field + (type.required?.includes(field) ? "!" : "?") + "=" + shape(spec));
+    }
+  }
+  for (const name of ["ReviewDelivery", "ReviewTarget", "SandboxMode", "AskForApproval"]) {
+    const type = definitions[name];
+    if (!type) continue;
+    for (const variant of type.oneOf ?? [type]) {
+      const values = variant.enum ?? variant.properties?.type?.enum ?? Object.keys(variant.properties ?? {});
+      entries.push(...values.map((value) => name + "=" + value));
+    }
+  }
+  entries.push("Thread.name=" + shape(definitions.Thread?.properties?.name));
+  return entries.sort();
+}
+
+function surface(dir, version, definitions) {
   const names = ["ClientRequest.json", "ServerNotification.json", "ServerRequest.json"].filter((file) =>
     readdirSync(dir).includes(file),
   );
   const now = Object.fromEntries(names.map((file) => [file.replace(".json", ""), [...methods(dir, file)].sort()]));
+  now.contracts = contracts(definitions);
   if (option("--update-surface")) {
     writeFileSync(SURFACE, `${JSON.stringify({ codex: { version, ...now } }, null, 2)}\n`);
     console.log(`ok    Codex surface recorded for ${version}`);
@@ -277,13 +328,14 @@ function surface(dir, version) {
   }
   const known = JSON.parse(readFileSync(SURFACE, "utf8")).codex;
   let problems = 0;
-  for (const [kind, list] of Object.entries(now)) {
+  for (const kind of new Set([...Object.keys(now), ...Object.keys(known).filter((key) => key !== "version")])) {
+    const list = now[kind] ?? [];
     const before = new Set(known[kind] ?? []);
     const added = list.filter((name) => !before.has(name));
     const removed = [...before].filter((name) => !list.includes(name));
     for (const name of added) report(`NEW   Codex ${kind} ${name}: see whether Verre should use it, then --update-surface`);
     for (const name of removed) report(`GONE  Codex ${kind} ${name}: check whether Verre used it, then --update-surface`);
-    if (!added.length && !removed.length) console.log(`ok    Codex ${kind}: ${list.length} methods (recorded for ${known.version})`);
+    if (!added.length && !removed.length) console.log(`ok    Codex ${kind}: ${list.length} entries (recorded for ${known.version})`);
     problems += added.length + removed.length;
   }
   return problems;

@@ -230,6 +230,10 @@ impl Agent for CodexAgent {
         })
     }
 
+    fn native_commands(&self) -> Option<Vec<verre_proto::SlashCommand>> {
+        Some(commands::list())
+    }
+
     async fn options(
         &self,
         cwd: Option<&Path>,
@@ -503,6 +507,22 @@ impl Agent for CodexAgent {
             .map(|_| ())
     }
 
+    async fn has_native_name(&self, native_id: &str) -> Result<bool> {
+        let response = self
+            .app()
+            .await?
+            .call(
+                "thread/read",
+                json!({"threadId":native_id,"includeTurns":false}),
+            )
+            .await?;
+        match &response["thread"]["name"] {
+            Value::Null if response["thread"].is_object() => Ok(false),
+            Value::String(name) => Ok(!name.trim().is_empty()),
+            _ => Err(unavailable("Could not check the Codex thread name")),
+        }
+    }
+
     async fn suggest_title(&self, native_id: &str) -> Result<String> {
         let app = self.app().await?;
         let turns = app
@@ -520,17 +540,15 @@ impl Agent for CodexAgent {
             .as_str()
             .ok_or_else(|| bad_request("The Codex thread has no finished turn yet"))?
             .to_owned();
-        let sample = app
-            .call(
-                "thread/sample",
-                json!({
-                    "threadId": native_id,
-                    "expectedTurnId": turn,
-                    "prompt": TITLE_PROMPT,
-                    "effort": "low",
-                }),
-            )
-            .await?;
+        let mut params = json!({
+            "threadId": native_id,
+            "expectedTurnId": turn,
+            "prompt": TITLE_PROMPT,
+        });
+        if let Some(effort) = app.live(native_id).and_then(|live| live.lowest_effort()) {
+            params["effort"] = Value::String(effort);
+        }
+        let sample = app.call("thread/sample", params).await?;
         sample["text"]
             .as_str()
             .and_then(verre_agent_api::clean_title)

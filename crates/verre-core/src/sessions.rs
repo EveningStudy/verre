@@ -868,7 +868,11 @@ impl Thread {
             || state.summary.child_count != summary.child_count
             || state.summary.internal != summary.internal
             || state.summary.archived != summary.archived
-            || state.summary.resumable != resumable;
+            || state.summary.resumable != resumable
+            || (state.session.is_none() && state.summary.title != summary.title);
+        if state.session.is_none() {
+            state.summary.title.clone_from(&summary.title);
+        }
         state.summary.archived = summary.archived;
         state.summary.parent.clone_from(&summary.parent);
         state.summary.child_count = summary.child_count;
@@ -1775,6 +1779,18 @@ impl Thread {
             tokio::spawn(async move { thread.send_queued().await });
         }
         Ok(())
+    }
+
+    pub(crate) fn set_native_title(&self, title: String) {
+        let core = self.core();
+        let mut state = self.state.lock().unwrap();
+        if state.summary.title == title {
+            return;
+        }
+        state.summary.title = title;
+        state.summary.internal = crate::storage::classified(&state.summary);
+        let thread = core.overlay(state.summary.clone());
+        state.emit(&core, ThreadEvent::Summary { thread });
     }
 
     pub(crate) fn overlay_changed(&self) -> ThreadSummary {

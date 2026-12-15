@@ -72,6 +72,10 @@ impl Agent for Fake {
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
                 mention_targets: true,
+                session_management: SessionManagement {
+                    delete: true,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             error: None,
@@ -150,6 +154,7 @@ impl Agent for Fake {
                 selected.get("model").map_or("native", String::as_str),
             )],
             commands: vec![SlashCommand {
+                native: None,
                 name: "help".into(),
                 description: None,
                 input_hint: None,
@@ -345,6 +350,10 @@ impl Agent for Fake {
             .ok_or_else(|| AgentError::new(ErrorCode::NotFound, "Unknown fake turn"))?;
         items.truncate(cut);
         self.rolled_back.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    async fn delete(&self, _: &str, _: Option<&Path>) -> Result<()> {
         Ok(())
     }
 

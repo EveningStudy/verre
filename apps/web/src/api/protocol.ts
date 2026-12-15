@@ -27,6 +27,7 @@ import type { PushStatus } from "./bindings/PushStatus";
 import type { PushSubscribeParams } from "./bindings/PushSubscribeParams";
 import type { Project } from "./bindings/Project";
 import type { ProjectAddParams } from "./bindings/ProjectAddParams";
+import type { ProjectArchiveParams } from "./bindings/ProjectArchiveParams";
 import type { ProjectArchiveResult } from "./bindings/ProjectArchiveResult";
 import type { ProjectUpdateParams } from "./bindings/ProjectUpdateParams";
 import type { ProjectsResult } from "./bindings/ProjectsResult";
@@ -96,7 +97,7 @@ export interface Methods {
   "projects.list": [Empty, ProjectsResult];
   "projects.add": [ProjectAddParams, Project];
   "projects.remove": [ProjectAddParams, Empty];
-  "projects.archiveThreads": [ProjectAddParams, ProjectArchiveResult];
+  "projects.archiveThreads": [ProjectArchiveParams, ProjectArchiveResult];
   "projects.update": [ProjectUpdateParams, Project];
   "threads.list": [ThreadsListParams, ThreadsListResult];
   "threads.active": [Empty, ThreadsListResult];
@@ -114,6 +115,7 @@ export interface Methods {
   "threads.update": [ThreadUpdateParams, ThreadResult];
   "threads.acknowledgeFailure": [ThreadAcknowledgeFailureParams, ThreadResult];
   "threads.detach": [ThreadDetachParams, Empty];
+  "threads.deletePreview": [ThreadIdParams, string[]];
   "threads.delete": [ThreadDeleteParams, Empty];
   "threads.raw": [ThreadRawParams, ThreadRawResult];
   "threads.rollback": [ThreadRollbackParams, ThreadOpenResult];

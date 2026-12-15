@@ -601,10 +601,19 @@ function handleEvent(event: ServerEvent) {
       const threads = { ...get().threads };
       const unreadCompleted = { ...get().unreadCompleted };
       const sideDrafts = { ...get().sideDrafts };
+      const drafts = { ...get().drafts };
+      const draftNotices = { ...get().draftNotices };
+      const unconfirmedDrafts = { ...get().unconfirmedDrafts };
+      const open = { ...get().open };
       let unreadChanged = false;
       for (const id of event.data.threadIds) {
         delete threads[id];
         delete sideDrafts[id];
+        delete open[id];
+        delete drafts[id];
+        delete draftNotices[id];
+        delete unconfirmedDrafts[id];
+        sendAttempts.delete(id);
         summaryUpdatedAt.delete(id);
         summaryRemovedAt.set(id, version);
         if (unreadCompleted[id]) {
@@ -612,7 +621,12 @@ function handleEvent(event: ServerEvent) {
           unreadChanged = true;
         }
       }
-      set(unreadChanged ? { threads, sideDrafts, unreadCompleted } : { threads, sideDrafts });
+      set({ threads, sideDrafts, drafts, draftNotices, unconfirmedDrafts, open, ...(unreadChanged ? { unreadCompleted } : {}) });
+      const removed = new Set(event.data.threadIds);
+      const key = event.data.threadIds[0];
+      if (key) persistDrafts(key, undefined, removed);
+      const route = get().route;
+      if (route.view === "thread" && removed.has(route.threadId)) actions.navigate({ view: "empty" }, true);
       if (unreadChanged) saveUnreadCompleted(unreadCompleted);
       break;
     }
@@ -1264,7 +1278,7 @@ const storedDraft = (key: string, draft: Draft): StoredDraft => ({
   ...(draft.attachments.length ? { images: draft.attachments.length } : {}),
 });
 
-function persistDrafts(changedKey: string, movedFrom?: string) {
+function persistDrafts(changedKey: string, movedFrom?: string, removed?: ReadonlySet<string>) {
   if (draftStorageKey) {
     const stored = Object.entries(get().drafts).filter(([, draft]) => draft.text).map(([key, draft]) => [key, storedDraft(key, draft)]);
     try {
@@ -1286,7 +1300,7 @@ function persistDrafts(changedKey: string, movedFrom?: string) {
   try {
     const existing = recovery?.drafts ?? JSON.parse(localStorage.getItem(LOCAL_DRAFTS_KEY) ?? "{}") as Record<string, StoredDraft>;
     for (const [key, entry] of Object.entries(existing)) {
-      if (!entry || typeof entry.text !== "string" || !entry.text) continue;
+      if (removed?.has(key) || !entry || typeof entry.text !== "string" || !entry.text) continue;
       const mentioned = Array.isArray(entry.mentioned)
         ? entry.mentioned.filter((path) => typeof path === "string")
         : [];
@@ -1836,9 +1850,9 @@ export const actions = {
   },
 
   /** Permanently deletes the session through its agent's own interface. */
-  async deleteThread(threadId: string): Promise<boolean> {
+  async deleteThread(threadId: string, childIds: string[]): Promise<boolean> {
     try {
-      await client().request("threads.delete", { threadId });
+      await client().request("threads.delete", { threadId, childIds });
     } catch (error) {
       toast.error(errorMessage(error));
       return false;
@@ -2043,20 +2057,23 @@ export const actions = {
     return fetchAgents(true);
   },
 
-  async archiveProjectThreads(path: string) {
-    return client().request("projects.archiveThreads", { path });
+  async archiveProjectThreads(path: string, threadIds?: string[]) {
+    return client().request("projects.archiveThreads", { path, threadIds });
   },
 
   async setThreadsArchived(threadIds: string[], archived: boolean) {
-    try {
-      for (let i = 0; i < threadIds.length; i += 8) {
-        const chunk = threadIds.slice(i, i + 8);
-        const results = await Promise.all(chunk.map((threadId) => client().request("threads.update", { threadId, archived })));
-        mergeSummaries(results.map((r) => r.thread));
+    const failed: string[] = [];
+    let firstError: string | null = null;
+    for (const threadId of threadIds) {
+      try {
+        const { thread } = await client().request("threads.update", { threadId, archived });
+        mergeSummaries([thread]);
+      } catch (error) {
+        failed.push(threadId);
+        firstError ??= errorMessage(error);
       }
-    } catch (error) {
-      toast.error(errorMessage(error));
     }
+    return { failed, firstError };
   },
   /** Resolves to false when the folder stays listed because sessions still point at it. */
   async removeProject(path: string) {

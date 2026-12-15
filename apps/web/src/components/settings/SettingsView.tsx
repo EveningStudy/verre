@@ -838,7 +838,9 @@ function AutoTitleSetting() {
   const local = useIsLocalDesktop();
   const agents = useStore((s) => s.agents);
   const [saving, setSaving] = useState(false);
-  const capable = agents.filter((agent) => agent.capabilities.sessionManagement.autoTitle).map((agent) => agent.name);
+  const capable = agents
+    .filter((agent) => agent.installed && agent.capabilities.sessionManagement.autoTitle)
+    .map((agent) => agent.name);
   const label = t("settings.autoTitle");
   return (
     <Row

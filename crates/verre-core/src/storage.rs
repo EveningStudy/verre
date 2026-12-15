@@ -344,6 +344,24 @@ impl Index {
         collect(&mut stmt, [], row_summary)
     }
 
+    pub fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
+        set_archived(&self.0.lock().unwrap(), id, archived)
+    }
+
+    pub fn set_native_title(&self, id: &str, title: &str) -> Result<()> {
+        let conn = self.0.lock().unwrap();
+        let updated = conn
+            .execute(
+                "UPDATE threads SET summary=json_set(summary,'$.title',?2) WHERE id=?1",
+                params![id, title],
+            )
+            .map_err(internal)?;
+        if updated > 0 {
+            set_title(&conn, id, title)?;
+        }
+        Ok(())
+    }
+
     pub fn sync_deepseek_archive(&self, archived: &HashSet<String>) -> Result<Vec<ThreadSummary>> {
         let mut conn = self.0.lock().unwrap();
         let tx = conn
@@ -363,10 +381,7 @@ impl Index {
             if is_archived == was_archived {
                 continue;
             }
-            tx.execute(
-                "UPDATE threads SET archived=?2, summary=json_set(summary,'$.archived',json(?3)) WHERE id=?1",
-                params![id, is_archived, if is_archived { "true" } else { "false" }],
-            ).map_err(internal)?;
+            set_archived(&tx, &id, is_archived)?;
             if let Some(summary) = get(&tx, &id)? {
                 changed.push(summary);
             }
@@ -1125,6 +1140,14 @@ fn replace_documents(
         )
         .map_err(internal)?;
     }
+    Ok(())
+}
+
+fn set_archived(conn: &Connection, id: &str, archived: bool) -> Result<()> {
+    conn.execute(
+        "UPDATE threads SET archived=?2, summary=json_set(summary,'$.archived',json(?3)) WHERE id=?1",
+        params![id, archived, if archived { "true" } else { "false" }],
+    ).map_err(internal)?;
     Ok(())
 }
 

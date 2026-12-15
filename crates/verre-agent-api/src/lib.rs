@@ -436,6 +436,11 @@ pub trait Agent: Send + Sync + 'static {
     fn session_watch(&self) -> Option<SessionWatch> {
         None
     }
+    /// Commands implemented by the adapter regardless of folder or cached agent version.
+    fn native_commands(&self) -> Option<Vec<SlashCommand>> {
+        None
+    }
+
     fn options_need_session(&self) -> bool {
         false
     }
@@ -561,6 +566,10 @@ pub trait Agent: Send + Sync + 'static {
             "This agent has no way to delete a session",
         ))
     }
+    async fn has_native_name(&self, _native_id: &str) -> Result<bool> {
+        Ok(true)
+    }
+
     /// Asks the agent, in a side request that does not enter the conversation, for a short title
     /// of the attached session's conversation so far.
     async fn suggest_title(&self, _native_id: &str) -> Result<String> {

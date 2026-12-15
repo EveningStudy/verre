@@ -44,6 +44,9 @@ pub struct Core {
     index_error: Option<String>,
     pub(crate) sessions: Sessions,
     pub(crate) history_edits: tokio::sync::RwLock<()>,
+    /// Bumped whenever a native rename, archive, or delete updates the store so an in-flight
+    /// background scan does not write a stale snapshot over it.
+    pub(crate) session_change_gen: AtomicU64,
     pub(crate) events: broadcast::Sender<Arc<ServerEvent>>,
     detection: RwLock<Detection>,
     detection_refresh: Mutex<()>,
@@ -120,6 +123,7 @@ impl Core {
             index_error,
             sessions: Sessions::default(),
             history_edits: tokio::sync::RwLock::default(),
+            session_change_gen: AtomicU64::new(0),
             events: broadcast::channel(1024).0,
             detection: RwLock::new(Detection {
                 external_rate_limits,
@@ -1015,6 +1019,9 @@ impl Core {
             verre_agent_api::AgentOptions::default()
         };
         let merge_independent = |cached: &mut AgentOptionsResult| {
+            if let Some(commands) = agent.native_commands() {
+                cached.commands = commands;
+            }
             for option in &independent.options {
                 if let Some(existing) = cached.options.iter_mut().find(|item| item.id == option.id)
                 {
@@ -1033,7 +1040,7 @@ impl Core {
         {
             merge_independent(&mut cached);
             normalize_agent_options(agent.id(), &mut cached.options);
-            self.revalidate_options(&agent, key, cwd, selected, epoch, &cached.options);
+            self.revalidate_options(&agent, key, cwd, selected, epoch, &cached);
             return Ok(cached);
         }
         // Two-tier lookup: fall back to any cached (agent, version, *, selected) snapshot from
@@ -1051,7 +1058,7 @@ impl Core {
             if let Some(mut cached) = fallback {
                 merge_independent(&mut cached);
                 normalize_agent_options(agent.id(), &mut cached.options);
-                self.revalidate_options(&agent, key, cwd, selected, epoch, &cached.options);
+                self.revalidate_options(&agent, key, cwd, selected, epoch, &cached);
                 return Ok(cached);
             }
         }
@@ -1098,7 +1105,7 @@ impl Core {
         cwd: Option<std::path::PathBuf>,
         selected: BTreeMap<String, String>,
         epoch: u64,
-        shown: &[ConfigOption],
+        shown: &AgentOptionsResult,
     ) {
         const AGAIN: Duration = Duration::from_secs(600);
         if agent.options_need_session() || !agent.options_are_passive() {
@@ -1114,7 +1121,7 @@ impl Core {
         }
         let core = Arc::clone(self);
         let agent = Arc::clone(agent);
-        let shown = shown.to_vec();
+        let shown = shown.clone();
         tokio::spawn(async move {
             let registry = core.registry();
             let fresh = core
@@ -1138,17 +1145,10 @@ impl Core {
                 needs_session: false,
             };
             normalize_agent_options(agent.id(), &mut result.options);
-            if result.options == shown {
+            if result.options == shown.options && result.commands == shown.commands {
                 return;
             }
-            let current = core
-                .agent_config_epochs
-                .lock()
-                .unwrap()
-                .get(agent.id())
-                .copied()
-                .unwrap_or(0);
-            if current != epoch {
+            if core.agent_config_epoch(agent.id()) != epoch {
                 return;
             }
             if let Err(error) = core
@@ -1175,6 +1175,11 @@ impl Core {
         summary: &ThreadSummary,
     ) -> (AgentOptionsResult, CachedOptions) {
         let own = self.store.thread_options(&summary.id).ok().flatten();
+        let native_commands = self
+            .registry()
+            .get(&summary.agent_id)
+            .ok()
+            .and_then(|a| a.native_commands());
         let detection = self.detection.read().unwrap();
         let info = detection
             .agents
@@ -1213,12 +1218,14 @@ impl Core {
                     })
                 })
                 .collect();
-            let commands = entries
-                .iter()
-                .filter(|(_, _, _, value)| !value.commands.is_empty())
-                .max_by_key(|(current, cwd, choices, _)| (*current, *cwd, choices.is_empty()))
-                .map(|(_, _, _, value)| value.commands.clone())
-                .unwrap_or_default();
+            let commands = native_commands.unwrap_or_else(|| {
+                entries
+                    .iter()
+                    .filter(|(_, _, _, value)| !value.commands.is_empty())
+                    .max_by_key(|(current, cwd, choices, _)| (*current, *cwd, choices.is_empty()))
+                    .map(|(_, _, _, value)| value.commands.clone())
+                    .unwrap_or_default()
+            });
             if let Some(options) = own {
                 let result = AgentOptionsResult {
                     options,
@@ -1519,10 +1526,10 @@ impl Core {
             .ok_or_else(|| not_found("Unknown thread"))
     }
 
-    pub(crate) fn archive_project_threads(
+    pub(crate) fn archive_candidates(
         &self,
-        params: ProjectAddParams,
-    ) -> Result<ProjectArchiveResult> {
+        params: ProjectArchiveParams,
+    ) -> Result<Vec<ThreadSummary>> {
         let path = Path::new(&params.path);
         if !path.is_absolute() {
             return Err(bad_request("Expected an absolute project path"));
@@ -1542,16 +1549,28 @@ impl Core {
             .into_iter()
             .map(|thread| self.overlay_with_live(thread))
             .filter(|thread| {
-                !thread.live
+                params
+                    .thread_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(&thread.id))
+                    && !thread.live
                     && matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Error)
                     && !thread.archived
                     && !thread.pinned
             })
             .collect();
+        Ok(candidates)
+    }
+
+    pub(crate) fn archive_local(
+        &self,
+        candidates: Vec<ThreadSummary>,
+    ) -> Result<ProjectArchiveResult> {
         if candidates.is_empty() {
             return Ok(ProjectArchiveResult {
                 archived_count: 0,
                 archived_thread_ids: Vec::new(),
+                failures: Default::default(),
             });
         }
 
@@ -1593,6 +1612,7 @@ impl Core {
         Ok(ProjectArchiveResult {
             archived_count,
             archived_thread_ids,
+            failures: Default::default(),
         })
     }
 
@@ -1967,7 +1987,7 @@ impl Core {
 
     pub(crate) async fn clear_diagnostics(self: &Arc<Self>) -> Result<StorageStatus> {
         let core = Arc::clone(self);
-        tokio::task::spawn_blocking(move || core.home.clear_raw())
+        tokio::task::spawn_blocking(move || core.home.clear_diagnostics())
             .await
             .map_err(internal)??;
         self.storage_status().await
@@ -2501,8 +2521,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn project_archive_only_changes_inactive_unpinned_roots_in_that_project() {
+    #[tokio::test]
+    async fn project_archive_only_changes_inactive_unpinned_roots_in_that_project() {
         let root = tempfile::tempdir().unwrap();
         let project = root.path().join("project");
         let other = root.path().join("other");
@@ -2547,15 +2567,17 @@ mod tests {
                 .unwrap();
             }
         }
-        let archive = || {
-            core.archive_project_threads(ProjectAddParams {
+        let archive = || async {
+            core.archive_project_threads_everywhere(ProjectArchiveParams {
+                thread_ids: None,
                 path: project.to_string_lossy().into_owned(),
             })
+            .await
             .unwrap()
             .archived_count
         };
-        assert_eq!(archive(), 2);
-        assert_eq!(archive(), 0);
+        assert_eq!(archive().await, 2);
+        assert_eq!(archive().await, 0);
         for (id, archived) in [
             ("first", true),
             ("second", true),
@@ -2956,8 +2978,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn archive_wakes_on_new_activity_and_returns_archived_ids() {
+    #[tokio::test]
+    async fn archive_wakes_on_new_activity_and_returns_archived_ids() {
         let root = tempfile::tempdir().unwrap();
         let project = files::normalize(root.path());
         let cwd = project.to_string_lossy().into_owned();
@@ -3000,7 +3022,11 @@ mod tests {
             .unwrap();
 
         let batch = core
-            .archive_project_threads(ProjectAddParams { path: cwd.clone() })
+            .archive_project_threads_everywhere(ProjectArchiveParams {
+                thread_ids: None,
+                path: cwd.clone(),
+            })
+            .await
             .unwrap();
         assert_eq!(batch.archived_count, 1);
         assert_eq!(batch.archived_thread_ids, vec![initial.id.clone()]);
@@ -3038,14 +3064,18 @@ mod tests {
         assert_eq!(needle(), vec![false]);
 
         let rebatch = core
-            .archive_project_threads(ProjectAddParams { path: cwd })
+            .archive_project_threads_everywhere(ProjectArchiveParams {
+                thread_ids: None,
+                path: cwd,
+            })
+            .await
             .unwrap();
         assert_eq!(rebatch.archived_count, 1);
         assert!(core.overlay(woken).archived);
     }
 
-    #[test]
-    fn search_follows_list_visibility_and_weights_archived_down() {
+    #[tokio::test]
+    async fn search_follows_list_visibility_and_weights_archived_down() {
         let root = tempfile::tempdir().unwrap();
         let folder = |name: &str| {
             let path = root.path().join(name);
@@ -3099,9 +3129,11 @@ mod tests {
         add("nested", &nested, false, "needleword");
         add("automated", &automated, true, "needleword");
         add("faint", &faint, false, &passing);
-        core.archive_project_threads(ProjectAddParams {
+        core.archive_project_threads_everywhere(ProjectArchiveParams {
+            thread_ids: None,
             path: shelf.to_string_lossy().into_owned(),
         })
+        .await
         .unwrap();
         let search = |include_hidden: bool, include_internal: bool| {
             core.search(verre_proto::rpc::SearchParams {

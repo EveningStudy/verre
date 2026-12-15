@@ -317,9 +317,18 @@ pub struct ProjectArchiveResult {
     pub archived_count: u32,
     #[serde(default)]
     pub archived_thread_ids: Vec<String>,
+    #[serde(default)]
+    pub failures: BTreeMap<String, String>,
 }
 
-/// Parameters for `projects.add`, `projects.remove`, and `projects.archiveThreads`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, optional_fields)]
+pub struct ProjectArchiveParams {
+    pub path: String,
+    // A retry is restricted to the failed threads that still qualify.
+    pub thread_ids: Option<std::collections::BTreeSet<String>>,
+}
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -641,6 +650,8 @@ pub struct ThreadUpdateParams {
 #[ts(export)]
 pub struct ThreadDeleteParams {
     pub thread_id: String,
+    #[serde(default)]
+    pub child_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1265,6 +1276,16 @@ pub struct Settings {
     /// (`SessionManagement.autoTitle`) for a short title and save it as the session's own name.
     /// Each title is one extra model request on the user's account, so it is off by default.
     pub auto_title: bool,
+}
+
+#[test]
+fn automatic_titles_default_off_and_respect_an_explicit_opt_in() {
+    assert!(!serde_json::from_str::<Settings>("{}").unwrap().auto_title);
+    assert!(
+        serde_json::from_str::<Settings>(r#"{"autoTitle":true}"#)
+            .unwrap()
+            .auto_title
+    );
 }
 
 impl Default for Settings {

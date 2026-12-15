@@ -396,15 +396,20 @@ async fn call(
         "threads.update" => output(ThreadResult {
             thread: core.update_thread_everywhere(parse(params)?).await?,
         }),
-        "threads.delete" => {
+        method @ ("threads.delete" | "threads.deletePreview") => {
             if !client.manages_host(&core.home) {
                 return Err(AgentError::new(
                     ErrorCode::Unauthorized,
                     "Only this computer or a device that manages it can delete sessions",
                 ));
             }
+            if method == "threads.deletePreview" {
+                let params: ThreadIdParams = parse(params)?;
+                return output(core.delete_children(&params.thread_id)?);
+            }
             let params: ThreadDeleteParams = parse(params)?;
-            core.delete_thread(&params.thread_id).await?;
+            core.delete_thread(&params.thread_id, &params.child_ids)
+                .await?;
             empty()
         }
         "threads.acknowledgeFailure" => output(ThreadResult {

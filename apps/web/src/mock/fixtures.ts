@@ -167,8 +167,8 @@ export const agentOptions: Record<string, { options: ConfigOption[]; commands: S
       },
     ],
     commands: [
-      { name: "compact", description: "Summarize the conversation to free up context", inputHint: null },
-      { name: "review", description: "Review the uncommitted changes, or what the instructions describe", inputHint: "[instructions]" },
+      { native: true, name: "compact", description: "Summarize the conversation to free up context", inputHint: null },
+      { native: true, name: "review", description: "Review the uncommitted changes, or what the instructions describe", inputHint: "[instructions]" },
     ],
   },
   claude: {
