@@ -10,8 +10,14 @@ use verre_agent_api::{AgentError, Result};
 use verre_proto::rpc::ErrorCode;
 
 use super::hardware::{
-    load_library, normalize_speech_pcm, probe_ggml_accelerator, symbol, Accelerator, PcmStats,
+    cuda_free_vram_bytes, load_library, normalize_speech_pcm, probe_ggml_accelerator, symbol,
+    Accelerator, PcmStats,
 };
+
+/// Minimum free CUDA VRAM required before offloading a model to GPU; below this threshold Windows
+/// WDDM silently spills CUDA allocations into PCIe system RAM, slowing inference 15-150x.
+const ASR_MIN_GPU_VRAM_BYTES: u64 = 3_000 * 1024 * 1024;
+const CLEANUP_MIN_GPU_VRAM_BYTES: u64 = 2_800 * 1024 * 1024;
 
 enum CrispSession {}
 enum CrispSessionResult {}
@@ -77,7 +83,6 @@ struct ChatGenerateParams {
 type SetGpuBackendFn = unsafe extern "C" fn(*const c_char);
 type SessionOpenWithParamsFn =
     unsafe extern "C" fn(*const c_char, *const c_char, *const OpenParamsV1) -> *mut CrispSession;
-type SessionSetCodecPathFn = unsafe extern "C" fn(*mut CrispSession, *const c_char) -> c_int;
 type SessionSetHotwordsFn = unsafe extern "C" fn(*mut CrispSession, *const c_char, f32) -> c_int;
 type SessionSetMaxNewTokensFn = unsafe extern "C" fn(*mut CrispSession, c_int) -> c_int;
 type SessionTranscribeLangFn = unsafe extern "C" fn(
@@ -179,7 +184,6 @@ pub(super) fn find_library(runtime_dir: &Path) -> Option<PathBuf> {
 
 pub(super) struct CrispAsrEngine {
     session: *mut CrispSession,
-    backend_name: &'static str,
     model_label: &'static str,
     vad_model_path: Option<CString>,
     set_hotwords: Option<SessionSetHotwordsFn>,
@@ -213,24 +217,14 @@ impl CrispAsrEngine {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn load(
         lib: Arc<CrispLibrary>,
-        backend_name: &'static str,
         model_label: &'static str,
         model_path: &Path,
-        tokenizer_path: Option<&Path>,
         vad_model_path: Option<&Path>,
         expected_accel: Accelerator,
         threads: i32,
     ) -> Result<Self> {
         let open_with_params =
             symbol::<SessionOpenWithParamsFn>(&lib.lib, b"crispasr_session_open_with_params\0")?;
-        let set_codec_path = if tokenizer_path.is_some() {
-            Some(symbol::<SessionSetCodecPathFn>(
-                &lib.lib,
-                b"crispasr_session_set_codec_path\0",
-            )?)
-        } else {
-            None
-        };
         let set_hotwords =
             symbol::<SessionSetHotwordsFn>(&lib.lib, b"crispasr_session_set_hotwords\0").ok();
         let set_max_new_tokens =
@@ -250,8 +244,22 @@ impl CrispAsrEngine {
         let vad_segments = symbol::<VadSegmentsFn>(&lib.lib, b"crispasr_vad_segments\0").ok();
         let vad_free = symbol::<VadFreeFn>(&lib.lib, b"crispasr_vad_free\0").ok();
 
+        let mut active_backend = expected_accel;
+        let mut fallback_warning = None;
+        if expected_accel == Accelerator::Cuda {
+            if let Some(free) = lib.dir().and_then(cuda_free_vram_bytes) {
+                if free < ASR_MIN_GPU_VRAM_BYTES {
+                    active_backend = Accelerator::Cpu;
+                    fallback_warning = Some(format!(
+                        "Low free GPU memory ({:.1} GB available) for {model_label}; running on CPU to avoid system-memory slowdown.",
+                        free as f64 / (1024.0 * 1024.0 * 1024.0)
+                    ));
+                }
+            }
+        }
+
         if let Some(set_pref) = set_gpu_backend {
-            let pref = match expected_accel {
+            let pref = match active_backend {
                 Accelerator::Cuda => "cuda",
                 Accelerator::Metal => "metal",
                 Accelerator::Vulkan => "vulkan",
@@ -263,23 +271,21 @@ impl CrispAsrEngine {
         }
 
         let model_c = path_cstr(model_path)?;
-        let backend_c = CString::new(backend_name).expect("valid backend name");
+        let backend_c = CString::new("qwen3").expect("valid backend name");
 
         let mut params = OpenParamsV1 {
             abi_version: 2,
             n_threads: threads.max(1),
-            use_gpu: i32::from(expected_accel.is_gpu()),
+            use_gpu: i32::from(active_backend.is_gpu()),
             verbosity: 0,
             flash_attn: 1,
-            n_gpu_layers: if expected_accel.is_gpu() { -1 } else { 0 },
+            n_gpu_layers: if active_backend.is_gpu() { -1 } else { 0 },
             reserved: [0; 6],
         };
 
-        let mut active_backend = expected_accel;
-        let mut fallback_warning = None;
         let mut session =
             unsafe { open_with_params(model_c.as_ptr(), backend_c.as_ptr(), &params) };
-        if session.is_null() && expected_accel.is_gpu() {
+        if session.is_null() && active_backend.is_gpu() {
             params.use_gpu = 0;
             params.n_gpu_layers = 0;
             session = unsafe { open_with_params(model_c.as_ptr(), backend_c.as_ptr(), &params) };
@@ -298,28 +304,18 @@ impl CrispAsrEngine {
 
         if fallback_warning.is_none() {
             if let Some(probed) = lib.dir().and_then(probe_ggml_accelerator) {
-                if expected_accel.is_gpu() && !probed.is_gpu() {
+                if active_backend.is_gpu() && !probed.is_gpu() {
                     active_backend = Accelerator::Cpu;
                     fallback_warning = Some(format!(
                         "GPU acceleration ({}) was not available for {model_label}; running on CPU.",
                         expected_accel.label()
                     ));
-                } else {
+                } else if active_backend.is_gpu() {
                     active_backend = probed;
                 }
             }
         }
 
-        if let (Some(tok_path), Some(set_codec)) = (tokenizer_path, set_codec_path) {
-            let tok_c = path_cstr(tok_path)?;
-            if unsafe { set_codec(session, tok_c.as_ptr()) } != 0 {
-                unsafe { session_close(session) };
-                return Err(AgentError::new(
-                    ErrorCode::AgentUnavailable,
-                    format!("Failed to load {model_label} audio tokenizer"),
-                ));
-            }
-        }
         if let Some(set_max) = set_max_new_tokens {
             unsafe { set_max(session, 512) };
         }
@@ -335,7 +331,6 @@ impl CrispAsrEngine {
 
         Ok(Self {
             session,
-            backend_name,
             model_label,
             vad_model_path,
             set_hotwords,
@@ -382,15 +377,10 @@ impl CrispAsrEngine {
             return Ok(String::new());
         }
 
-        // Only Qwen3-ASR injects hotwords into its system prompt cleanly. Other CrispASR backends
-        // (including `mimo-asr`) route `set_hotwords` into `s->ask`, which overwrites MiMo's SFT
-        // transcription instruction (`core_mimo_prompt::instruction`).
-        if self.backend_name == "qwen3" {
-            if let Some(set_hotwords) = self.set_hotwords {
-                let joined = vocabulary.join(", ");
-                if let Ok(hotwords_c) = CString::new(joined) {
-                    unsafe { set_hotwords(self.session, hotwords_c.as_ptr(), 0.0) };
-                }
+        if let Some(set_hotwords) = self.set_hotwords {
+            let joined = vocabulary.join(", ");
+            if let Ok(hotwords_c) = CString::new(joined) {
+                unsafe { set_hotwords(self.session, hotwords_c.as_ptr(), 0.0) };
             }
         }
 
@@ -579,13 +569,31 @@ impl CrispChatEngine {
         let generate = symbol::<ChatGenerateFn>(&lib.lib, b"crispasr_chat_generate\0")?;
         let string_free = symbol::<ChatStringFreeFn>(&lib.lib, b"crispasr_chat_string_free\0")?;
 
+        let mut active_backend = expected_accel;
+        let mut fallback_warning = None;
+        if expected_accel == Accelerator::Cuda {
+            if let Some(free) = lib.dir().and_then(cuda_free_vram_bytes) {
+                if free < CLEANUP_MIN_GPU_VRAM_BYTES {
+                    active_backend = Accelerator::Cpu;
+                    fallback_warning = Some(format!(
+                        "Low free GPU memory ({:.1} GB available) for local polishing; running on CPU to avoid system-memory slowdown.",
+                        free as f64 / (1024.0 * 1024.0 * 1024.0)
+                    ));
+                }
+            }
+        }
+
         let model_c = path_cstr(model_path)?;
         let mut params: ChatOpenParams = unsafe { std::mem::zeroed() };
         unsafe { open_params_default(&mut params) };
         params.n_threads = threads.max(1);
         params.n_threads_batch = threads.max(1);
-        params.n_ctx = 4096;
-        params.n_gpu_layers = if expected_accel.is_gpu() { -1 } else { 0 };
+        // Keep KV cache compact (~216 MiB vs ~576 MiB at 4096) so ASR and local polishing fit
+        // comfortably in typical desktop VRAM without spilling into shared system RAM.
+        params.n_ctx = 1536;
+        params.n_batch = 256;
+        params.n_ubatch = 256;
+        params.n_gpu_layers = if active_backend.is_gpu() { -1 } else { 0 };
         params.use_mmap = true;
         params.use_mlock = false;
 
@@ -593,10 +601,8 @@ impl CrispChatEngine {
             code: 0,
             message: [0; 256],
         };
-        let mut active_backend = expected_accel;
-        let mut fallback_warning = None;
         let mut session = unsafe { open(model_c.as_ptr(), &params, &mut err) };
-        if session.is_null() && expected_accel.is_gpu() {
+        if session.is_null() && active_backend.is_gpu() {
             let gpu_detail = chat_error_message(&err);
             err = ChatError {
                 code: 0,
@@ -622,13 +628,13 @@ impl CrispChatEngine {
 
         if fallback_warning.is_none() {
             if let Some(probed) = lib.dir().and_then(probe_ggml_accelerator) {
-                if expected_accel.is_gpu() && !probed.is_gpu() {
+                if active_backend.is_gpu() && !probed.is_gpu() {
                     active_backend = Accelerator::Cpu;
                     fallback_warning = Some(format!(
                         "GPU acceleration ({}) was not available for local voice polishing; running on CPU.",
                         expected_accel.label()
                     ));
-                } else {
+                } else if active_backend.is_gpu() {
                     active_backend = probed;
                 }
             }

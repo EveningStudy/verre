@@ -754,8 +754,6 @@ export const ja: Record<MessageKey, string> = {
   "voice.installVad": "インストール ({size})",
   "voice.active": "使用中",
   "voice.use": "使用",
-  "voice.model.mimo-v2.5-asr": "最上位 · MiMo-V2.5-ASR",
-  "voice.model.mimo-v2.5-asr.desc": "中国語および中英混在で最高精度（GPU アクセラレーション）。",
   "voice.model.qwen3-asr-1.7b": "おすすめ · Qwen3-ASR 1.7B",
   "voice.model.qwen3-asr-1.7b.desc": "用語辞書対応の高精度多言語モデル（GPU アクセラレーション）。",
   "voice.model.sense-voice": "高速 · SenseVoice-Small + 句読点",

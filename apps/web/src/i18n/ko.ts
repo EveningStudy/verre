@@ -754,8 +754,6 @@ export const ko: Record<MessageKey, string> = {
   "voice.installVad": "설치 ({size})",
   "voice.active": "사용 중",
   "voice.use": "사용",
-  "voice.model.mimo-v2.5-asr": "최고 정확도 · MiMo-V2.5-ASR",
-  "voice.model.mimo-v2.5-asr.desc": "중국어 및 중영 혼용 최고 정확도(GPU 가속).",
   "voice.model.qwen3-asr-1.7b": "추천 · Qwen3-ASR 1.7B",
   "voice.model.qwen3-asr-1.7b.desc": "용어집과 문맥을 지원하는 고정밀 다국어 모델(GPU 가속).",
   "voice.model.sense-voice": "빠름 · SenseVoice-Small + 문장부호",

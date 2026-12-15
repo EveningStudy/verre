@@ -205,6 +205,46 @@ pub(super) fn probe_ggml_accelerator(lib_dir: &Path) -> Option<Accelerator> {
     }
 }
 
+/// Queries free CUDA GPU memory via the bundled/system CUDA 12 runtime (`cudaMemGetInfo`).
+/// Returns `None` on non-CUDA platforms or if CUDA runtime is unavailable.
+pub(super) fn cuda_free_vram_bytes(lib_dir: &Path) -> Option<u64> {
+    #[cfg(target_os = "windows")]
+    let rt_path = lib_dir.join("cudart64_12.dll");
+    #[cfg(target_os = "linux")]
+    let rt_path = {
+        let bundled = lib_dir.join("libcudart.so.12");
+        if bundled.exists() {
+            bundled
+        } else {
+            PathBuf::from("libcudart.so.12")
+        }
+    };
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = lib_dir;
+        return None;
+    }
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        type CudaMemGetInfoFn = unsafe extern "C" fn(*mut usize, *mut usize) -> i32;
+        #[cfg(target_os = "windows")]
+        if !rt_path.is_file() {
+            return None;
+        }
+        let lib = load_library(&rt_path).ok()?;
+        unsafe {
+            let mem_info = lib.get::<CudaMemGetInfoFn>(b"cudaMemGetInfo\0").ok()?;
+            let mut free: usize = 0;
+            let mut total: usize = 0;
+            if mem_info(&mut free, &mut total) == 0 && total > 0 {
+                Some(free as u64)
+            } else {
+                None
+            }
+        }
+    }
+}
+
 /// Whether the host already has CUDA 12 runtime shared libraries (`cudart` + `cublas`) available
 /// on Linux, where CrispASR's CUDA build dynamically links against the system CUDA 12 toolkit.
 #[cfg(target_os = "linux")]

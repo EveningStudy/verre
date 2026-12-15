@@ -69,7 +69,6 @@ enum EngineKind {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ModelKind {
-    MimoV25Asr,
     Qwen3Asr17B,
     Qwen3Asr06B,
     FunAsrNano,
@@ -115,30 +114,13 @@ const CLEANUP_LOCAL_MODEL: Asset = Asset {
     archive: ArchiveKind::RawFile("Qwen3-4B-Instruct-2507-Q4_K_M.gguf"),
 };
 
-const MODELS: [ModelPreset; 5] = [
-    ModelPreset {
-        id: "mimo-v2.5-asr",
-        name: "MiMo-V2.5-ASR (Q4_K)",
-        description: "Flagship Chinese and mixed Chinese-English accuracy with GPU acceleration.",
-        engine: EngineKind::CrispAsr,
-        kind: ModelKind::MimoV25Asr,
-        language_hint: true,
-        native_punctuation: true,
-        asr: Asset {
-            name: "model",
-            url: "https://huggingface.co/cstr/mimo-asr-GGUF/resolve/main/mimo-asr-q4_k.gguf",
-            sha256: "12dbc7cc7a20c7add6ff00bf8b12bca1c46304e0100a5c5a6e74bdecfc57a306",
-            bytes: 4_517_988_832,
-            archive: ArchiveKind::RawFile("mimo-asr-q4_k.gguf"),
-        },
-        companion: Some(Asset {
-            name: "tokenizer",
-            url: "https://huggingface.co/cstr/mimo-tokenizer-GGUF/resolve/main/mimo-tokenizer-q4_k.gguf",
-            sha256: "3f3a903b10294ead4ef6a4afec035639fd2113b1d307d42f649a97cc85670e3f",
-            bytes: 395_594_656,
-            archive: ArchiveKind::RawFile("mimo-tokenizer-q4_k.gguf"),
-        }),
-    },
+const ASR_GPU_HEADROOM_BYTES: u64 = 3_500 * 1024 * 1024;
+const CLEANUP_GPU_HEADROOM_BYTES: u64 = 3_400 * 1024 * 1024;
+const WARMUP_COEXIST_VRAM_BYTES: u64 = 3_600 * 1024 * 1024;
+const LOCAL_CLEANUP_TIMEOUT: Duration = Duration::from_secs(15);
+const ENDPOINT_CLEANUP_TIMEOUT: Duration = Duration::from_secs(20);
+
+const MODELS: [ModelPreset; 4] = [
     ModelPreset {
         id: "qwen3-asr-1.7b",
         name: "Qwen3-ASR 1.7B (Q8_0)",
@@ -524,10 +506,8 @@ enum WarmAsrKey {
     },
     CrispAsr {
         lib_path: PathBuf,
-        backend_name: &'static str,
         model_label: &'static str,
         model_path: PathBuf,
-        tokenizer_path: Option<PathBuf>,
         vad_model: Option<PathBuf>,
         threads: i32,
     },
@@ -583,10 +563,6 @@ pub(super) enum ModelFiles {
     Qwen3Asr17B {
         model: PathBuf,
     },
-    MimoV25Asr {
-        model: PathBuf,
-        tokenizer: PathBuf,
-    },
 }
 
 struct InstallProgress<'a>(&'a AtomicBool);
@@ -628,14 +604,13 @@ fn is_raw_asset_complete(dir: &Path, asset: &Asset) -> bool {
 fn missing_model_assets(root: &Path, model: &ModelPreset) -> (bool, bool) {
     let dir = model.dir(root);
     let missing_primary = match model.kind {
-        ModelKind::MimoV25Asr | ModelKind::Qwen3Asr17B => !is_raw_asset_complete(&dir, &model.asr),
+        ModelKind::Qwen3Asr17B => !is_raw_asset_complete(&dir, &model.asr),
         _ => find_model(&dir, model.kind).is_none(),
     };
     let missing_companion = match (&model.companion, model.kind) {
         (Some(_), ModelKind::SenseVoice) => {
             missing_primary || find_punctuation_model(&dir).is_none()
         }
-        (Some(comp), ModelKind::MimoV25Asr) => !is_raw_asset_complete(&dir, comp),
         _ => false,
     };
     (missing_primary, missing_companion)
@@ -1094,6 +1069,15 @@ impl VoiceManager {
         let asset_guard = Arc::new(asset_guard);
         tokio::spawn(async move {
             if let (true, Some((key, files, engine_kind))) = (asr_needs_load, asr_target) {
+                if let WarmAsrKey::CrispAsr { lib_path, .. } = &key {
+                    if let Some(dir) = lib_path.parent() {
+                        if hardware::cuda_free_vram_bytes(dir)
+                            .is_some_and(|free| free < ASR_GPU_HEADROOM_BYTES)
+                        {
+                            *warm_cleanup.lock().await = None;
+                        }
+                    }
+                }
                 let mut guard = warm.lock_owned().await;
                 if guard.as_ref().is_none_or(|existing| existing.key != key) {
                     *guard = None;
@@ -1113,25 +1097,34 @@ impl VoiceManager {
                 }
             }
             if let (true, Some(cleanup_key)) = (cleanup_needs_load, cleanup_target) {
-                let mut guard = warm_cleanup.lock_owned().await;
-                if guard
-                    .as_ref()
-                    .is_none_or(|existing| existing.key != cleanup_key)
-                {
-                    *guard = None;
-                    let guard_ref = Arc::clone(&asset_guard);
-                    let crisp_ref = Arc::clone(&crisp_lib);
-                    let accel_ref = Arc::clone(&accel_state);
-                    let loaded = tokio::task::spawn_blocking(move || {
-                        let _asset_guard = guard_ref;
-                        load_warm_cleanup(cleanup_key, &crisp_ref, &accel_ref)
-                    })
-                    .await;
-                    if let Ok(Ok(engine)) = loaded {
-                        *guard = Some(engine);
+                // Only co-load the local polishing model during warmup when plenty of free VRAM
+                // remains after ASR; otherwise let cleanup swap in on demand without WDDM spill.
+                let can_coexist = cleanup_key
+                    .lib_path
+                    .parent()
+                    .and_then(hardware::cuda_free_vram_bytes)
+                    .is_none_or(|free| free >= WARMUP_COEXIST_VRAM_BYTES);
+                if can_coexist {
+                    let mut guard = warm_cleanup.lock_owned().await;
+                    if guard
+                        .as_ref()
+                        .is_none_or(|existing| existing.key != cleanup_key)
+                    {
+                        *guard = None;
+                        let guard_ref = Arc::clone(&asset_guard);
+                        let crisp_ref = Arc::clone(&crisp_lib);
+                        let accel_ref = Arc::clone(&accel_state);
+                        let loaded = tokio::task::spawn_blocking(move || {
+                            let _asset_guard = guard_ref;
+                            load_warm_cleanup(cleanup_key, &crisp_ref, &accel_ref)
+                        })
+                        .await;
+                        if let Ok(Ok(engine)) = loaded {
+                            *guard = Some(engine);
+                        }
+                    } else if let Some(existing) = guard.as_mut() {
+                        existing.last_used = Instant::now();
                     }
-                } else if let Some(existing) = guard.as_mut() {
-                    existing.last_used = Instant::now();
                 }
             }
         });
@@ -1189,27 +1182,19 @@ impl VoiceManager {
                     let lib_path = crispasr::find_library(&runtime_dir(root, EngineKind::CrispAsr))
                         .ok_or_else(unavailable)?;
                     let (_, pcm) = hardware::decode_wav_pcm16_f32(&bytes)?;
-                    let (backend_name, model_path, tokenizer_path) = match &files {
-                        ModelFiles::Qwen3Asr17B { model } => ("qwen3", model.clone(), None),
-                        ModelFiles::MimoV25Asr { model, tokenizer } => {
-                            ("mimo-asr", model.clone(), Some(tokenizer.clone()))
-                        }
+                    let model_path = match &files {
+                        ModelFiles::Qwen3Asr17B { model } => model.clone(),
                         _ => return Err(unavailable()),
                     };
                     let key = WarmAsrKey::CrispAsr {
                         lib_path,
-                        backend_name,
                         model_label: model.name,
                         model_path,
-                        tokenizer_path,
                         vad_model: find_vad_model(root, EngineKind::CrispAsr),
                         threads: default_threads(),
                     };
-                    let vocabulary = if backend_name == "qwen3" {
-                        postprocess::build_vocabulary(settings, &context_terms, true, 24)
-                    } else {
-                        Vec::new()
-                    };
+                    let vocabulary =
+                        postprocess::build_vocabulary(settings, &context_terms, true, 24);
                     self.transcribe_in_process(
                         Arc::clone(&asset_guard),
                         key,
@@ -1347,7 +1332,21 @@ impl VoiceManager {
                         fallback_reason: None,
                     });
                 };
-                request_cleanup(&url, settings, &prompt, &params.text).await?
+                match tokio::time::timeout(
+                    ENDPOINT_CLEANUP_TIMEOUT,
+                    request_cleanup(&url, settings, &prompt, &params.text),
+                )
+                .await
+                {
+                    Ok(res) => res?,
+                    Err(_) => {
+                        return Ok(VoiceCleanupResult {
+                            text: params.text,
+                            changed: false,
+                            fallback_reason: Some("timeout".into()),
+                        });
+                    }
+                }
             }
             postprocess::CleanupProvider::Local => {
                 let asset_guard = Arc::new(
@@ -1369,17 +1368,30 @@ impl VoiceManager {
                         "Local voice polishing model is not installed",
                     )
                 })?;
-                self.run_local_cleanup(
-                    asset_guard,
-                    WarmCleanupKey {
-                        lib_path,
-                        model_path,
-                        threads: default_threads(),
-                    },
-                    prompt,
-                    params.text.clone(),
+                match tokio::time::timeout(
+                    LOCAL_CLEANUP_TIMEOUT,
+                    self.run_local_cleanup(
+                        asset_guard,
+                        WarmCleanupKey {
+                            lib_path,
+                            model_path,
+                            threads: default_threads(),
+                        },
+                        prompt,
+                        params.text.clone(),
+                    ),
                 )
-                .await?
+                .await
+                {
+                    Ok(res) => res?,
+                    Err(_) => {
+                        return Ok(VoiceCleanupResult {
+                            text: params.text,
+                            changed: false,
+                            fallback_reason: Some("timeout".into()),
+                        });
+                    }
+                }
             }
         };
 
@@ -1416,6 +1428,25 @@ impl VoiceManager {
         language: Option<&'static str>,
         vocabulary: Vec<String>,
     ) -> Result<String> {
+        // Free idle local polishing model before loading GPU ASR when VRAM is tight so neither
+        // spills into slow Windows WDDM shared system memory. Never hold both locks at once.
+        if let WarmAsrKey::CrispAsr { lib_path, .. } = &key {
+            let needs_load = self
+                .warm
+                .lock()
+                .await
+                .as_ref()
+                .is_none_or(|warm| warm.key != key);
+            if needs_load {
+                if let Some(dir) = lib_path.parent() {
+                    if hardware::cuda_free_vram_bytes(dir)
+                        .is_some_and(|free| free < ASR_GPU_HEADROOM_BYTES)
+                    {
+                        *self.warm_cleanup.lock().await = None;
+                    }
+                }
+            }
+        }
         let mut guard = Arc::clone(&self.warm).lock_owned().await;
         if guard.as_ref().is_none_or(|warm| warm.key != key) {
             *guard = None;
@@ -1471,6 +1502,23 @@ impl VoiceManager {
         prompt: String,
         text: String,
     ) -> Result<String> {
+        // Free idle GPU ASR before loading the local polishing model when VRAM is tight so
+        // Qwen3-4B stays inside real GPU VRAM rather than spilling into shared RAM.
+        let needs_load = self
+            .warm_cleanup
+            .lock()
+            .await
+            .as_ref()
+            .is_none_or(|warm| warm.key != key);
+        if needs_load {
+            if let Some(dir) = key.lib_path.parent() {
+                if hardware::cuda_free_vram_bytes(dir)
+                    .is_some_and(|free| free < CLEANUP_GPU_HEADROOM_BYTES)
+                {
+                    *self.warm.lock().await = None;
+                }
+            }
+        }
         let mut guard = Arc::clone(&self.warm_cleanup).lock_owned().await;
         if guard.as_ref().is_none_or(|warm| warm.key != key) {
             *guard = None;
@@ -1494,7 +1542,7 @@ impl VoiceManager {
             load_result?;
         }
 
-        let max_tokens = (text.chars().count() as i32 * 2 + 128).clamp(256, 1536);
+        let max_tokens = (text.chars().count() as i32 * 3 / 2 + 96).clamp(128, 768);
         let (_guard, result) = tokio::task::spawn_blocking(move || {
             let _asset_guard = asset_guard;
             let Some(warm) = guard.as_mut() else {
@@ -1560,10 +1608,8 @@ fn load_warm_asr(
         }
         WarmAsrKey::CrispAsr {
             lib_path,
-            backend_name,
             model_label,
             model_path,
-            tokenizer_path,
             vad_model,
             threads,
         } => {
@@ -1571,10 +1617,8 @@ fn load_warm_asr(
             let expected = expected_accelerator_for(engine_kind);
             let loaded = crispasr::CrispAsrEngine::load(
                 lib,
-                backend_name,
                 model_label,
                 model_path,
-                tokenizer_path.as_deref(),
                 vad_model.as_deref(),
                 expected,
                 *threads,
@@ -1711,7 +1755,6 @@ impl ModelFiles {
                 tokenizer.clone(),
             ],
             Self::Qwen3Asr17B { model } => vec![model.clone()],
-            Self::MimoV25Asr { model, tokenizer } => vec![model.clone(), tokenizer.clone()],
         }
     }
 }
@@ -1751,19 +1794,14 @@ fn warm_asr_key(
         }
         EngineKind::CrispAsr => {
             let lib_path = crispasr::find_library(&runtime_dir(root, EngineKind::CrispAsr))?;
-            let (backend_name, model_path, tokenizer_path) = match &files {
-                ModelFiles::Qwen3Asr17B { model } => ("qwen3", model.clone(), None),
-                ModelFiles::MimoV25Asr { model, tokenizer } => {
-                    ("mimo-asr", model.clone(), Some(tokenizer.clone()))
-                }
+            let model_path = match &files {
+                ModelFiles::Qwen3Asr17B { model } => model.clone(),
                 _ => return None,
             };
             WarmAsrKey::CrispAsr {
                 lib_path,
-                backend_name,
                 model_label: model.name,
                 model_path,
-                tokenizer_path,
                 vad_model: find_vad_model(root, EngineKind::CrispAsr),
                 threads: default_threads(),
             }
@@ -1773,7 +1811,9 @@ fn warm_asr_key(
 }
 
 pub(crate) fn validate_settings(previous: &VoiceSettings, voice: &VoiceSettings) -> Result<()> {
-    model_preset(voice.model_id.as_deref())?;
+    if voice.model_id != previous.model_id {
+        model_preset(voice.model_id.as_deref())?;
+    }
     if let Some(language) = voice.language.as_deref() {
         if normalize_language(Some(language)).is_none() {
             return Err(bad_request(format!(
@@ -2318,7 +2358,7 @@ fn transcription_args(
             }
             (args, Some("--funasr-nano-hotwords"))
         }
-        ModelFiles::Qwen3Asr17B { .. } | ModelFiles::MimoV25Asr { .. } => (Vec::new(), None),
+        ModelFiles::Qwen3Asr17B { .. } => (Vec::new(), None),
     };
     if let Some(flag) = hotwords_flag {
         let words = model_hotwords(files, settings, context_terms);
@@ -2597,10 +2637,6 @@ fn find_model(dir: &Path, kind: ModelKind) -> Option<ModelFiles> {
         ModelKind::Qwen3Asr17B => Some(ModelFiles::Qwen3Asr17B {
             model: find_named(&files, "qwen3-asr-1.7b-q8_0.gguf")?,
         }),
-        ModelKind::MimoV25Asr => Some(ModelFiles::MimoV25Asr {
-            model: find_named(&files, "mimo-asr-q4_k.gguf")?,
-            tokenizer: find_named(&files, "mimo-tokenizer-q4_k.gguf")?,
-        }),
     }
 }
 
@@ -2676,7 +2712,6 @@ mod tests {
     fn voice_presets_select_and_validate_model_ids() {
         assert_eq!(model_preset(None).unwrap().id, "sense-voice");
         for (id, bytes) in [
-            ("mimo-v2.5-asr", 4_517_988_832 + 395_594_656),
             ("qwen3-asr-1.7b", 2_506_723_200),
             ("qwen3-asr", 878_702_423),
             ("funasr-nano", 841_730_611),
@@ -2814,12 +2849,6 @@ mod tests {
         assert!(find_model(&q17, ModelKind::Qwen3Asr17B).is_none());
         asset_file(&q17, "qwen3-asr-1.7b-q8_0.gguf");
         assert!(find_model(&q17, ModelKind::Qwen3Asr17B).is_some());
-
-        let mimo = model_preset(Some("mimo-v2.5-asr")).unwrap().dir(root);
-        asset_file(&mimo, "mimo-asr-q4_k.gguf");
-        assert!(find_model(&mimo, ModelKind::MimoV25Asr).is_none());
-        asset_file(&mimo, "mimo-tokenizer-q4_k.gguf");
-        assert!(find_model(&mimo, ModelKind::MimoV25Asr).is_some());
     }
 
     #[test]
@@ -3445,21 +3474,29 @@ mod tests {
         assert!(!st.vad_installed);
         assert_eq!(st.download_bytes, SILERO_VAD_ONNX.bytes);
 
-        // Simulate a partial MiMo download where primary file exists with incomplete bytes
-        let mimo_dir = model_preset(Some("mimo-v2.5-asr")).unwrap().dir(root);
-        asset_file(&mimo_dir, "mimo-asr-q4_k.gguf");
+        // Simulate a partial Qwen3-ASR 1.7B download where the GGUF file exists with incomplete bytes
+        let q17_dir = model_preset(Some("qwen3-asr-1.7b")).unwrap().dir(root);
+        asset_file(&q17_dir, "qwen3-asr-1.7b-q8_0.gguf");
         let st2 = manager.status(root, &settings);
-        let mimo_info = st2.models.iter().find(|m| m.id == "mimo-v2.5-asr").unwrap();
-        assert!(!mimo_info.installed);
-        assert!(mimo_info.installed_bytes > 0);
+        let q17_info = st2
+            .models
+            .iter()
+            .find(|m| m.id == "qwen3-asr-1.7b")
+            .unwrap();
+        assert!(!q17_info.installed);
+        assert!(q17_info.installed_bytes > 0);
         // Uninstalling a partial model removes its leftover files cleanly
         manager
-            .uninstall(|| Ok(root.to_path_buf()), &settings, Some("mimo-v2.5-asr"))
+            .uninstall(|| Ok(root.to_path_buf()), &settings, Some("qwen3-asr-1.7b"))
             .await
             .unwrap();
         let st3 = manager.status(root, &settings);
-        let mimo_after = st3.models.iter().find(|m| m.id == "mimo-v2.5-asr").unwrap();
-        assert_eq!(mimo_after.installed_bytes, 0);
+        let q17_after = st3
+            .models
+            .iter()
+            .find(|m| m.id == "qwen3-asr-1.7b")
+            .unwrap();
+        assert_eq!(q17_after.installed_bytes, 0);
     }
 
     #[tokio::test]
@@ -3758,150 +3795,6 @@ mod tests {
                 polished.text.contains("不要") || polished.text.contains("别"),
                 "mode {mode} dropped prohibition: {:?}",
                 polished.text
-            );
-        }
-
-        manager.unload().await;
-    }
-
-    #[tokio::test]
-    #[ignore = "runs real GPU MiMo-V2.5-ASR + loudness norm + Silero VAD + Qwen3-4B against VERRE_VOICE_TEST_ROOT"]
-    async fn real_gpu_mimo_and_polish_roundtrip() {
-        let voice_root = PathBuf::from(
-            std::env::var("VERRE_VOICE_TEST_ROOT").expect("set VERRE_VOICE_TEST_ROOT"),
-        );
-        let wav_path =
-            PathBuf::from(std::env::var("VERRE_VOICE_TEST_WAV").expect("set VERRE_VOICE_TEST_WAV"));
-        let manager = VoiceManager::default();
-        let settings = VoiceSettings {
-            model_id: Some("mimo-v2.5-asr".into()),
-            developer_terms: true,
-            remove_fillers: false,
-            cleanup_mode: Some("clean".into()),
-            cleanup_provider: Some("local".into()),
-            ..Default::default()
-        };
-
-        let status = manager.status(&voice_root, &settings);
-        assert!(status.installed, "mimo-v2.5-asr should be installed");
-        assert!(status.vad_installed, "Silero VAD should be installed");
-
-        // 1. Pure silence must still be blocked cleanly.
-        let build_wav = |samples: &[f32]| -> Vec<u8> {
-            let mut wav = Vec::with_capacity(44 + samples.len() * 2);
-            let data_bytes = (samples.len() * 2) as u32;
-            wav.extend_from_slice(b"RIFF");
-            wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-            wav.extend_from_slice(b"WAVEfmt ");
-            wav.extend_from_slice(&16u32.to_le_bytes());
-            wav.extend_from_slice(&1u16.to_le_bytes());
-            wav.extend_from_slice(&1u16.to_le_bytes());
-            wav.extend_from_slice(&16_000u32.to_le_bytes());
-            wav.extend_from_slice(&32_000u32.to_le_bytes());
-            wav.extend_from_slice(&2u16.to_le_bytes());
-            wav.extend_from_slice(&16u16.to_le_bytes());
-            wav.extend_from_slice(b"data");
-            wav.extend_from_slice(&data_bytes.to_le_bytes());
-            for &s in samples {
-                let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
-                wav.extend_from_slice(&v.to_le_bytes());
-            }
-            wav
-        };
-        let silent = manager
-            .transcribe(
-                || Ok(voice_root.clone()),
-                &settings,
-                VoiceTranscribeParams {
-                    audio_base64: base64::engine::general_purpose::STANDARD
-                        .encode(build_wav(&vec![0.0f32; 32_000])),
-                    language: None,
-                    context_terms: Some(vec!["Verre".into(), "Codex".into()]),
-                },
-            )
-            .await
-            .unwrap();
-        assert!(silent.text.trim().is_empty(), "got {:?}", silent.text);
-
-        // 2. Quiet speech (peak 0.12) with 1s leading silence through MiMo-V2.5-ASR.
-        let speech_wav = fs::read(&wav_path).unwrap();
-        let (_, base_pcm) = hardware::decode_wav_pcm16_f32(&speech_wav).unwrap();
-        let orig_peak = base_pcm
-            .iter()
-            .fold(0.0f32, |m, &s| m.max(s.abs()))
-            .max(1e-6);
-        let mut quiet_padded = vec![0.0f32; 16_000];
-        quiet_padded.extend(base_pcm.iter().map(|&s| s / orig_peak * 0.12));
-        quiet_padded.extend(std::iter::repeat_n(0.0f32, 16_000));
-        let asr = manager
-            .transcribe(
-                || Ok(voice_root.clone()),
-                &settings,
-                VoiceTranscribeParams {
-                    audio_base64: base64::engine::general_purpose::STANDARD
-                        .encode(build_wav(&quiet_padded)),
-                    language: None,
-                    context_terms: Some(vec!["Verre".into(), "Codex".into()]),
-                },
-            )
-            .await
-            .unwrap();
-        let after = manager.status(&voice_root, &settings);
-        eprintln!(
-            "MiMo-V2.5-ASR quiet(0.12)+1s-lead: {}ms | accel={} (verified={}) | text={:?}",
-            asr.duration_ms, after.accelerator_label, after.accelerator_verified, asr.text
-        );
-        assert!(after.accelerator_verified, "CUDA backend must be verified");
-        assert!(
-            asr.text.contains("30 MB") && asr.text.contains("50 MB"),
-            "Expected normalized 30 MB / 50 MB in MiMo output: {:?}",
-            asr.text
-        );
-        assert!(
-            asr.text.contains("不要动") && asr.text.contains("缓存上限"),
-            "MiMo must keep both start and end intact: {:?}",
-            asr.text
-        );
-
-        // 3. Test Qwen3-4B clean & polish on both MiMo's output and noisy homophone transcripts.
-        for (label, mode, sample) in [
-            ("mimo_clean", "clean", asr.text.as_str()),
-            ("mimo_polish", "polish", asr.text.as_str()),
-            (
-                "homophone_clean",
-                "clean",
-                "请帮我检查一下 GitHub 上 Vero 仓库 v0.7.0 版本的 ROS 代码，把超时时间调成 200 ms，先不要修改配置文件，也不要提交和发版。",
-            ),
-            (
-                "main_branch_clean",
-                "clean",
-                "不要直接删除旧的数据库文件，也不要重置密分支，先帮我指读分析一下为什么加载会变慢。",
-            ),
-        ] {
-            let started = Instant::now();
-            let res = manager
-                .cleanup(
-                    || Ok(voice_root.clone()),
-                    &settings,
-                    VoiceCleanupParams {
-                        text: sample.into(),
-                        context_terms: Some(vec!["Verre".into(), "Codex".into()]),
-                        mode: Some(mode.into()),
-                    },
-                )
-                .await
-                .unwrap();
-            eprintln!(
-                "Qwen3-4B [{label}] ({mode}): {}ms | changed={} | fallback={:?} | out={:?}",
-                started.elapsed().as_millis(),
-                res.changed,
-                res.fallback_reason,
-                res.text
-            );
-            assert!(
-                res.fallback_reason.is_none(),
-                "{label} triggered fallback: {:?}",
-                res.fallback_reason
             );
         }
 

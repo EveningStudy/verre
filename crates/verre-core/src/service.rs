@@ -461,7 +461,7 @@ impl Core {
             self.registry()
                 .release_idle(|id| self.sessions.has_live(id), idle)
                 .await;
-            self.voice.evict_idle(Duration::from_secs(300)).await;
+            self.voice.evict_idle(Duration::from_secs(120)).await;
             self.log_native_drift();
             if last_check.elapsed() >= Duration::from_secs(60) {
                 last_check = std::time::Instant::now();

@@ -726,8 +726,6 @@ export const zh: Record<MessageKey, string> = {
   "voice.installVad": "安装（{size}）",
   "voice.active": "当前使用",
   "voice.use": "使用",
-  "voice.model.mimo-v2.5-asr": "旗舰高精度 · MiMo-V2.5-ASR",
-  "voice.model.mimo-v2.5-asr.desc": "顶级中文与中英混说准确度（GPU 加速）",
   "voice.model.qwen3-asr-1.7b": "推荐 · Qwen3-ASR 1.7B",
   "voice.model.qwen3-asr-1.7b.desc": "高准度多语种识别、支持术语表与上下文增强（GPU 加速）",
   "voice.model.sense-voice": "轻量极速 · 官方 SenseVoice-Small + 标点",

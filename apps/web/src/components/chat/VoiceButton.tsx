@@ -25,7 +25,7 @@ export function formatVoiceSize(bytes: number) {
   return `${Math.max(1, Math.round(mb))} MB`;
 }
 
-const KNOWN_MODELS = ["mimo-v2.5-asr", "qwen3-asr-1.7b", "qwen3-asr", "funasr-nano", "sense-voice"] as const;
+const KNOWN_MODELS = ["qwen3-asr-1.7b", "qwen3-asr", "funasr-nano", "sense-voice"] as const;
 type KnownModel = (typeof KNOWN_MODELS)[number];
 
 function known(id: string): id is KnownModel {
@@ -125,6 +125,15 @@ export function VoiceButton({
             resolve(null);
           };
         });
+        let timedOut = false;
+        const timeout = new Promise<null>((resolve) => {
+          const id = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+            resolve(null);
+          }, 18_000);
+          controller.signal.addEventListener("abort", () => clearTimeout(id), { once: true });
+        });
         const terms = contextTermsRef.current;
         const request = client()
           .request(
@@ -136,7 +145,11 @@ export function VoiceButton({
             if (controller.signal.aborted) return null;
             throw error;
           });
-        const result = await Promise.race([request, skipped]);
+        const result = await Promise.race([request, skipped, timeout]);
+        if (timedOut && sessionIdRef.current === sessionId) {
+          toast.info(t("voice.cleanupKeptOriginal"));
+          return;
+        }
         if (!result || sessionIdRef.current !== sessionId) return;
         if (result.fallbackReason) {
           toast.info(t("voice.cleanupKeptOriginal"));

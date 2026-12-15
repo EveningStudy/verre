@@ -754,8 +754,6 @@ export const fr: Record<MessageKey, string> = {
   "voice.installVad": "Installer ({size})",
   "voice.active": "Utilisé",
   "voice.use": "Utiliser",
-  "voice.model.mimo-v2.5-asr": "Phare · MiMo-V2.5-ASR",
-  "voice.model.mimo-v2.5-asr.desc": "Précision maximale en chinois et chinois-anglais mixte (accéléré GPU).",
   "voice.model.qwen3-asr-1.7b": "Recommandé · Qwen3-ASR 1.7B",
   "voice.model.qwen3-asr-1.7b.desc": "Dictée multilingue haute précision avec glossaire (accéléré GPU).",
   "voice.model.sense-voice": "Rapide · SenseVoice-Small + ponctuation",

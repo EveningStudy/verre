@@ -754,8 +754,6 @@ export const zhHant: Record<MessageKey, string> = {
   "voice.installVad": "安裝（{size}）",
   "voice.active": "使用中",
   "voice.use": "使用",
-  "voice.model.mimo-v2.5-asr": "旗艦高精準 · MiMo-V2.5-ASR",
-  "voice.model.mimo-v2.5-asr.desc": "頂級中文與中英混說準確度（GPU 加速）。",
   "voice.model.qwen3-asr-1.7b": "推薦 · Qwen3-ASR 1.7B",
   "voice.model.qwen3-asr-1.7b.desc": "高精準多語辨識，支援術語表與上下文增強（GPU 加速）。",
   "voice.model.sense-voice": "快速 · SenseVoice-Small + 標點",

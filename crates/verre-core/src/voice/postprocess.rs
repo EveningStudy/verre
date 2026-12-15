@@ -51,7 +51,6 @@ pub(super) const DEVELOPER_HOTWORDS: &[&str] = &[
     "Hugging Face",
     "Qwen",
     "Qwen3-ASR",
-    "MiMo",
     "Vulkan",
     "Metal",
     "MCP",

@@ -752,8 +752,6 @@ export const en = {
   "voice.installVad": "Install ({size})",
   "voice.active": "In use",
   "voice.use": "Use",
-  "voice.model.mimo-v2.5-asr": "Flagship · MiMo-V2.5-ASR",
-  "voice.model.mimo-v2.5-asr.desc": "Best Chinese and mixed Chinese-English accuracy (GPU accelerated).",
   "voice.model.qwen3-asr-1.7b": "Recommended · Qwen3-ASR 1.7B",
   "voice.model.qwen3-asr-1.7b.desc": "High-accuracy multilingual dictation with glossary support (GPU accelerated).",
   "voice.model.sense-voice": "Fast · SenseVoice-Small + punctuation",

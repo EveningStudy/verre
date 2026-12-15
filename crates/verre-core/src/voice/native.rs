@@ -539,7 +539,7 @@ impl NativeEngine {
                 }
                 false
             }
-            ModelFiles::Qwen3Asr17B { .. } | ModelFiles::MimoV25Asr { .. } => {
+            ModelFiles::Qwen3Asr17B { .. } => {
                 return Err(AgentError::new(
                     ErrorCode::Internal,
                     "Model is not served by sherpa-onnx",
