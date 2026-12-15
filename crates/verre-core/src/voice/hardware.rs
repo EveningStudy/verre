@@ -1,6 +1,8 @@
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+use std::{ffi::c_uint, path::PathBuf};
 use std::{
-    ffi::{c_char, c_int, c_uint, c_void, CStr},
-    path::{Path, PathBuf},
+    ffi::{c_char, c_int, c_void, CStr},
+    path::Path,
     sync::OnceLock,
 };
 
@@ -222,7 +224,7 @@ pub(super) fn cuda_free_vram_bytes(lib_dir: &Path) -> Option<u64> {
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = lib_dir;
-        return None;
+        None
     }
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     {

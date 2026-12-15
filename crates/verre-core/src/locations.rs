@@ -468,10 +468,18 @@ fn copy_dir_within(
             copy_file(&source, &target, copied)?;
         } else if kind.is_symlink() {
             #[cfg(unix)]
-            if let Ok(link_target) = fs::read_link(&source) {
-                if safe_relative_symlink(root, &source, &link_target) {
-                    std::os::unix::fs::symlink(&link_target, &target)?;
+            {
+                let link_target = fs::read_link(&source)?;
+                if !safe_relative_symlink(root, &source, &link_target) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "refusing to copy symlink outside folder: {}",
+                            source.display()
+                        ),
+                    ));
                 }
+                std::os::unix::fs::symlink(&link_target, &target)?;
             }
             #[cfg(not(unix))]
             let _ = root;
