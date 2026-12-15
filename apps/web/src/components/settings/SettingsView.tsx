@@ -841,7 +841,7 @@ function AutoTitleSetting() {
   const capable = agents
     .filter((agent) => agent.installed && agent.capabilities.sessionManagement.autoTitle)
     .map((agent) => agent.name);
-  const label = t("settings.autoTitle");
+  const label = capable.length ? t("settings.autoTitleFor", { agents: capable.join(", ") }) : t("settings.autoTitle");
   return (
     <Row
       label={label}
