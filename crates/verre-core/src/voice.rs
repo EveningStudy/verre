@@ -46,7 +46,6 @@ pub(crate) const CLEANUP_MODEL_ID: &str = "cleanup-qwen3-4b";
 #[derive(Clone, Copy)]
 enum ArchiveKind {
     TarBz2,
-    #[cfg_attr(windows, allow(dead_code))]
     TarGz,
     #[cfg_attr(not(windows), allow(dead_code))]
     Zip,
@@ -142,7 +141,7 @@ const MODELS: [ModelPreset; 5] = [
     },
     ModelPreset {
         id: "qwen3-asr-1.7b",
-        name: "Qwen3-ASR 1.7B (Q5_K)",
+        name: "Qwen3-ASR 1.7B (Q8_0)",
         description: "Recommended high-accuracy multilingual dictation with GPU acceleration and glossary support.",
         engine: EngineKind::CrispAsr,
         kind: ModelKind::Qwen3Asr17B,
@@ -150,10 +149,10 @@ const MODELS: [ModelPreset; 5] = [
         native_punctuation: true,
         asr: Asset {
             name: "model",
-            url: "https://huggingface.co/cstr/qwen3-asr-1.7b-GGUF/resolve/main/qwen3-asr-1.7b-q5_k.gguf",
-            sha256: "19cf933548253f5fa0f5ce029c816811e8c16478644e494767a49f64a94438ff",
-            bytes: 1_744_867_200,
-            archive: ArchiveKind::RawFile("qwen3-asr-1.7b-q5_k.gguf"),
+            url: "https://huggingface.co/cstr/qwen3-asr-1.7b-GGUF/resolve/main/qwen3-asr-1.7b-q8_0.gguf",
+            sha256: "9851ab996591a2d0cb0efb216002764b509c86bd40c95e613d7b65b8e69c8a6e",
+            bytes: 2_506_723_200,
+            archive: ArchiveKind::RawFile("qwen3-asr-1.7b-q8_0.gguf"),
         },
         companion: None,
     },
@@ -391,10 +390,10 @@ fn crispasr_runtime_asset() -> Option<Asset> {
             }),
             _ => Some(Asset {
                 name: "runtime",
-                url: "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.60/crispasr-windows-x86_64-cpu.zip",
-                sha256: "fb8627056e18729c10128e542eb64792ccf77083c2a4f66a14999b37f1d19cbb",
-                bytes: 10_014_052,
-                archive: ArchiveKind::Zip,
+                url: "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.60/libcrispasr-windows-x86_64.tar.gz",
+                sha256: "735f0b4dbb1175989584f8b5674cf1023f23a226b3aaf6492d57d37053fe816f",
+                bytes: 65_202_376,
+                archive: ArchiveKind::TarGz,
             }),
         }
     }
@@ -505,11 +504,13 @@ pub(crate) struct VoiceManager {
 
 #[derive(Default, Clone)]
 struct AccelReport {
-    active: Option<hardware::Accelerator>,
-    warning: Option<String>,
+    asr_backend: Option<hardware::Accelerator>,
+    asr_warning: Option<String>,
+    cleanup_backend: Option<hardware::Accelerator>,
+    cleanup_warning: Option<String>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum WarmAsrKey {
     Sherpa {
         lib_path: PathBuf,
@@ -614,33 +615,77 @@ fn is_model_files_installed(root: &Path, model: &ModelPreset) -> bool {
         }
 }
 
+fn is_raw_asset_complete(dir: &Path, asset: &Asset) -> bool {
+    match asset.archive {
+        ArchiveKind::RawFile(filename) => dir
+            .join(filename)
+            .metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() == asset.bytes),
+        _ => false,
+    }
+}
+
+fn missing_model_assets(root: &Path, model: &ModelPreset) -> (bool, bool) {
+    let dir = model.dir(root);
+    let missing_primary = match model.kind {
+        ModelKind::MimoV25Asr | ModelKind::Qwen3Asr17B => !is_raw_asset_complete(&dir, &model.asr),
+        _ => find_model(&dir, model.kind).is_none(),
+    };
+    let missing_companion = match (&model.companion, model.kind) {
+        (Some(_), ModelKind::SenseVoice) => {
+            missing_primary || find_punctuation_model(&dir).is_none()
+        }
+        (Some(comp), ModelKind::MimoV25Asr) => !is_raw_asset_complete(&dir, comp),
+        _ => false,
+    };
+    (missing_primary, missing_companion)
+}
+
+fn remaining_download_bytes(root: &Path, model: &ModelPreset) -> u64 {
+    let runtime_extra = if has_runtime(root, model.engine) {
+        0
+    } else {
+        runtime_asset_for(model.engine).map_or(0, |a| a.bytes)
+    };
+    let vad_extra = if find_vad_model(root, model.engine).is_some() {
+        0
+    } else {
+        vad_asset_for(model.engine).bytes
+    };
+    let (missing_primary, missing_companion) = missing_model_assets(root, model);
+    let primary_extra = if missing_primary { model.asr.bytes } else { 0 };
+    let companion_extra = if missing_companion {
+        model.companion.as_ref().map_or(0, |c| c.bytes)
+    } else {
+        0
+    };
+    primary_extra + companion_extra + runtime_extra + vad_extra
+}
+
 impl VoiceManager {
     pub(crate) fn status(&self, root: &Path, settings: &VoiceSettings) -> VoiceStatus {
         let active = active_preset(settings);
         let models: Vec<_> = MODELS
             .iter()
             .filter(|model| {
-                runtime_asset_for(model.engine).is_some() || is_model_files_installed(root, model)
+                runtime_asset_for(model.engine).is_some()
+                    || is_model_files_installed(root, model)
+                    || dir_size(&model.dir(root)) > 0
             })
             .map(|model| {
                 let dir = model.dir(root);
                 let files_ready = is_model_files_installed(root, model);
                 let runtime_ready = has_runtime(root, model.engine);
-                let runtime_extra = if runtime_ready {
-                    0
+                let download_bytes = if files_ready && runtime_ready {
+                    model.download_bytes()
                 } else {
-                    runtime_asset_for(model.engine).map_or(0, |a| a.bytes)
-                };
-                let vad_extra = if find_vad_model(root, model.engine).is_some() {
-                    0
-                } else {
-                    vad_asset_for(model.engine).bytes
+                    remaining_download_bytes(root, model)
                 };
                 VoiceModelInfo {
                     id: model.id.into(),
                     name: model.name.into(),
                     description: model.description.into(),
-                    download_bytes: model.download_bytes() + runtime_extra + vad_extra,
+                    download_bytes,
                     installed: files_ready && runtime_ready,
                     installed_bytes: dir_size(&dir),
                     active: model.id == active.id,
@@ -653,6 +698,7 @@ impl VoiceManager {
         let active_runtime = has_runtime(root, active.engine);
         let active_files = is_model_files_installed(root, active);
         let installed = active_files && active_runtime;
+        let active_vad = find_vad_model(root, active.engine).is_some();
         let active_runtime_asset = runtime_asset_for(active.engine);
         let endpoint = postprocess::non_empty(&settings.endpoint_url);
         let mode = if endpoint.is_some() {
@@ -667,14 +713,17 @@ impl VoiceManager {
         let cleanup_provider = postprocess::CleanupProvider::resolve(settings);
         let crisp_runtime_asset = crispasr_runtime_asset();
         let crisp_runtime_ready = has_runtime(root, EngineKind::CrispAsr);
-        let cleanup_model_ready = find_cleanup_model(root).is_some();
+        let cleanup_model_ready = is_raw_asset_complete(&cleanup_dir(root), &CLEANUP_LOCAL_MODEL);
         let cleanup_installed = crisp_runtime_ready && cleanup_model_ready;
-        let cleanup_download_bytes = CLEANUP_LOCAL_MODEL.bytes
-            + if crisp_runtime_ready {
-                0
-            } else {
-                crisp_runtime_asset.as_ref().map_or(0, |a| a.bytes)
-            };
+        let cleanup_download_bytes = if cleanup_model_ready {
+            0
+        } else {
+            CLEANUP_LOCAL_MODEL.bytes
+        } + if crisp_runtime_ready {
+            0
+        } else {
+            crisp_runtime_asset.as_ref().map_or(0, |a| a.bytes)
+        };
         let cleanup_ready = match cleanup_mode {
             postprocess::CleanupMode::Off => false,
             postprocess::CleanupMode::Clean | postprocess::CleanupMode::Polish => {
@@ -688,12 +737,25 @@ impl VoiceManager {
         };
 
         let accel_report = self.accel_state.lock().unwrap().clone();
-        let detected_accel = if active.gpu_accelerated() {
-            expected_accelerator_for(active.engine)
+        let (reported_accel, accelerator_verified) = if active.gpu_accelerated() {
+            match accel_report.asr_backend {
+                Some(verified) => (verified, true),
+                None => (expected_accelerator_for(active.engine), false),
+            }
+        } else if cleanup_ready && cleanup_provider == postprocess::CleanupProvider::Local {
+            match accel_report.cleanup_backend {
+                Some(verified) => (verified, true),
+                None => (expected_accelerator_for(EngineKind::CrispAsr), false),
+            }
         } else {
-            hardware::detect_accelerator()
+            (hardware::detect_accelerator(), false)
         };
-        let reported_accel = accel_report.active.unwrap_or(detected_accel);
+        let accelerator_warning = match (accel_report.asr_warning, accel_report.cleanup_warning) {
+            (Some(a), Some(b)) if a != b => Some(format!("{a} {b}")),
+            (Some(a), _) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
 
         VoiceStatus {
             supported: active_runtime_asset.is_some(),
@@ -702,17 +764,7 @@ impl VoiceManager {
             ready: endpoint.is_some() || installed,
             mode: mode.into(),
             model_name: active.name.into(),
-            download_bytes: active.download_bytes()
-                + if active_runtime {
-                    0
-                } else {
-                    active_runtime_asset.as_ref().map_or(0, |asset| asset.bytes)
-                }
-                + if find_vad_model(root, active.engine).is_some() {
-                    0
-                } else {
-                    vad_asset_for(active.engine).bytes
-                },
+            download_bytes: remaining_download_bytes(root, active),
             installed_bytes: dir_size(root),
             error: self.last_error.lock().unwrap().clone(),
             active_model_id: active.id.into(),
@@ -721,12 +773,18 @@ impl VoiceManager {
             cleanup: cleanup_ready,
             accelerator: reported_accel.id().into(),
             accelerator_label: reported_accel.label().into(),
-            accelerator_warning: accel_report.warning,
+            accelerator_verified,
+            accelerator_warning,
+            vad_installed: endpoint.is_some() || active_vad,
             cleanup_mode: cleanup_mode.as_str().into(),
             cleanup_provider: cleanup_provider.as_str().into(),
             cleanup_supported: crisp_runtime_asset.is_some(),
             cleanup_installed,
-            cleanup_download_bytes,
+            cleanup_download_bytes: if cleanup_installed {
+                CLEANUP_LOCAL_MODEL.bytes
+            } else {
+                cleanup_download_bytes
+            },
             cleanup_installed_bytes: dir_size(&cleanup_dir(root)),
             cleanup_model_name: CLEANUP_MODEL_NAME.into(),
         }
@@ -809,33 +867,24 @@ impl VoiceManager {
         check_subdir(root, Path::new("models"))?;
         let dir = model.dir(root);
         check_subdir(root, &Path::new("models").join(model.id))?;
-        let mut downloads: Vec<(&Asset, PathBuf)> = Vec::new();
+        let mut downloads: Vec<(&Asset, PathBuf, Option<EngineKind>)> = Vec::new();
         if !has_runtime(root, model.engine) {
-            downloads.push((runtime, runtime_dir(root, model.engine)));
+            downloads.push((runtime, runtime_dir(root, model.engine), Some(model.engine)));
         }
-        let needs_model = find_model(&dir, model.kind).is_none();
-        if needs_model {
-            downloads.push((&model.asr, dir.clone()));
+        let (missing_primary, missing_companion) = missing_model_assets(root, model);
+        if missing_primary {
+            downloads.push((&model.asr, dir.clone(), None));
         }
-        if let Some(companion) = &model.companion {
+        if let (Some(companion), true) = (&model.companion, missing_companion) {
             let dest = match model.kind {
                 ModelKind::SenseVoice => dir.join("punct"),
                 _ => dir.clone(),
             };
-            let missing_companion = match model.kind {
-                ModelKind::SenseVoice => needs_model || find_punctuation_model(&dir).is_none(),
-                ModelKind::MimoV25Asr => {
-                    find_named(&files_in(&dir), "mimo-tokenizer-q4_k.gguf").is_none()
-                }
-                _ => false,
-            };
-            if missing_companion {
-                downloads.push((companion, dest));
-            }
+            downloads.push((companion, dest, None));
         }
         let vad = vad_asset_for(model.engine);
         if find_vad_model(root, model.engine).is_none() {
-            downloads.push((vad, vad_dir(root)));
+            downloads.push((vad, vad_dir(root), None));
         }
 
         let total_bytes = run_downloads(root, &downloads, publish).await?;
@@ -859,12 +908,16 @@ impl VoiceManager {
     {
         fs::create_dir_all(root).map_err(internal)?;
         check_subdir(root, Path::new("cleanup"))?;
-        let mut downloads: Vec<(&Asset, PathBuf)> = Vec::new();
+        let mut downloads: Vec<(&Asset, PathBuf, Option<EngineKind>)> = Vec::new();
         if !has_runtime(root, EngineKind::CrispAsr) {
-            downloads.push((runtime, runtime_dir(root, EngineKind::CrispAsr)));
+            downloads.push((
+                runtime,
+                runtime_dir(root, EngineKind::CrispAsr),
+                Some(EngineKind::CrispAsr),
+            ));
         }
-        if find_cleanup_model(root).is_none() {
-            downloads.push((&CLEANUP_LOCAL_MODEL, cleanup_dir(root)));
+        if !is_raw_asset_complete(&cleanup_dir(root), &CLEANUP_LOCAL_MODEL) {
+            downloads.push((&CLEANUP_LOCAL_MODEL, cleanup_dir(root), None));
         }
         let total_bytes = run_downloads(root, &downloads, publish).await?;
         if !has_runtime(root, EngineKind::CrispAsr) || find_cleanup_model(root).is_none() {
@@ -979,46 +1032,107 @@ impl VoiceManager {
         }
     }
 
-    pub(crate) fn warmup(&self, root: PathBuf, settings: VoiceSettings) {
-        if postprocess::non_empty(&settings.endpoint_url).is_some() {
-            return;
-        }
+    pub(crate) fn warmup(
+        &self,
+        root: PathBuf,
+        settings: VoiceSettings,
+        context_terms: Option<Vec<String>>,
+    ) {
         let Ok(asset_guard) = Arc::clone(&self.assets).try_read_owned() else {
             return;
         };
-        let language = normalize_language(settings.language.as_deref());
-        let Some((key, files, engine_kind)) = warm_asr_key(&root, &settings, language, &[]) else {
-            return;
+        let effective_context = if settings.developer_terms {
+            postprocess::sanitize_context_terms(context_terms.as_deref())
+        } else {
+            Vec::new()
         };
-        if let Ok(mut guard) = self.warm.try_lock() {
-            if let Some(existing) = guard.as_mut() {
-                if existing.key == key {
-                    existing.last_used = Instant::now();
-                    return;
-                }
-            }
+        let language = normalize_language(settings.language.as_deref());
+        let asr_target = if postprocess::non_empty(&settings.endpoint_url).is_some() {
+            None
+        } else {
+            warm_asr_key(&root, &settings, language, &effective_context)
+        };
+        let cleanup_target = warm_cleanup_key(&root, &settings);
+        if asr_target.is_none() && cleanup_target.is_none() {
+            return;
         }
+
+        let asr_needs_load = match &asr_target {
+            Some((key, _, _)) => match self.warm.try_lock() {
+                Ok(mut guard) => match guard.as_mut() {
+                    Some(existing) if existing.key == *key => {
+                        existing.last_used = Instant::now();
+                        false
+                    }
+                    _ => true,
+                },
+                Err(_) => false,
+            },
+            None => false,
+        };
+        let cleanup_needs_load = match &cleanup_target {
+            Some(key) => match self.warm_cleanup.try_lock() {
+                Ok(mut guard) => match guard.as_mut() {
+                    Some(existing) if existing.key == *key => {
+                        existing.last_used = Instant::now();
+                        false
+                    }
+                    _ => true,
+                },
+                Err(_) => false,
+            },
+            None => false,
+        };
+        if !asr_needs_load && !cleanup_needs_load {
+            return;
+        }
+
         let warm = Arc::clone(&self.warm);
+        let warm_cleanup = Arc::clone(&self.warm_cleanup);
         let crisp_lib = Arc::clone(&self.crisp_lib);
         let accel_state = Arc::clone(&self.accel_state);
         let asset_guard = Arc::new(asset_guard);
         tokio::spawn(async move {
-            let mut guard = warm.lock_owned().await;
-            if let Some(existing) = guard.as_mut() {
-                if existing.key == key {
+            if let (true, Some((key, files, engine_kind))) = (asr_needs_load, asr_target) {
+                let mut guard = warm.lock_owned().await;
+                if guard.as_ref().is_none_or(|existing| existing.key != key) {
+                    *guard = None;
+                    let guard_ref = Arc::clone(&asset_guard);
+                    let crisp_ref = Arc::clone(&crisp_lib);
+                    let accel_ref = Arc::clone(&accel_state);
+                    let loaded = tokio::task::spawn_blocking(move || {
+                        let _asset_guard = guard_ref;
+                        load_warm_asr(key, files, engine_kind, &crisp_ref, &accel_ref)
+                    })
+                    .await;
+                    if let Ok(Ok(engine)) = loaded {
+                        *guard = Some(engine);
+                    }
+                } else if let Some(existing) = guard.as_mut() {
                     existing.last_used = Instant::now();
-                    return;
                 }
             }
-            *guard = None;
-            let guard_ref = Arc::clone(&asset_guard);
-            let loaded = tokio::task::spawn_blocking(move || {
-                let _asset_guard = guard_ref;
-                load_warm_asr(key, files, engine_kind, &crisp_lib, &accel_state)
-            })
-            .await;
-            if let Ok(Ok(engine)) = loaded {
-                *guard = Some(engine);
+            if let (true, Some(cleanup_key)) = (cleanup_needs_load, cleanup_target) {
+                let mut guard = warm_cleanup.lock_owned().await;
+                if guard
+                    .as_ref()
+                    .is_none_or(|existing| existing.key != cleanup_key)
+                {
+                    *guard = None;
+                    let guard_ref = Arc::clone(&asset_guard);
+                    let crisp_ref = Arc::clone(&crisp_lib);
+                    let accel_ref = Arc::clone(&accel_state);
+                    let loaded = tokio::task::spawn_blocking(move || {
+                        let _asset_guard = guard_ref;
+                        load_warm_cleanup(cleanup_key, &crisp_ref, &accel_ref)
+                    })
+                    .await;
+                    if let Ok(Ok(engine)) = loaded {
+                        *guard = Some(engine);
+                    }
+                } else if let Some(existing) = guard.as_mut() {
+                    existing.last_used = Instant::now();
+                }
             }
         });
     }
@@ -1037,7 +1151,13 @@ impl VoiceManager {
 
         let language =
             normalize_language(params.language.as_deref().or(settings.language.as_deref()));
-        let context_terms = postprocess::sanitize_context_terms(params.context_terms.as_deref());
+        let context_terms = if settings.developer_terms
+            && postprocess::non_empty(&settings.endpoint_url).is_none()
+        {
+            postprocess::sanitize_context_terms(params.context_terms.as_deref())
+        } else {
+            Vec::new()
+        };
 
         let raw_text = if let Some(endpoint) = postprocess::non_empty(&settings.endpoint_url) {
             transcribe_endpoint(
@@ -1184,8 +1304,9 @@ impl VoiceManager {
     }
 
     /// Asks the configured local polishing model or OpenAI-compatible chat endpoint to refine a
-    /// transcript. Applies strict safety guardrails so negations and technical intent are never
-    /// dropped.
+    /// transcript. Dynamic workspace/agent context terms are sent only to the built-in local model
+    /// when developer terms are enabled, and heuristic safety checks reject runaway replies,
+    /// language drift, dropped prohibitions, or altered technical tokens.
     pub(crate) async fn cleanup(
         &self,
         root: impl FnOnce() -> Result<PathBuf>,
@@ -1205,7 +1326,12 @@ impl VoiceManager {
         }
         let provider = postprocess::CleanupProvider::resolve(settings);
         let terms = postprocess::Terms::parse(&settings.terms);
-        let context_terms = postprocess::sanitize_context_terms(params.context_terms.as_deref());
+        let context_terms =
+            if provider == postprocess::CleanupProvider::Local && settings.developer_terms {
+                postprocess::sanitize_context_terms(params.context_terms.as_deref())
+            } else {
+                Vec::new()
+            };
         let prompt =
             postprocess::cleanup_prompt(settings, &terms, &context_terms, mode, &params.text);
 
@@ -1310,6 +1436,7 @@ impl VoiceManager {
             load_result?;
         }
 
+        let accel_state = Arc::clone(&self.accel_state);
         let (_guard, result) = tokio::task::spawn_blocking(move || {
             let _asset_guard = asset_guard;
             let Some(warm) = guard.as_mut() else {
@@ -1319,7 +1446,11 @@ impl VoiceManager {
                 WarmAsrEngine::Sherpa(engine) => engine.transcribe(&wav_bytes),
                 WarmAsrEngine::CrispAsr(engine) => {
                     let samples = pcm.as_deref().unwrap_or(&[]);
-                    engine.transcribe(samples, language, &vocabulary)
+                    let out = engine.transcribe(samples, language, &vocabulary);
+                    if let Some(warning) = engine.fallback_warning() {
+                        accel_state.lock().unwrap().asr_warning = Some(warning.to_owned());
+                    }
+                    out
                 }
             };
             warm.last_used = Instant::now();
@@ -1346,34 +1477,9 @@ impl VoiceManager {
             let accel_state = Arc::clone(&self.accel_state);
             let (out_guard, load_result) = tokio::task::spawn_blocking(move || {
                 let _asset_guard = load_asset;
-                let lib = match acquire_crisp_lib(&crisp_lib, &loaded_key.lib_path) {
-                    Ok(lib) => lib,
-                    Err(error) => return (guard, Err(error)),
-                };
-                let expected = expected_accelerator_for(EngineKind::CrispAsr);
-                match crispasr::CrispChatEngine::load(
-                    lib,
-                    &loaded_key.model_path,
-                    expected,
-                    loaded_key.threads,
-                ) {
-                    Ok(engine) => {
-                        if let Some(warning) = engine.fallback_warning() {
-                            let mut report = accel_state.lock().unwrap();
-                            if report.warning.is_none() {
-                                report.warning = Some(warning.to_owned());
-                            }
-                        } else {
-                            let mut report = accel_state.lock().unwrap();
-                            if report.active.is_none() {
-                                report.active = Some(engine.active_backend());
-                            }
-                        }
-                        *guard = Some(WarmCleanup {
-                            key: loaded_key,
-                            engine,
-                            last_used: Instant::now(),
-                        });
+                match load_warm_cleanup(loaded_key, &crisp_lib, &accel_state) {
+                    Ok(warm) => {
+                        *guard = Some(warm);
                         (guard, Ok(()))
                     }
                     Err(error) => (guard, Err(error)),
@@ -1442,10 +1548,11 @@ fn load_warm_asr(
                 hotwords,
                 *threads,
             )?;
-            *accel_state.lock().unwrap() = AccelReport {
-                active: Some(hardware::Accelerator::Cpu),
-                warning: None,
-            };
+            {
+                let mut report = accel_state.lock().unwrap();
+                report.asr_backend = Some(hardware::Accelerator::Cpu);
+                report.asr_warning = loaded.vad_warning().map(str::to_owned);
+            }
             WarmAsrEngine::Sherpa(loaded)
         }
         WarmAsrKey::CrispAsr {
@@ -1469,10 +1576,11 @@ fn load_warm_asr(
                 expected,
                 *threads,
             )?;
-            *accel_state.lock().unwrap() = AccelReport {
-                active: Some(loaded.active_backend()),
-                warning: loaded.fallback_warning().map(str::to_owned),
-            };
+            {
+                let mut report = accel_state.lock().unwrap();
+                report.asr_backend = Some(loaded.active_backend());
+                report.asr_warning = loaded.fallback_warning().map(str::to_owned);
+            }
             WarmAsrEngine::CrispAsr(loaded)
         }
     };
@@ -1480,6 +1588,41 @@ fn load_warm_asr(
         key,
         engine,
         last_used: Instant::now(),
+    })
+}
+
+fn load_warm_cleanup(
+    key: WarmCleanupKey,
+    crisp_lib: &Mutex<Option<Arc<crispasr::CrispLibrary>>>,
+    accel_state: &Mutex<AccelReport>,
+) -> Result<WarmCleanup> {
+    let lib = acquire_crisp_lib(crisp_lib, &key.lib_path)?;
+    let expected = expected_accelerator_for(EngineKind::CrispAsr);
+    let engine = crispasr::CrispChatEngine::load(lib, &key.model_path, expected, key.threads)?;
+    {
+        let mut report = accel_state.lock().unwrap();
+        report.cleanup_backend = Some(engine.active_backend());
+        report.cleanup_warning = engine.fallback_warning().map(str::to_owned);
+    }
+    Ok(WarmCleanup {
+        key,
+        engine,
+        last_used: Instant::now(),
+    })
+}
+
+fn warm_cleanup_key(root: &Path, settings: &VoiceSettings) -> Option<WarmCleanupKey> {
+    if postprocess::CleanupMode::resolve(settings) == postprocess::CleanupMode::Off
+        || postprocess::CleanupProvider::resolve(settings) != postprocess::CleanupProvider::Local
+    {
+        return None;
+    }
+    let lib_path = crispasr::find_library(&runtime_dir(root, EngineKind::CrispAsr))?;
+    let model_path = find_cleanup_model(root)?;
+    Some(WarmCleanupKey {
+        lib_path,
+        model_path,
+        threads: default_threads(),
     })
 }
 
@@ -1725,11 +1868,15 @@ fn check_subdir(root: &Path, relative: &Path) -> Result<()> {
     }
 }
 
-async fn run_downloads<F>(root: &Path, downloads: &[(&Asset, PathBuf)], publish: &F) -> Result<u64>
+async fn run_downloads<F>(
+    root: &Path,
+    downloads: &[(&Asset, PathBuf, Option<EngineKind>)],
+    publish: &F,
+) -> Result<u64>
 where
     F: Fn(ServerEvent) + Send + Sync,
 {
-    let total_bytes: u64 = downloads.iter().map(|(asset, _)| asset.bytes).sum();
+    let total_bytes: u64 = downloads.iter().map(|(asset, _, _)| asset.bytes).sum();
     if downloads.is_empty() {
         return Ok(0);
     }
@@ -1740,7 +1887,7 @@ where
         .map_err(internal)?;
 
     let mut base_offset = 0;
-    for (asset, dest) in downloads {
+    for (asset, dest, runtime_engine) in downloads {
         download_and_place(
             &client,
             root,
@@ -1751,6 +1898,14 @@ where
             publish,
         )
         .await?;
+        if let Some(engine) = runtime_engine {
+            if !has_runtime(root, *engine) {
+                let _ = remove_dir(dest);
+                return Err(internal(
+                    "Downloaded voice runtime archive did not contain the expected native library",
+                ));
+            }
+        }
         base_offset += asset.bytes;
     }
     Ok(total_bytes)
@@ -1853,6 +2008,7 @@ where
 
     let archive_path = tmp.into_temp_path();
     let archive_kind = asset.archive;
+    let trim_dev_files = asset.name == "runtime";
     let staging = tempfile::tempdir_in(root).map_err(internal)?;
     let staging = tokio::task::spawn_blocking(move || -> io::Result<tempfile::TempDir> {
         let extract_dir = staging.path().join("files");
@@ -1861,12 +2017,12 @@ where
             ArchiveKind::TarBz2 => {
                 let file = File::open(&archive_path)?;
                 let decoder = bzip2_rs::DecoderReader::new(io::BufReader::new(file));
-                unpack_tar(decoder, &extract_dir)?;
+                unpack_tar(decoder, &extract_dir, trim_dev_files)?;
             }
             ArchiveKind::TarGz => {
                 let file = File::open(&archive_path)?;
                 let decoder = flate2::read::GzDecoder::new(io::BufReader::new(file));
-                unpack_tar(decoder, &extract_dir)?;
+                unpack_tar(decoder, &extract_dir, trim_dev_files)?;
             }
             ArchiveKind::Zip => {
                 let file = File::open(&archive_path)?;
@@ -1882,6 +2038,9 @@ where
                     let Some(enclosed) = entry.enclosed_name() else {
                         continue;
                     };
+                    if trim_dev_files && is_skippable_runtime_dev_file(&enclosed) {
+                        continue;
+                    }
                     let out_path = extract_dir.join(enclosed);
                     if entry.is_dir() {
                         fs::create_dir_all(&out_path)?;
@@ -1909,17 +2068,118 @@ where
     Ok(())
 }
 
-fn unpack_tar<R: io::Read>(reader: R, extract_dir: &Path) -> io::Result<()> {
+fn is_skippable_runtime_dev_file(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    if ext.eq_ignore_ascii_case("lib") || ext.eq_ignore_ascii_case("h") {
+        return true;
+    }
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("whisper.dll"))
+}
+
+fn normalize_relative_path(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut parts: Vec<OsString> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(seg) => parts.push(seg.to_os_string()),
+            Component::ParentDir => {
+                parts.pop()?;
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    (!parts.is_empty()).then(|| parts.into_iter().collect())
+}
+
+fn unpack_tar<R: io::Read>(reader: R, extract_dir: &Path, trim_dev_files: bool) -> io::Result<()> {
     let mut archive = tar::Archive::new(reader);
+    let mut pending_symlinks: Vec<(PathBuf, PathBuf)> = Vec::new();
     for entry in archive.entries()? {
         let mut entry = entry?;
         let kind = entry.header().entry_type();
-        if kind.is_symlink() || kind.is_hard_link() {
+        if kind.is_hard_link() {
+            continue;
+        }
+        let rel_path = match entry.path() {
+            Ok(path) => path.into_owned(),
+            Err(_) => continue,
+        };
+        let Some(clean_rel) = normalize_relative_path(&rel_path) else {
+            continue;
+        };
+        if kind.is_symlink() {
+            if let Ok(Some(target)) = entry.link_name() {
+                pending_symlinks.push((clean_rel, target.into_owned()));
+            }
+            continue;
+        }
+        if trim_dev_files && kind.is_file() && is_skippable_runtime_dev_file(&clean_rel) {
             continue;
         }
         entry.unpack_in(extract_dir)?;
     }
+
+    // Recreate intra-archive relative file symlinks (such as `libcrispasr.dylib -> libcrispasr.1.dylib`
+    // and `libggml.so.1 -> libggml.so.1.0.0`) after regular files exist, rejecting any link that
+    // escapes `extract_dir` or points to a directory.
+    #[cfg(unix)]
+    if !pending_symlinks.is_empty() {
+        let link_map: std::collections::HashMap<PathBuf, PathBuf> =
+            pending_symlinks.iter().cloned().collect();
+        for (rel_link, raw_target) in &pending_symlinks {
+            if raw_target.is_absolute() {
+                continue;
+            }
+            if resolve_tar_file_symlink(extract_dir, rel_link, &link_map).is_none() {
+                continue;
+            }
+            let dest_link = extract_dir.join(rel_link);
+            if let Some(parent) = dest_link.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            if fs::symlink_metadata(&dest_link).is_ok() {
+                let _ = fs::remove_file(&dest_link);
+            }
+            std::os::unix::fs::symlink(raw_target, &dest_link)?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pending_symlinks;
+
     Ok(())
+}
+
+#[cfg(any(unix, test))]
+fn resolve_tar_file_symlink(
+    extract_dir: &Path,
+    start_rel: &Path,
+    links: &std::collections::HashMap<PathBuf, PathBuf>,
+) -> Option<PathBuf> {
+    let mut current = start_rel.to_path_buf();
+    for _ in 0..8 {
+        let target = links.get(&current)?;
+        if target.is_absolute() {
+            return None;
+        }
+        let joined = match current.parent() {
+            Some(parent) => parent.join(target),
+            None => target.clone(),
+        };
+        let next = normalize_relative_path(&joined)?;
+        if !links.contains_key(&next) {
+            let abs = extract_dir.join(&next);
+            return fs::symlink_metadata(&abs)
+                .is_ok_and(|meta| meta.is_file())
+                .then_some(next);
+        }
+        current = next;
+    }
+    None
 }
 
 async fn transcribe_endpoint(
@@ -2071,6 +2331,9 @@ fn model_hotwords(
     settings: &VoiceSettings,
     context_terms: &[String],
 ) -> String {
+    if matches!(files, ModelFiles::SenseVoice { .. }) {
+        return String::new();
+    }
     let include_defaults = matches!(files, ModelFiles::Qwen3Asr { .. });
     postprocess::build_vocabulary(settings, context_terms, include_defaults, 48).join(",")
 }
@@ -2329,7 +2592,7 @@ fn find_model(dir: &Path, kind: ModelKind) -> Option<ModelFiles> {
             tokenizer: find_tokenizer(&files)?,
         }),
         ModelKind::Qwen3Asr17B => Some(ModelFiles::Qwen3Asr17B {
-            model: find_named(&files, "qwen3-asr-1.7b-q5_k.gguf")?,
+            model: find_named(&files, "qwen3-asr-1.7b-q8_0.gguf")?,
         }),
         ModelKind::MimoV25Asr => Some(ModelFiles::MimoV25Asr {
             model: find_named(&files, "mimo-asr-q4_k.gguf")?,
@@ -2378,7 +2641,7 @@ pub(super) fn files_in(dir: &Path) -> Vec<PathBuf> {
             if let Ok(kind) = entry.file_type() {
                 if kind.is_dir() {
                     stack.push(entry.path());
-                } else if kind.is_file() {
+                } else if kind.is_file() || (kind.is_symlink() && entry.path().is_file()) {
                     files.push(entry.path());
                 }
             }
@@ -2411,7 +2674,7 @@ mod tests {
         assert_eq!(model_preset(None).unwrap().id, "sense-voice");
         for (id, bytes) in [
             ("mimo-v2.5-asr", 4_517_988_832 + 395_594_656),
-            ("qwen3-asr-1.7b", 1_744_867_200),
+            ("qwen3-asr-1.7b", 2_506_723_200),
             ("qwen3-asr", 878_702_423),
             ("funasr-nano", 841_730_611),
             ("sense-voice", 227_720_639),
@@ -2546,7 +2809,7 @@ mod tests {
 
         let q17 = model_preset(Some("qwen3-asr-1.7b")).unwrap().dir(root);
         assert!(find_model(&q17, ModelKind::Qwen3Asr17B).is_none());
-        asset_file(&q17, "qwen3-asr-1.7b-q5_k.gguf");
+        asset_file(&q17, "qwen3-asr-1.7b-q8_0.gguf");
         assert!(find_model(&q17, ModelKind::Qwen3Asr17B).is_some());
 
         let mimo = model_preset(Some("mimo-v2.5-asr")).unwrap().dir(root);
@@ -2780,7 +3043,7 @@ mod tests {
                 &settings,
                 VoiceCleanupParams {
                     text: "嗯用 clog 改一下 read me".into(),
-                    context_terms: Some(vec!["verre".into()]),
+                    context_terms: Some(vec!["Confidential-Client-Project".into()]),
                     mode: None,
                 },
             )
@@ -2792,10 +3055,12 @@ mod tests {
         assert_eq!(body["model"], "qwen3:4b");
         assert_eq!(body["temperature"], 0);
         assert_eq!(body["messages"][1]["content"], "嗯用 clog 改一下 read me");
-        assert!(body["messages"][0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("请严格按如下拼写这些术语：verre, Claude"));
+        let sys_prompt = body["messages"][0]["content"].as_str().unwrap();
+        assert!(
+            !sys_prompt.contains("Confidential-Client-Project"),
+            "External cleanup endpoint must NEVER receive implicit workspace context terms"
+        );
+        assert!(sys_prompt.contains("请严格按如下拼写这些术语：Claude"));
 
         settings.cleanup_url = Some(format!("http://{address}/missing"));
         let error = manager
@@ -3010,6 +3275,190 @@ mod tests {
         assert!(keep.exists());
     }
 
+    #[test]
+    fn resolves_chained_tar_file_symlinks_and_rejects_escapes_and_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        asset_file(root, "pkg/lib/libcrispasr.0.8.60.dylib");
+        fs::create_dir_all(root.join("pkg/lib")).unwrap();
+        let links = std::collections::HashMap::from([
+            (
+                PathBuf::from("pkg/lib/libcrispasr.1.dylib"),
+                PathBuf::from("libcrispasr.0.8.60.dylib"),
+            ),
+            (
+                PathBuf::from("pkg/lib/libcrispasr.dylib"),
+                PathBuf::from("libcrispasr.1.dylib"),
+            ),
+            (PathBuf::from("pkg/src"), PathBuf::from("lib")),
+            (
+                PathBuf::from("pkg/lib/escape.dylib"),
+                PathBuf::from("../../../../etc/passwd"),
+            ),
+            (PathBuf::from("pkg/lib/cycle_a"), PathBuf::from("cycle_b")),
+            (PathBuf::from("pkg/lib/cycle_b"), PathBuf::from("cycle_a")),
+        ]);
+        assert_eq!(
+            resolve_tar_file_symlink(root, Path::new("pkg/lib/libcrispasr.dylib"), &links),
+            Some(PathBuf::from("pkg/lib/libcrispasr.0.8.60.dylib"))
+        );
+        assert_eq!(
+            resolve_tar_file_symlink(root, Path::new("pkg/src"), &links),
+            None,
+            "Directory symlinks must be skipped"
+        );
+        assert_eq!(
+            resolve_tar_file_symlink(root, Path::new("pkg/lib/escape.dylib"), &links),
+            None,
+            "Escaping symlinks must be rejected"
+        );
+        assert_eq!(
+            resolve_tar_file_symlink(root, Path::new("pkg/lib/cycle_a"), &links),
+            None,
+            "Cyclic symlinks must be rejected"
+        );
+        assert!(is_skippable_runtime_dev_file(Path::new(
+            "libcrispasr/src/Release/crispasr-core.lib"
+        )));
+        assert!(is_skippable_runtime_dev_file(Path::new(
+            "libcrispasr/include/crispasr.h"
+        )));
+        assert!(is_skippable_runtime_dev_file(Path::new(
+            "libcrispasr/bin/whisper.dll"
+        )));
+        assert!(!is_skippable_runtime_dev_file(Path::new(
+            "libcrispasr/bin/crispasr.dll"
+        )));
+    }
+
+    #[test]
+    fn unpack_tar_filters_crispasr_dev_files_and_keeps_runtime_libs() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("libcrispasr.tar.gz");
+        {
+            let file = File::create(&archive).unwrap();
+            let enc = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+            let mut builder = tar::Builder::new(enc);
+            for (path, body) in [
+                ("libcrispasr/bin/crispasr.dll", b"dll" as &[u8]),
+                ("libcrispasr/bin/ggml.dll", b"ggml"),
+                ("libcrispasr/bin/ggml-base.dll", b"base"),
+                ("libcrispasr/bin/ggml-cpu.dll", b"cpu"),
+                ("libcrispasr/bin/whisper.dll", b"unused"),
+                ("libcrispasr/src/Release/crispasr-core.lib", b"staticlib"),
+                ("libcrispasr/include/crispasr.h", b"header"),
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(body.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder.append_data(&mut header, path, body).unwrap();
+            }
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+        let dest = dir.path().join("out");
+        fs::create_dir_all(&dest).unwrap();
+        let file = File::open(&archive).unwrap();
+        unpack_tar(flate2::read::GzDecoder::new(file), &dest, true).unwrap();
+        assert!(dest.join("libcrispasr/bin/crispasr.dll").exists());
+        assert!(dest.join("libcrispasr/bin/ggml.dll").exists());
+        assert!(dest.join("libcrispasr/bin/ggml-base.dll").exists());
+        assert!(dest.join("libcrispasr/bin/ggml-cpu.dll").exists());
+        assert!(!dest.join("libcrispasr/bin/whisper.dll").exists());
+        assert!(!dest
+            .join("libcrispasr/src/Release/crispasr-core.lib")
+            .exists());
+        assert!(!dest.join("libcrispasr/include/crispasr.h").exists());
+        #[cfg(target_os = "windows")]
+        assert!(crispasr::find_library(&dest).is_some());
+    }
+
+    #[test]
+    fn sensevoice_warmup_key_ignores_context_and_qwen_matches_warmup_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // Fake sherpa runtime + C API lib
+        asset_file(
+            root,
+            &format!("runtime/bin/{}", executable("sherpa-onnx-offline")),
+        );
+        #[cfg(target_os = "windows")]
+        asset_file(root, "runtime/bin/sherpa-onnx-c-api.dll");
+        #[cfg(target_os = "macos")]
+        asset_file(root, "runtime/lib/libsherpa-onnx-c-api.dylib");
+        #[cfg(all(unix, not(target_os = "macos")))]
+        asset_file(root, "runtime/lib/libsherpa-onnx-c-api.so");
+
+        let sense_dir = model_preset(Some("sense-voice")).unwrap().dir(root);
+        asset_file(&sense_dir, "model.int8.onnx");
+        asset_file(&sense_dir, "tokens.txt");
+        asset_file(&sense_dir, "punct/model.onnx");
+        let settings = VoiceSettings {
+            model_id: Some("sense-voice".into()),
+            ..Default::default()
+        };
+        let k_empty = warm_asr_key(root, &settings, None, &[]).unwrap().0;
+        let k_ctx = warm_asr_key(root, &settings, None, &["Verre".into(), "Codex".into()])
+            .unwrap()
+            .0;
+        assert_eq!(
+            k_empty, k_ctx,
+            "SenseVoice warm key must not reload when context terms change"
+        );
+
+        let qwen_dir = model_preset(Some("qwen3-asr")).unwrap().dir(root);
+        asset_file(&qwen_dir, "conv_frontend.onnx");
+        asset_file(&qwen_dir, "encoder.int8.onnx");
+        asset_file(&qwen_dir, "decoder.int8.onnx");
+        asset_file(&qwen_dir, "tokenizer/tokenizer.json");
+        let qwen_settings = VoiceSettings {
+            model_id: Some("qwen3-asr".into()),
+            ..Default::default()
+        };
+        let ctx = vec!["Verre".into(), "Codex".into()];
+        let k_warm = warm_asr_key(root, &qwen_settings, None, &ctx).unwrap().0;
+        let k_transcribe = warm_asr_key(root, &qwen_settings, None, &ctx).unwrap().0;
+        assert_eq!(k_warm, k_transcribe);
+    }
+
+    #[tokio::test]
+    async fn partial_install_and_missing_vad_are_visible_and_cleanable() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let manager = VoiceManager::default();
+
+        // Simulate an existing SenseVoice install upgraded without silero_vad.onnx
+        asset_file(
+            root,
+            &format!("runtime/bin/{}", executable("sherpa-onnx-offline")),
+        );
+        let sense_dir = model_preset(Some("sense-voice")).unwrap().dir(root);
+        asset_file(&sense_dir, "model.int8.onnx");
+        asset_file(&sense_dir, "tokens.txt");
+        asset_file(&sense_dir, "punct/model.onnx");
+        let settings = VoiceSettings::default();
+        let st = manager.status(root, &settings);
+        assert!(st.installed);
+        assert!(!st.vad_installed);
+        assert_eq!(st.download_bytes, SILERO_VAD_ONNX.bytes);
+
+        // Simulate a partial MiMo download where primary file exists with incomplete bytes
+        let mimo_dir = model_preset(Some("mimo-v2.5-asr")).unwrap().dir(root);
+        asset_file(&mimo_dir, "mimo-asr-q4_k.gguf");
+        let st2 = manager.status(root, &settings);
+        let mimo_info = st2.models.iter().find(|m| m.id == "mimo-v2.5-asr").unwrap();
+        assert!(!mimo_info.installed);
+        assert!(mimo_info.installed_bytes > 0);
+        // Uninstalling a partial model removes its leftover files cleanly
+        manager
+            .uninstall(|| Ok(root.to_path_buf()), &settings, Some("mimo-v2.5-asr"))
+            .await
+            .unwrap();
+        let st3 = manager.status(root, &settings);
+        let mimo_after = st3.models.iter().find(|m| m.id == "mimo-v2.5-asr").unwrap();
+        assert_eq!(mimo_after.installed_bytes, 0);
+    }
+
     #[tokio::test]
     #[ignore = "uses locally installed sherpa-onnx runtime and voice models under ~/.verre/voice"]
     async fn warm_native_voice_engine_benchmarks_qwen3_and_funasr() {
@@ -3072,7 +3521,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "runs real GPU Qwen3-ASR 1.7B + Silero VAD + Qwen3-4B local polishing against VERRE_VOICE_TEST_ROOT"]
+    #[ignore = "installs from blank VERRE_VOICE_TEST_ROOT and runs real GPU Qwen3-ASR 1.7B Q8_0 + Silero VAD + Qwen3-4B local polishing"]
     async fn real_gpu_asr_and_local_polish_roundtrip() {
         let voice_root = PathBuf::from(
             std::env::var("VERRE_VOICE_TEST_ROOT").expect("set VERRE_VOICE_TEST_ROOT"),
@@ -3089,15 +3538,81 @@ mod tests {
             ..Default::default()
         };
 
-        let status = manager.status(&voice_root, &settings);
+        // Optional: verify real downloaded Windows CPU tarball extraction & library discovery.
+        if let Ok(win_cpu_tar) = std::env::var("VERRE_TEST_WIN_CPU_TAR") {
+            let cpu_tmp = tempfile::tempdir().unwrap();
+            let tar_file = File::open(Path::new(&win_cpu_tar)).unwrap();
+            unpack_tar(flate2::read::GzDecoder::new(tar_file), cpu_tmp.path(), true).unwrap();
+            let lib = crispasr::find_library(cpu_tmp.path())
+                .expect("Windows CPU tarball must yield crispasr.dll");
+            let loaded = crispasr::CrispLibrary::load(&lib)
+                .expect("Windows CPU crispasr.dll must load cleanly");
+            drop(loaded);
+            let extracted_bytes = dir_size(cpu_tmp.path());
+            eprintln!(
+                "Verified real Windows CPU tarball extraction: {} ({} bytes total)",
+                lib.display(),
+                extracted_bytes
+            );
+            assert!(
+                extracted_bytes < 50_000_000,
+                "Dev .lib/.h/whisper.dll files should have been skipped (got {extracted_bytes} bytes)"
+            );
+        }
+
+        let mut status = manager.status(&voice_root, &settings);
+        if !status.installed {
+            eprintln!(
+                "Installing qwen3-asr-1.7b (Q8_0) from scratch into {} (estimated {} bytes)...",
+                voice_root.display(),
+                status.download_bytes
+            );
+            status = manager
+                .install(
+                    || Ok(voice_root.clone()),
+                    &settings,
+                    Some("qwen3-asr-1.7b"),
+                    |_| (),
+                )
+                .await
+                .expect("from-scratch install of qwen3-asr-1.7b must succeed");
+        }
         assert!(status.installed, "qwen3-asr-1.7b should be installed");
+        assert!(status.vad_installed, "Silero VAD should be installed");
+        assert!(
+            !status.accelerator_verified,
+            "accelerator should be Detected (unverified) before first GPU load"
+        );
+        if !status.cleanup_installed {
+            eprintln!(
+                "Installing local cleanup Qwen3-4B (remaining {} bytes, reusing runtime)...",
+                status.cleanup_download_bytes
+            );
+            assert!(
+                status.cleanup_download_bytes < 2_600_000_000,
+                "cleanup install should reuse already-installed CrispASR runtime"
+            );
+            status = manager
+                .install(
+                    || Ok(voice_root.clone()),
+                    &settings,
+                    Some(CLEANUP_MODEL_ID),
+                    |_| (),
+                )
+                .await
+                .expect("from-scratch install of local cleanup model must succeed");
+        }
         assert!(
             status.cleanup_installed,
             "local cleanup should be installed"
         );
         eprintln!(
-            "VoiceStatus: accel={} ({}) warning={:?}",
-            status.accelerator, status.accelerator_label, status.accelerator_warning
+            "VoiceStatus after install: accel={} ({}) verified={} vad={} warning={:?}",
+            status.accelerator,
+            status.accelerator_label,
+            status.accelerator_verified,
+            status.vad_installed,
+            status.accelerator_warning
         );
 
         // 1. Pure silence must be blocked by Silero VAD with zero hallucination.
@@ -3141,33 +3656,72 @@ mod tests {
             silent_out.duration_ms, silent_out.text
         );
 
-        // 2. Real spoken WAV through Qwen3-ASR 1.7B GPU (cold already loaded, measure warm).
-        let speech_b64 =
-            base64::engine::general_purpose::STANDARD.encode(fs::read(&wav_path).unwrap());
-        let asr_res = manager
-            .transcribe(
-                || Ok(voice_root.clone()),
-                &settings,
-                VoiceTranscribeParams {
-                    audio_base64: speech_b64,
-                    language: None,
-                    context_terms: Some(vec!["Verre".into(), "GitHub".into(), "Rust".into()]),
-                },
-            )
-            .await
-            .unwrap();
-        assert!(
-            !asr_res.text.trim().is_empty(),
-            "Qwen3-ASR 1.7B returned empty transcript"
-        );
-        let after_asr = manager.status(&voice_root, &settings);
-        eprintln!(
-            "Qwen3-ASR 1.7B GPU: {}ms | accel={} | warning={:?} | text={:?}",
-            asr_res.duration_ms,
-            after_asr.accelerator_label,
-            after_asr.accelerator_warning,
-            asr_res.text
-        );
+        // 2. Real spoken WAV through Qwen3-ASR 1.7B Q8_0 GPU, including leading-silence tests
+        // (0ms, 500ms, 1500ms) to prove centisecond VAD cropping never clips the start of speech.
+        let speech_wav = fs::read(&wav_path).unwrap();
+        let (_, base_pcm) = hardware::decode_wav_pcm16_f32(&speech_wav).unwrap();
+        let build_wav = |samples: &[f32]| -> Vec<u8> {
+            let mut wav = Vec::with_capacity(44 + samples.len() * 2);
+            let data_bytes = (samples.len() * 2) as u32;
+            wav.extend_from_slice(b"RIFF");
+            wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+            wav.extend_from_slice(b"WAVEfmt ");
+            wav.extend_from_slice(&16u32.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&16_000u32.to_le_bytes());
+            wav.extend_from_slice(&32_000u32.to_le_bytes());
+            wav.extend_from_slice(&2u16.to_le_bytes());
+            wav.extend_from_slice(&16u16.to_le_bytes());
+            wav.extend_from_slice(b"data");
+            wav.extend_from_slice(&data_bytes.to_le_bytes());
+            for &s in samples {
+                let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+                wav.extend_from_slice(&v.to_le_bytes());
+            }
+            wav
+        };
+        for lead_ms in [0usize, 500, 1500] {
+            let mut padded = vec![0.0f32; 16 * lead_ms];
+            padded.extend_from_slice(&base_pcm);
+            padded.extend(std::iter::repeat_n(0.0f32, 16_000)); // 1s trailing silence
+            let b64 = base64::engine::general_purpose::STANDARD.encode(build_wav(&padded));
+            let asr_res = manager
+                .transcribe(
+                    || Ok(voice_root.clone()),
+                    &settings,
+                    VoiceTranscribeParams {
+                        audio_base64: b64,
+                        language: None,
+                        context_terms: Some(vec!["Verre".into(), "GitHub".into(), "Rust".into()]),
+                    },
+                )
+                .await
+                .unwrap();
+            let after_asr = manager.status(&voice_root, &settings);
+            eprintln!(
+                "Qwen3-ASR 1.7B Q8_0 GPU (lead={lead_ms}ms): {}ms | accel={} (verified={}) | warning={:?} | text={:?}",
+                asr_res.duration_ms,
+                after_asr.accelerator_label,
+                after_asr.accelerator_verified,
+                after_asr.accelerator_warning,
+                asr_res.text
+            );
+            assert!(
+                after_asr.accelerator_verified,
+                "Expected verified GPU backend after loading Qwen3-ASR 1.7B"
+            );
+            assert!(
+                asr_res.text.contains("请帮我") || asr_res.text.contains("检查"),
+                "Leading speech was clipped with lead_ms={lead_ms}: {:?}",
+                asr_res.text
+            );
+            assert!(
+                asr_res.text.contains("不要修改") && asr_res.text.contains("不要发版"),
+                "Prohibitions missing with lead_ms={lead_ms}: {:?}",
+                asr_res.text
+            );
+        }
 
         // 3. Local Qwen3-4B polishing via CrispASR GPU in both `clean` and `polish` modes.
         let messy = "嗯就是那个，帮我检查一下 github 上 verre 仓库的 v0.7.0 版本的 rust 代码，三十秒不对改成二十五秒超时，然后先不要修改配置文件，也不要发版";

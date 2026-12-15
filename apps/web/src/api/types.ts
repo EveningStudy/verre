@@ -68,6 +68,7 @@ export type { VoiceCleanupResult } from "./bindings/VoiceCleanupResult";
 export type { VoiceStatus } from "./bindings/VoiceStatus";
 export type { VoiceTranscribeParams } from "./bindings/VoiceTranscribeParams";
 export type { VoiceTranscribeResult } from "./bindings/VoiceTranscribeResult";
+export type { VoiceWarmupParams } from "./bindings/VoiceWarmupParams";
 export type { JsonValue } from "./bindings/serde_json/JsonValue";
 
 import type { Item } from "./bindings/Item";

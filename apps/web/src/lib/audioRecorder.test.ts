@@ -60,6 +60,14 @@ describe("stitchTranscript", () => {
     expect(stitchTranscript("用 Rust 和", "Tauri 来实现", false)).toBe("用 Rust 和 Tauri 来实现");
   });
 
+  it("avoids duplicate sentence punctuation after overlap removal", () => {
+    expect(stitchTranscript("不要提交。", "提交。", true)).toBe("不要提交。");
+    expect(stitchTranscript("Run git.", "git. Then test.", true)).toBe("Run git. Then test.");
+    expect(stitchTranscript("不要修改", "修改这个文件", true)).toBe("不要修改这个文件");
+    expect(stitchTranscript("不要修改。", "修改，然后测试。", true)).toBe("不要修改。然后测试。");
+    expect(stitchTranscript("Check Rust!", "rust! Next step.", true)).toBe("Check Rust! Next step.");
+  });
+
   it("does not strip non-overlapping speech when overlapped is false", () => {
     expect(stitchTranscript("第一句", "第一句重复确认", false)).toBe("第一句第一句重复确认");
   });

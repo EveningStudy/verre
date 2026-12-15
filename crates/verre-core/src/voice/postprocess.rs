@@ -440,22 +440,142 @@ fn replace_ascii_ci_bounded(
 }
 
 /// Conservative deterministic formatting for developer dictation:
+/// - disabled completely when `developer_terms` is false
+/// - protects paths, URLs, CLI flags, assignments, inline code, and quoted strings verbatim
 /// - spoken version numbers (`v零点七点零` -> `v0.7.0`) and decimal parameter counts (`一点七B` -> `1.7B`)
 /// - unambiguous spoken tech units (`十二GB` -> `12 GB`, never ordinary Chinese counts like `一个问题`)
-/// - canonical casing for unmistakable developer terms (skipping paths, URLs, flags and code tokens)
-/// - tidy CJK <-> Latin/number spacing
+/// - canonical casing for unmistakable developer terms
+/// - tidy CJK <-> Latin spacing (without splitting CJK + plain digit identifiers such as `分支2`)
 pub(super) fn normalize_tech_text(text: &str, developer_terms: bool) -> String {
-    if text.trim().is_empty() {
+    if !developer_terms || text.trim().is_empty() {
         return text.to_owned();
     }
-    // Separate CJK ideographs from adjacent Latin tokens first so spoken Chinese decimals/units
-    // (such as `qwen3 asr一点七b`) keep clean word boundaries before unit and casing normalization.
-    let spaced = space_cjk_latin(text);
-    let mut out = normalize_spoken_versions_and_units(&spaced);
-    if developer_terms {
-        out = normalize_developer_casing(&out);
+    let mut out = String::with_capacity(text.len() + 8);
+    for (segment, protected) in split_protected_spans(text) {
+        if protected {
+            out.push_str(segment);
+        } else {
+            let spaced = space_cjk_latin(segment, true);
+            let units = normalize_spoken_versions_and_units(&spaced);
+            let cased = normalize_developer_casing(&units);
+            out.push_str(&space_cjk_latin(&cased, true));
+        }
     }
-    space_cjk_latin(&out)
+    out
+}
+
+/// Splits text into `(slice, protected)` spans so URLs, file paths, CLI flags, `key=value`
+/// assignments, snake_case/dotted code identifiers, backticks, and quoted literals are never
+/// altered by prose spacing or unit formatting.
+fn split_protected_spans(text: &str) -> Vec<(&str, bool)> {
+    fn push_plain<'a>(spans: &mut Vec<(&'a str, bool)>, s: &'a str) {
+        if !s.is_empty() {
+            spans.push((s, false));
+        }
+    }
+
+    let mut spans = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut plain_start = 0;
+
+    while i < bytes.len() {
+        if bytes[i] == b'`' || bytes[i] == b'"' {
+            let delim = bytes[i];
+            if let Some(rel_end) = text[i + 1..].find(delim as char) {
+                let end = i + 1 + rel_end + 1;
+                if !text[i..end].contains('\n') {
+                    push_plain(&mut spans, &text[plain_start..i]);
+                    spans.push((&text[i..end], true));
+                    i = end;
+                    plain_start = end;
+                    continue;
+                }
+            }
+        }
+
+        if !text[i..].starts_with(char::is_whitespace) {
+            let tok_start = i;
+            let mut tok_end = i;
+            for (rel, ch) in text[i..].char_indices() {
+                if ch.is_whitespace() {
+                    break;
+                }
+                tok_end = i + rel + ch.len_utf8();
+            }
+            let token = &text[tok_start..tok_end];
+            if is_protected_token(token) {
+                push_plain(&mut spans, &text[plain_start..tok_start]);
+                spans.push((token, true));
+                i = tok_end;
+                plain_start = tok_end;
+                continue;
+            }
+            i = tok_end;
+            continue;
+        }
+
+        let ch_len = text[i..].chars().next().map_or(1, char::len_utf8);
+        i += ch_len;
+    }
+
+    push_plain(&mut spans, &text[plain_start..]);
+    spans
+}
+
+fn is_protected_token(raw: &str) -> bool {
+    let trimmed = raw.trim_matches(|c: char| {
+        matches!(
+            c,
+            ',' | ';'
+                | '!'
+                | '?'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '，'
+                | '。'
+                | '、'
+                | '；'
+                | '！'
+                | '？'
+        )
+    });
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains("://")
+        || trimmed.contains('\\')
+        || trimmed.contains('/')
+        || trimmed.contains('=')
+        || trimmed.contains('_')
+        || trimmed.contains('@')
+    {
+        return true;
+    }
+    if let Some(rest) = trimmed.strip_prefix('-') {
+        if rest.starts_with('-') || rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+            return true;
+        }
+    }
+    if let Some(dot) = trimmed.rfind('.') {
+        let before = &trimmed[..dot];
+        let after = &trimmed[dot + 1..];
+        if !before.is_empty()
+            && !after.is_empty()
+            && after.len() <= 8
+            && after.bytes().all(|b| b.is_ascii_alphabetic())
+            && before
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 const CANONICAL_DEV_CASING: &[(&str, &str)] = &[
@@ -756,23 +876,48 @@ fn is_cjk(c: char) -> bool {
     )
 }
 
-/// Adds clean single spaces between CJK ideographs and adjacent Latin/digit tokens without
-/// disturbing paths, flags, or already-spaced text.
-fn space_cjk_latin(text: &str) -> String {
+/// Adds clean single spaces between CJK ideographs and adjacent Latin letters (and numbers
+/// attached to tech units like `12 GB`), while leaving plain CJK+digit names like `分支2` intact.
+fn space_cjk_latin(text: &str, space_digit_units: bool) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len() + 8);
     for (idx, &ch) in chars.iter().enumerate() {
         if idx > 0 {
             let prev = chars[idx - 1];
-            let need_space = (is_cjk(prev) && ch.is_ascii_alphanumeric())
-                || (prev.is_ascii_alphanumeric() && is_cjk(ch));
-            if need_space {
+            let cjk_to_alpha = is_cjk(prev) && ch.is_ascii_alphabetic();
+            let alpha_to_cjk = prev.is_ascii_alphabetic() && is_cjk(ch);
+            let cjk_to_unit_digit = space_digit_units
+                && is_cjk(prev)
+                && ch.is_ascii_digit()
+                && digit_run_has_tech_unit(&chars, idx);
+            let unit_digit_to_cjk = space_digit_units
+                && prev.is_ascii_digit()
+                && is_cjk(ch)
+                && digit_run_preceded_by_alpha(&chars, idx - 1);
+            if cjk_to_alpha || alpha_to_cjk || cjk_to_unit_digit || unit_digit_to_cjk {
                 out.push(' ');
             }
         }
         out.push(ch);
     }
     out
+}
+
+fn digit_run_has_tech_unit(chars: &[char], start: usize) -> bool {
+    let mut j = start;
+    while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '.') {
+        j += 1;
+    }
+    let unit_start = if chars.get(j) == Some(&' ') { j + 1 } else { j };
+    match_tech_unit(chars, unit_start).is_some()
+}
+
+fn digit_run_preceded_by_alpha(chars: &[char], end: usize) -> bool {
+    let mut j = end;
+    while j > 0 && (chars[j].is_ascii_digit() || chars[j] == '.') {
+        j -= 1;
+    }
+    chars[j].is_ascii_alphabetic()
 }
 
 // --- LLM transcript polishing prompts & guardrails --------------------------------------------
@@ -895,51 +1040,190 @@ fn unwrap_reply(reply: &str) -> &str {
     reply
 }
 
-fn has_strong_prohibition(text: &str) -> bool {
-    const ZH_STRONG: &[&str] = &[
-        "不要",
-        "先不",
-        "暂时不",
-        "别改",
-        "别动",
-        "别推",
-        "别发",
-        "勿",
-    ];
-    if ZH_STRONG.iter().any(|cue| text.contains(cue)) {
-        return true;
-    }
-    let lower = text.to_ascii_lowercase();
-    ["do not ", "don't ", "dont ", "never "]
-        .iter()
-        .any(|cue| lower.contains(cue))
-}
-
 fn has_self_correction_cue(text: &str) -> bool {
-    const ZH_CUES: &[&str] = &["不对", "算了", "反了", "说错了", "改为", "改成", "还是直接"];
+    const ZH_CUES: &[&str] = &[
+        "不对",
+        "算了",
+        "反了",
+        "说错了",
+        "不是，",
+        "不是,",
+        "不用了，还是",
+        "算了还是",
+    ];
     if ZH_CUES.iter().any(|cue| text.contains(cue)) {
         return true;
     }
     let lower = text.to_ascii_lowercase();
-    ["actually", "never mind", "wait no", "scratch that"]
-        .iter()
-        .any(|cue| lower.contains(cue))
-}
-
-fn has_any_negation(text: &str) -> bool {
-    if text.contains(['不', '别', '勿', '没', '非', '禁', '免', '停', '止']) {
-        return true;
-    }
-    let lower = text.to_ascii_lowercase();
     [
-        "not", "n't", "never", "no ", "without", "avoid", "skip", "stop", "hold off", "refrain",
+        "actually no",
+        "wait no",
+        "never mind",
+        "scratch that",
+        "no, actually",
+        "no, make it",
     ]
     .iter()
     .any(|cue| lower.contains(cue))
 }
 
-/// Validates an LLM cleanup/polish reply, rejecting empty outputs, runaway answers, extreme
-/// truncation, or unsafe polarity inversions that dropped an explicit prohibition.
+fn count_strong_prohibitions(text: &str) -> usize {
+    let zh_markers: &[&str] = &[
+        "先不要",
+        "暂时不要",
+        "暂时不",
+        "千万别",
+        "不要",
+        "先不",
+        "不能",
+        "不得",
+        "禁止",
+        "别",
+        "勿",
+    ];
+    let mut count = count_non_overlapping_markers(text, zh_markers);
+    let lower = text.to_ascii_lowercase();
+    let en_markers: &[&str] = &[
+        "do not ",
+        "don't ",
+        "dont ",
+        "must not ",
+        "should not ",
+        "never ",
+    ];
+    count += count_non_overlapping_markers(&lower, en_markers);
+    count
+}
+
+fn count_reply_negation_coverage(reply: &str) -> usize {
+    let mut total = 0usize;
+    for clause in reply.split(['，', '。', '；', '！', '？', ',', '.', ';', '!', '?', '\n']) {
+        let trimmed = clause.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let zh_strong = count_non_overlapping_markers(
+            trimmed,
+            &[
+                "先不要",
+                "暂时不要",
+                "暂时不",
+                "千万别",
+                "不要",
+                "先不",
+                "不能",
+                "不得",
+                "禁止",
+                "别",
+                "勿",
+                "避免",
+                "跳过",
+                "停止",
+            ],
+        );
+        let lower = trimmed.to_ascii_lowercase();
+        let en_strong = count_non_overlapping_markers(
+            &lower,
+            &[
+                "do not ",
+                "don't ",
+                "dont ",
+                "must not ",
+                "should not ",
+                "never ",
+                "avoid ",
+                "skip ",
+                "without ",
+                "hold off ",
+                "refrain ",
+                " not ",
+            ],
+        );
+        let mut clause_neg = zh_strong + en_strong;
+        if clause_neg == 0 && (trimmed.contains(['不', '没', '非', '免']) || lower.contains("n't"))
+        {
+            clause_neg = 1;
+        }
+        if clause_neg > 0 {
+            let has_coord = ["或", "以及", "及", "和", "与"]
+                .iter()
+                .any(|c| trimmed.contains(c))
+                || [" or ", " nor "].iter().any(|c| lower.contains(c));
+            if has_coord && (zh_strong > 0 || en_strong > 0) {
+                clause_neg += 1;
+            }
+            total += clause_neg;
+        }
+    }
+    total
+}
+
+fn count_non_overlapping_markers(haystack: &str, markers: &[&str]) -> usize {
+    let mut count = 0;
+    let mut idx = 0;
+    while idx < haystack.len() {
+        let rest = &haystack[idx..];
+        if let Some(matched) = markers.iter().find(|m| rest.starts_with(**m)) {
+            count += 1;
+            idx += matched.len();
+        } else {
+            idx += rest.chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    count
+}
+
+fn extract_critical_tokens(text: &str, include_numbers: bool) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for raw in text.split_whitespace() {
+        let trimmed = raw.trim_matches(|c: char| {
+            matches!(
+                c,
+                ',' | ';'
+                    | '!'
+                    | '?'
+                    | '.'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '"'
+                    | '\''
+                    | '`'
+                    | '，'
+                    | '。'
+                    | '、'
+                    | '；'
+                    | '！'
+                    | '？'
+            )
+        });
+        if trimmed.is_empty() {
+            continue;
+        }
+        let is_version = trimmed.strip_prefix(['v', 'V']).is_some_and(|rest| {
+            rest.contains('.') && rest.chars().all(|c| c.is_ascii_digit() || c == '.')
+        });
+        if is_protected_token(trimmed) || is_version {
+            tokens.push(trimmed.to_ascii_lowercase());
+            continue;
+        }
+        if include_numbers
+            && trimmed.len() >= 2
+            && trimmed.chars().all(|c| c.is_ascii_digit() || c == '.')
+            && trimmed.chars().any(|c| c.is_ascii_digit())
+        {
+            tokens.push(trimmed.to_owned());
+        }
+    }
+    tokens
+}
+
+/// Validates an LLM cleanup/polish reply using heuristic safety checks to reject empty replies,
+/// runaway answers, extreme truncation, accidental language translation, dropped prohibitions, or
+/// altered technical tokens (paths, flags, versions, URLs).
 pub(super) fn validate_cleanup_output<'a>(
     original: &str,
     reply: &'a str,
@@ -970,11 +1254,18 @@ pub(super) fn validate_cleanup_output<'a>(
     if orig_cjk >= 4 && reply_cjk * 5 < orig_cjk {
         return Err("language_drift");
     }
-    if has_strong_prohibition(original)
-        && !has_self_correction_cue(original)
-        && !has_any_negation(reply)
-    {
-        return Err("negation_dropped");
+    if !has_self_correction_cue(original) {
+        let orig_prohibitions = count_strong_prohibitions(original);
+        if orig_prohibitions > 0 && count_reply_negation_coverage(reply) < orig_prohibitions {
+            return Err("negation_dropped");
+        }
+        let reply_lower = reply.to_ascii_lowercase();
+        let include_numbers = mode != CleanupMode::Polish;
+        for token in extract_critical_tokens(original, include_numbers) {
+            if !reply_lower.contains(&token) {
+                return Err("technical_token_changed");
+            }
+        }
     }
     Ok(reply)
 }
@@ -997,14 +1288,31 @@ mod tests {
             normalize_tech_text("帮我检查一下github actions和rust代码", true),
             "帮我检查一下 GitHub Actions 和 rust 代码"
         );
-        // Must NOT touch ordinary Chinese counts or paths/URLs/flags
+        assert_eq!(normalize_tech_text("设置 200ms", true), "设置 200 ms");
+        for protected in [
+            r"D:\项目2026\版本2\main.rs",
+            "https://example.com/文档V2",
+            "--timeout=100ms",
+            "--cache-size=512mb",
+            "git checkout 分支2",
+            "有一个问题要改 src/api/types.ts 和 --api-url",
+            "打开 https://github.com/EveningStudy/verre",
+            "检查 `crates/verre-core/src/voice.rs` 和 --locked",
+        ] {
+            assert_eq!(
+                normalize_tech_text(protected, true),
+                protected,
+                "developer_terms=true altered protected input: {protected}"
+            );
+            assert_eq!(
+                normalize_tech_text(protected, false),
+                protected,
+                "developer_terms=false must be a strict no-op: {protected}"
+            );
+        }
         assert_eq!(
-            normalize_tech_text("有一个问题要改 src/api/types.ts 和 --api-url", true),
-            "有一个问题要改 src/api/types.ts 和 --api-url"
-        );
-        assert_eq!(
-            normalize_tech_text("打开 https://github.com/EveningStudy/verre", true),
-            "打开 https://github.com/EveningStudy/verre"
+            normalize_tech_text("设置 200ms，使用 github", false),
+            "设置 200ms，使用 github"
         );
     }
 
@@ -1017,6 +1325,38 @@ mod tests {
                 CleanupMode::Polish,
             ),
             Err("negation_dropped")
+        );
+        assert_eq!(
+            validate_cleanup_output(
+                "不要把超时改成 30 秒。",
+                "把超时改成 30 秒。",
+                CleanupMode::Polish,
+            ),
+            Err("negation_dropped")
+        );
+        assert_eq!(
+            validate_cleanup_output(
+                "不要提交，也不要推送。",
+                "提交，但不要推送。",
+                CleanupMode::Polish,
+            ),
+            Err("negation_dropped")
+        );
+        assert_eq!(
+            validate_cleanup_output(
+                "不要提交，也不要推送。",
+                "不要提交或推送。",
+                CleanupMode::Polish,
+            ),
+            Ok("不要提交或推送。")
+        );
+        assert_eq!(
+            validate_cleanup_output(
+                "检查 v0.7.0 的 Cargo.toml 并带 --locked 测试。",
+                "检查 v0.8.0 的 Cargo.toml 并带 --locked 测试。",
+                CleanupMode::Clean,
+            ),
+            Err("technical_token_changed")
         );
         assert_eq!(
             validate_cleanup_output(

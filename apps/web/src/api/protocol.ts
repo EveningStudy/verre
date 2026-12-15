@@ -79,6 +79,7 @@ import type { VoiceCleanupResult } from "./bindings/VoiceCleanupResult";
 import type { VoiceStatus } from "./bindings/VoiceStatus";
 import type { VoiceTranscribeParams } from "./bindings/VoiceTranscribeParams";
 import type { VoiceTranscribeResult } from "./bindings/VoiceTranscribeResult";
+import type { VoiceWarmupParams } from "./bindings/VoiceWarmupParams";
 import type { WorkspaceFileParams } from "./bindings/WorkspaceFileParams";
 import type { WorkspaceFileResult } from "./bindings/WorkspaceFileResult";
 import type { WorkspacePathParams } from "./bindings/WorkspacePathParams";
@@ -151,7 +152,7 @@ export interface Methods {
   "voice.uninstall": [VoiceModelParams, VoiceStatus];
   "voice.transcribe": [VoiceTranscribeParams, VoiceTranscribeResult];
   "voice.cleanup": [VoiceCleanupParams, VoiceCleanupResult];
-  "voice.warmup": [Empty, Empty];
+  "voice.warmup": [VoiceWarmupParams, Empty];
   "storage.status": [Empty, StorageStatus];
   "storage.set": [StorageSetParams, StorageStatus];
   "storage.clearDiagnostics": [Empty, StorageStatus];

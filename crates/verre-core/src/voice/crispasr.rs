@@ -9,7 +9,7 @@ use libloading::Library;
 use verre_agent_api::{AgentError, Result};
 use verre_proto::rpc::ErrorCode;
 
-use super::hardware::{load_library, symbol, Accelerator};
+use super::hardware::{load_library, probe_ggml_accelerator, symbol, Accelerator};
 
 enum CrispSession {}
 enum CrispSessionResult {}
@@ -141,17 +141,38 @@ impl CrispLibrary {
     pub(super) fn path(&self) -> &Path {
         &self.path
     }
+
+    pub(super) fn dir(&self) -> Option<&Path> {
+        self.path.parent()
+    }
 }
 
 pub(super) fn find_library(runtime_dir: &Path) -> Option<PathBuf> {
+    let files = super::files_in(runtime_dir);
     #[cfg(target_os = "windows")]
-    let target = "crispasr.dll";
+    {
+        super::find_named(&files, "crispasr.dll")
+    }
     #[cfg(target_os = "macos")]
-    let target = "libcrispasr.dylib";
+    {
+        super::find_named(&files, "libcrispasr.dylib").or_else(|| {
+            files.into_iter().find(|path| {
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("libcrispasr.") && n.ends_with(".dylib"))
+            })
+        })
+    }
     #[cfg(all(unix, not(target_os = "macos")))]
-    let target = "libcrispasr.so";
-
-    super::find_named(&super::files_in(runtime_dir), target)
+    {
+        super::find_named(&files, "libcrispasr.so").or_else(|| {
+            files.into_iter().find(|path| {
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("libcrispasr.so."))
+            })
+        })
+    }
 }
 
 pub(super) struct CrispAsrEngine {
@@ -169,6 +190,7 @@ pub(super) struct CrispAsrEngine {
     threads: i32,
     active_backend: Accelerator,
     fallback_warning: Option<String>,
+    vad_warning: Option<String>,
     // Keep library alive until after session_close runs.
     _lib: Arc<CrispLibrary>,
 }
@@ -271,6 +293,20 @@ impl CrispAsrEngine {
             ));
         }
 
+        if fallback_warning.is_none() {
+            if let Some(probed) = lib.dir().and_then(probe_ggml_accelerator) {
+                if expected_accel.is_gpu() && !probed.is_gpu() {
+                    active_backend = Accelerator::Cpu;
+                    fallback_warning = Some(format!(
+                        "GPU acceleration ({}) was not available for {model_label}; running on CPU.",
+                        expected_accel.label()
+                    ));
+                } else {
+                    active_backend = probed;
+                }
+            }
+        }
+
         if let (Some(tok_path), Some(set_codec)) = (tokenizer_path, set_codec_path) {
             let tok_c = path_cstr(tok_path)?;
             if unsafe { set_codec(session, tok_c.as_ptr()) } != 0 {
@@ -286,6 +322,13 @@ impl CrispAsrEngine {
         }
 
         let vad_model_path = vad_model_path.and_then(|p| path_cstr(p).ok());
+        let vad_warning = if vad_model_path.is_some()
+            && (vad_segments.is_none() || vad_free.is_none())
+        {
+            Some("Voice activity detection symbols were unavailable in this runtime; transcribing full clips.".into())
+        } else {
+            None
+        };
 
         Ok(Self {
             session,
@@ -302,6 +345,7 @@ impl CrispAsrEngine {
             threads: threads.max(1),
             active_backend,
             fallback_warning,
+            vad_warning,
             _lib: lib,
         })
     }
@@ -311,7 +355,9 @@ impl CrispAsrEngine {
     }
 
     pub(super) fn fallback_warning(&self) -> Option<&str> {
-        self.fallback_warning.as_deref()
+        self.fallback_warning
+            .as_deref()
+            .or(self.vad_warning.as_deref())
     }
 
     pub(super) fn transcribe(
@@ -381,13 +427,13 @@ impl CrispAsrEngine {
         Ok(out.trim().to_owned())
     }
 
-    fn filter_with_vad<'a>(&self, pcm: &'a [f32]) -> Option<&'a [f32]> {
+    fn filter_with_vad<'a>(&mut self, pcm: &'a [f32]) -> Option<&'a [f32]> {
         let (Some(vad_path), Some(vad_segments), Some(vad_free)) =
             (&self.vad_model_path, self.vad_segments, self.vad_free)
         else {
             return Some(pcm);
         };
-        // Avoid rejecting ultra-short utterances; MiMo handles normal short words cleanly.
+        // Avoid rejecting ultra-short utterances; short words under 400ms pass through directly.
         if pcm.len() < 6_400 {
             return Some(pcm);
         }
@@ -410,7 +456,10 @@ impl CrispAsrEngine {
             )
         };
         if count < 0 {
-            // Negative means error loading VAD — do not drop audio.
+            // Surface the failure rather than hiding it, while still transcribing the clip.
+            self.vad_warning = Some(format!(
+                "Silero VAD failed (code {count}); transcribing audio without silence filtering."
+            ));
             return Some(pcm);
         }
         if count == 0 {
@@ -419,25 +468,61 @@ impl CrispAsrEngine {
             }
             return None;
         }
-        let result = if !spans.is_null() {
+        if !spans.is_null() {
             let raw = unsafe { std::slice::from_raw_parts(spans, (count as usize) * 2) };
-            let first_sec = raw[0].max(0.0);
-            let last_sec = raw[(count as usize) * 2 - 1].max(first_sec);
-            // Generous 300 ms pre/post padding to keep soft leading/trailing syllables intact.
-            let pad_samples = 4_800usize;
-            let start = ((first_sec * 16_000.0) as usize).saturating_sub(pad_samples);
-            let end = (((last_sec * 16_000.0) as usize).saturating_add(pad_samples)).min(pcm.len());
+            // CrispASR `crispasr_vad_segments` returns `[start_cs, end_cs]` pairs in centiseconds.
+            let bounds = vad_crop_bounds(raw, pcm.len(), 16_000, 300);
             unsafe { vad_free(spans) };
-            if end > start {
-                Some(&pcm[start..end])
-            } else {
-                Some(pcm)
+            match bounds {
+                Some((start, end)) => Some(&pcm[start..end]),
+                None => Some(pcm),
             }
         } else {
             Some(pcm)
-        };
-        result
+        }
     }
+}
+
+/// Converts CrispASR centisecond `[start_cs, end_cs]` pairs into padded sample bounds.
+pub(super) fn vad_crop_bounds(
+    spans_cs: &[f32],
+    total_samples: usize,
+    sample_rate: usize,
+    pad_ms: usize,
+) -> Option<(usize, usize)> {
+    if spans_cs.len() < 2
+        || !spans_cs.len().is_multiple_of(2)
+        || total_samples == 0
+        || sample_rate == 0
+    {
+        return None;
+    }
+    let mut min_cs = f64::INFINITY;
+    let mut max_cs = f64::NEG_INFINITY;
+    for pair in spans_cs.as_chunks::<2>().0 {
+        let s = f64::from(pair[0]);
+        let e = f64::from(pair[1]);
+        if !s.is_finite() || !e.is_finite() {
+            continue;
+        }
+        let s = s.max(0.0);
+        let e = e.max(s);
+        if s < min_cs {
+            min_cs = s;
+        }
+        if e > max_cs {
+            max_cs = e;
+        }
+    }
+    if !min_cs.is_finite() || !max_cs.is_finite() {
+        return None;
+    }
+    let pad_samples = (sample_rate * pad_ms) / 1_000;
+    let start_raw = ((min_cs / 100.0) * sample_rate as f64).floor().max(0.0) as usize;
+    let end_raw = ((max_cs / 100.0) * sample_rate as f64).ceil().max(0.0) as usize;
+    let start = start_raw.saturating_sub(pad_samples).min(total_samples);
+    let end = end_raw.saturating_add(pad_samples).min(total_samples);
+    (end > start).then_some((start, end))
 }
 
 pub(super) struct CrispChatEngine {
@@ -521,6 +606,20 @@ impl CrispChatEngine {
                     chat_error_message(&err)
                 ),
             ));
+        }
+
+        if fallback_warning.is_none() {
+            if let Some(probed) = lib.dir().and_then(probe_ggml_accelerator) {
+                if expected_accel.is_gpu() && !probed.is_gpu() {
+                    active_backend = Accelerator::Cpu;
+                    fallback_warning = Some(format!(
+                        "GPU acceleration ({}) was not available for local voice polishing; running on CPU.",
+                        expected_accel.label()
+                    ));
+                } else {
+                    active_backend = probed;
+                }
+            }
         }
 
         Ok(Self {
@@ -640,4 +739,41 @@ fn path_cstr(path: &Path) -> Result<CString> {
             format!("Voice path contains NUL byte: {error}"),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vad_crop_bounds_converts_centiseconds_and_preserves_leading_padding() {
+        let total = 16_000 * 10; // 10 seconds
+                                 // Speech starts at 0ms, 32ms (3.2 cs), 64ms (6.4 cs), 128ms (12.8 cs) — with 300ms pad all keep index 0!
+        for start_cs in [0.0f32, 3.2, 6.4, 12.8, 29.0] {
+            let (start, end) = vad_crop_bounds(&[start_cs, 500.0], total, 16_000, 300).unwrap();
+            assert_eq!(start, 0, "start_cs={start_cs} must not clip leading speech");
+            assert_eq!(end, 84_800); // 5.0s + 0.3s = 5.3s
+        }
+        // Speech after 1.5s (150 cs) leading silence crops to 1.2s (19_200 samples), never 24_000s!
+        let (start, end) = vad_crop_bounds(&[150.0, 420.0], total, 16_000, 300).unwrap();
+        assert_eq!(start, 19_200);
+        assert_eq!(end, 72_000);
+        // Trailing silence past clip length clamps cleanly.
+        let (start, end) = vad_crop_bounds(&[850.0, 995.0], total, 16_000, 300).unwrap();
+        assert_eq!(start, 131_200);
+        assert_eq!(end, total);
+        // Multi-segment spans cover first speech start through last speech end.
+        let (start, end) =
+            vad_crop_bounds(&[120.0, 280.0, 410.0, 620.0], total, 16_000, 300).unwrap();
+        assert_eq!(start, 14_400); // 0.9s
+        assert_eq!(end, 104_000); // 6.5s
+                                  // Short utterance inside 2s clip.
+        let (start, end) = vad_crop_bounds(&[50.0, 80.0], 32_000, 16_000, 300).unwrap();
+        assert_eq!(start, 3_200); // 0.2s
+        assert_eq!(end, 17_600); // 1.1s
+                                 // Malformed inputs safely return None.
+        assert!(vad_crop_bounds(&[], total, 16_000, 300).is_none());
+        assert!(vad_crop_bounds(&[10.0], total, 16_000, 300).is_none());
+        assert!(vad_crop_bounds(&[f32::NAN, 10.0], total, 16_000, 300).is_none());
+    }
 }

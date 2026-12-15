@@ -456,7 +456,9 @@ function trimOverlapPrefix(left: string, right: string): string {
       if (prevIdx >= 0 && /[a-z0-9]/.test(leftNorm[prevIdx]!)) continue;
     }
     const lastMatchedIndex = rightMap[len - 1]!;
-    return right.slice(lastMatchedIndex + 1).replace(/^[\s,，、]+/, "");
+    const tail = right.slice(lastMatchedIndex + 1);
+    const leftEndsWithPunct = /[.。!！?？;；:：,，、…~～-]$/.test(left);
+    return leftEndsWithPunct ? tail.replace(/^[\s.。!！?？;；:：,，、…~～-]+/, "") : tail.replace(/^\s+/, "");
   }
   return right;
 }

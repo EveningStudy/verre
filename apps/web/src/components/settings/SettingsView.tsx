@@ -598,9 +598,47 @@ function VoiceSection() {
                 )
               }
             >
-              <Badge variant={voice.acceleratorWarning ? "warning" : voice.accelerator !== "cpu" ? "info" : "secondary"}>
-                {t("voice.accelerationAuto", { backend: voice.acceleratorLabel })}
+              <Badge
+                variant={
+                  voice.acceleratorWarning
+                    ? "warning"
+                    : voice.acceleratorVerified && voice.accelerator !== "cpu"
+                      ? "success"
+                      : voice.accelerator !== "cpu"
+                        ? "info"
+                        : "secondary"
+                }
+              >
+                {t(voice.acceleratorVerified ? "voice.accelerationActive" : "voice.accelerationDetected", {
+                  backend: voice.acceleratorLabel,
+                })}
               </Badge>
+            </Row>
+          ) : null}
+          {voice && voice.mode === "local" && voice.installed && !voice.vadInstalled ? (
+            <Row
+              label={
+                <span className="flex flex-wrap items-center gap-2">
+                  <span>{t("voice.vadMissing")}</span>
+                  <Badge variant="warning">{t("voice.notInstalled")}</Badge>
+                </span>
+              }
+              hint={t("voice.vadMissingHint")}
+            >
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || voice.supported === false}
+                onClick={() => {
+                  setPendingModel(voice.activeModelId);
+                  void actions.installVoice(voice.activeModelId).finally(() => setPendingModel(null));
+                }}
+              >
+                <DownloadIcon />
+                {voice.downloadBytes > 0
+                  ? t("voice.installVad", { size: formatVoiceSize(voice.downloadBytes) })
+                  : t("voice.download")}
+              </Button>
             </Row>
           ) : null}
           {models.length === 0 ? (
@@ -608,6 +646,17 @@ function VoiceSection() {
           ) : null}
           {models.map((model) => {
             const pending = installingAsr && (pendingModel ?? voice?.activeModelId) === model.id;
+            const partial = !model.installed && model.installedBytes > 0;
+            const desc = voiceModelDescription(t, model);
+            const hint = model.installed
+              ? `${desc} · ${t("voice.diskUsage", { size: formatVoiceSize(model.installedBytes) })}`
+              : partial
+                ? [desc, t("voice.incompleteHint", { size: formatVoiceSize(model.installedBytes) }), model.downloadBytes > 0 ? formatVoiceSize(model.downloadBytes) : ""]
+                    .filter(Boolean)
+                    .join(" · ")
+                : model.downloadBytes > 0
+                  ? `${desc} · ${formatVoiceSize(model.downloadBytes)}`
+                  : desc;
             return (
               <Row
                 key={model.id}
@@ -618,16 +667,14 @@ function VoiceSection() {
                       <Badge variant="success">{t("voice.active")}</Badge>
                     ) : model.installed ? (
                       <Badge variant="secondary">{t("voice.installed")}</Badge>
+                    ) : partial ? (
+                      <Badge variant="warning">{t("voice.incomplete")}</Badge>
                     ) : (
                       <Badge variant="outline">{t("voice.notInstalled")}</Badge>
                     )}
                   </span>
                 }
-                hint={
-                  model.installed
-                    ? `${voiceModelDescription(t, model)} · ${t("voice.diskUsage", { size: formatVoiceSize(model.installedBytes) })}`
-                    : voiceModelDescription(t, model)
-                }
+                hint={hint}
               >
                 {pending ? (
                   <Button size="sm" disabled>
@@ -647,18 +694,26 @@ function VoiceSection() {
                     </Button>
                   </>
                 ) : (
-                  <Button
-                    size="sm"
-                    variant={model.active ? "default" : "outline"}
-                    disabled={busy || voice?.supported === false}
-                    onClick={() => {
-                      setPendingModel(model.id);
-                      void actions.installVoice(model.id).finally(() => setPendingModel(null));
-                    }}
-                  >
-                    <DownloadIcon />
-                    {t("voice.download")}
-                  </Button>
+                  <>
+                    <Button
+                      size="sm"
+                      variant={model.active ? "default" : "outline"}
+                      disabled={busy || voice?.supported === false}
+                      onClick={() => {
+                        setPendingModel(model.id);
+                        void actions.installVoice(model.id).finally(() => setPendingModel(null));
+                      }}
+                    >
+                      <DownloadIcon />
+                      {t("voice.download")}
+                    </Button>
+                    {partial ? (
+                      <Button size="sm" variant="destructive-outline" disabled={busy} onClick={() => void actions.uninstallVoice(model.id)}>
+                        <Trash2Icon />
+                        {t("voice.uninstall")}
+                      </Button>
+                    ) : null}
+                  </>
                 )}
               </Row>
             );
@@ -754,6 +809,8 @@ function VoiceSection() {
                         <span>{voice?.cleanupModelName ?? "Qwen3-4B Instruct (Q4_K_M)"}</span>
                         {voice?.cleanupInstalled ? (
                           <Badge variant="success">{t("voice.installed")}</Badge>
+                        ) : voice && voice.cleanupInstalledBytes > 0 ? (
+                          <Badge variant="warning">{t("voice.incomplete")}</Badge>
                         ) : (
                           <Badge variant="outline">{t("voice.notInstalled")}</Badge>
                         )}
@@ -764,6 +821,14 @@ function VoiceSection() {
                         <span className="text-warning-foreground">{t("voice.cleanupLocalUnsupported")}</span>
                       ) : voice?.cleanupInstalled ? (
                         `${t("voice.cleanupLocalDesc")} · ${t("voice.diskUsage", { size: formatVoiceSize(voice.cleanupInstalledBytes) })}`
+                      ) : voice && voice.cleanupInstalledBytes > 0 ? (
+                        [
+                          t("voice.cleanupLocalDesc"),
+                          t("voice.incompleteHint", { size: formatVoiceSize(voice.cleanupInstalledBytes) }),
+                          voice.cleanupDownloadBytes > 0 ? formatVoiceSize(voice.cleanupDownloadBytes) : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")
                       ) : voice?.cleanupDownloadBytes ? (
                         `${t("voice.cleanupLocalDesc")} · ${formatVoiceSize(voice.cleanupDownloadBytes)}`
                       ) : (
@@ -787,18 +852,31 @@ function VoiceSection() {
                         {t("voice.uninstall")}
                       </Button>
                     ) : (
-                      <Button
-                        size="sm"
-                        variant="default"
-                        disabled={busy || voice?.cleanupSupported === false}
-                        onClick={() => {
-                          setPendingModel(CLEANUP_MODEL_ID);
-                          void actions.installVoice(CLEANUP_MODEL_ID).finally(() => setPendingModel(null));
-                        }}
-                      >
-                        <DownloadIcon />
-                        {t("voice.download")}
-                      </Button>
+                      <>
+                        <Button
+                          size="sm"
+                          variant="default"
+                          disabled={busy || voice?.cleanupSupported === false}
+                          onClick={() => {
+                            setPendingModel(CLEANUP_MODEL_ID);
+                            void actions.installVoice(CLEANUP_MODEL_ID).finally(() => setPendingModel(null));
+                          }}
+                        >
+                          <DownloadIcon />
+                          {t("voice.download")}
+                        </Button>
+                        {voice && voice.cleanupInstalledBytes > 0 ? (
+                          <Button
+                            size="sm"
+                            variant="destructive-outline"
+                            disabled={busy}
+                            onClick={() => void actions.uninstallVoice(CLEANUP_MODEL_ID)}
+                          >
+                            <Trash2Icon />
+                            {t("voice.uninstall")}
+                          </Button>
+                        ) : null}
+                      </>
                     )}
                   </Row>
                   {installingCleanup ? (

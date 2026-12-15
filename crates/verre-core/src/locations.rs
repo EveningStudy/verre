@@ -447,18 +447,72 @@ fn remove_all(dir: &Path) -> io::Result<()> {
 }
 
 fn copy_dir(from: &Path, to: &Path, copied: &mut dyn FnMut(u64)) -> io::Result<()> {
+    copy_dir_within(from, from, to, copied)
+}
+
+fn copy_dir_within(
+    root: &Path,
+    from: &Path,
+    to: &Path,
+    copied: &mut dyn FnMut(u64),
+) -> io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let kind = entry.file_type()?;
+        let source = entry.path();
         let target = to.join(entry.file_name());
         if kind.is_dir() {
-            copy_dir(&entry.path(), &target, copied)?;
+            copy_dir_within(root, &source, &target, copied)?;
         } else if kind.is_file() {
-            copy_file(&entry.path(), &target, copied)?;
+            copy_file(&source, &target, copied)?;
+        } else if kind.is_symlink() {
+            #[cfg(unix)]
+            if let Ok(link_target) = fs::read_link(&source) {
+                if safe_relative_symlink(root, &source, &link_target) {
+                    std::os::unix::fs::symlink(&link_target, &target)?;
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = root;
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn safe_relative_symlink(root: &Path, link_path: &Path, link_target: &Path) -> bool {
+    use std::path::Component;
+    if link_target.is_absolute() {
+        return false;
+    }
+    let Ok(rel_link) = link_path.strip_prefix(root) else {
+        return false;
+    };
+    let mut parts: Vec<std::ffi::OsString> = rel_link
+        .parent()
+        .map(|p| {
+            p.components()
+                .filter_map(|c| match c {
+                    Component::Normal(seg) => Some(seg.to_os_string()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    for component in link_target.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(seg) => parts.push(seg.to_os_string()),
+            Component::ParentDir => {
+                if parts.pop().is_none() {
+                    return false;
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    !parts.is_empty()
 }
 
 fn copy_file(from: &Path, to: &Path, copied: &mut dyn FnMut(u64)) -> io::Result<()> {
@@ -849,5 +903,54 @@ mod tests {
             .status
             .success());
         assert_eq!(dir_size(&chat), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_dir_preserves_safe_relative_symlinks_and_rejects_escapes() {
+        let parent = tempfile::tempdir().unwrap();
+        let from = parent.path().join("from");
+        let lib = from.join("runtime").join("lib");
+        fs::create_dir_all(&lib).unwrap();
+        fs::write(lib.join("libcrispasr.0.8.60.dylib"), b"dylib").unwrap();
+        std::os::unix::fs::symlink("libcrispasr.0.8.60.dylib", lib.join("libcrispasr.1.dylib"))
+            .unwrap();
+        std::os::unix::fs::symlink("libcrispasr.1.dylib", lib.join("libcrispasr.dylib")).unwrap();
+
+        let to = parent.path().join("to");
+        fs::create_dir(&to).unwrap();
+        let copy = FolderMove {
+            from: from.clone(),
+            to: to.clone(),
+            staging: parent.path().join("to.partial-sym"),
+            from_born: None,
+            staging_born: None,
+            committed: false,
+        };
+        fs::create_dir(&copy.staging).unwrap();
+        copy_in(&copy, &mut |_, _| ()).unwrap();
+
+        let copied_link = to.join("runtime").join("lib").join("libcrispasr.dylib");
+        assert!(fs::symlink_metadata(&copied_link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(&copied_link).unwrap(), b"dylib");
+
+        let outside = parent.path().join("outside.txt");
+        fs::write(&outside, b"secret").unwrap();
+        std::os::unix::fs::symlink(&outside, lib.join("escape.dylib")).unwrap();
+        let bad_to = parent.path().join("bad-to");
+        fs::create_dir(&bad_to).unwrap();
+        let bad_copy = FolderMove {
+            from,
+            to: bad_to,
+            staging: parent.path().join("bad.partial-sym"),
+            from_born: None,
+            staging_born: None,
+            committed: false,
+        };
+        fs::create_dir(&bad_copy.staging).unwrap();
+        assert!(copy_in(&bad_copy, &mut |_, _| ()).is_err());
     }
 }

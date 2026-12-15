@@ -29,10 +29,12 @@ only when the user enabled **Resume remote access at launch** and it was on when
 Verre last quit; local network access resumes only at the address it was turned
 on at.
 
-Voice input stays on the machine unless the user sets a transcription or
-cleanup endpoint under Settings → Voice; Verre then sends the recording or the
-transcript to that URL and nowhere else. Endpoint URLs cannot carry credentials,
-and redirects from them are not followed.
+Voice input and optional built-in AI polishing stay completely offline on the
+machine unless the user sets a custom transcription or cleanup endpoint under
+Settings → Voice; Verre then sends only the recording or dictated transcript
+(plus explicit user terms and extra instructions configured in Settings → Voice,
+never implicit workspace or agent names) to that URL and nowhere else. Endpoint
+URLs cannot carry credentials, and redirects from them are not followed.
 
 Push notifications reach a paired device only after it turns them on for
 itself. Verre then posts to that browser's push service, and only to the

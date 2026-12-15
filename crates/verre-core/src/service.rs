@@ -1973,10 +1973,11 @@ impl Core {
             .await
     }
 
-    pub fn voice_warmup(&self) {
+    pub fn voice_warmup(&self, params: VoiceWarmupParams) {
         if let Ok(root) = self.home.voice_root() {
             let settings = self.home.settings();
-            self.voice.warmup(root, settings.voice);
+            self.voice
+                .warmup(root, settings.voice, params.context_terms);
         }
     }
 

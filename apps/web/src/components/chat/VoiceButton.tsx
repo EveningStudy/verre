@@ -19,6 +19,7 @@ export interface TranscriptSpan {
 }
 
 export function formatVoiceSize(bytes: number) {
+  if (bytes > 0 && bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   const mb = bytes / (1024 * 1024);
   if (mb >= 1000) return `${(mb / 1024).toFixed(1)} GB`;
   return `${Math.max(1, Math.round(mb))} MB`;
@@ -35,9 +36,8 @@ export function voiceModelLabel(t: Translate, model: Pick<VoiceModelInfo, "id" |
   return known(model.id) ? t(`voice.model.${model.id}`) : model.name;
 }
 
-export function voiceModelDescription(t: Translate, model: Pick<VoiceModelInfo, "id" | "description" | "downloadBytes">) {
-  if (known(model.id)) return t(`voice.model.${model.id}.desc`);
-  return [model.description, formatVoiceSize(model.downloadBytes)].filter(Boolean).join(" · ");
+export function voiceModelDescription(t: Translate, model: Pick<VoiceModelInfo, "id" | "description">) {
+  return known(model.id) ? t(`voice.model.${model.id}.desc`) : model.description;
 }
 
 export function voiceProgressLabel(t: Translate, stage: string | undefined) {
@@ -266,8 +266,11 @@ export function VoiceButton({
     queueRef.current = Promise.resolve();
     setInFlight(0);
 
-    if (voice?.mode === "local") {
-      void client().request("voice.warmup", {}).catch(() => undefined);
+    if (voice?.mode === "local" || (voice?.cleanup && voice.cleanupProvider === "local")) {
+      const terms = contextTermsRef.current;
+      void client()
+        .request("voice.warmup", terms && terms.length > 0 ? { contextTerms: terms } : {})
+        .catch(() => undefined);
     }
 
     const request = new AbortController();

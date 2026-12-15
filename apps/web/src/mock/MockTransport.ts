@@ -64,8 +64,8 @@ const MOCK_CLEANUP_MODEL_ID = "cleanup-qwen3-4b";
 const MOCK_CLEANUP_DOWNLOAD_BYTES = 2_497_281_120;
 
 const MOCK_VOICE_MODELS: Omit<VoiceModelInfo, "installed" | "installedBytes" | "active">[] = [
-  { id: "mimo-v2.5-asr", name: "MiMo-V2.5-ASR (Q4_K)", description: "", downloadBytes: 4_913_583_488, nativePunctuation: true, gpuAccelerated: true },
-  { id: "qwen3-asr-1.7b", name: "Qwen3-ASR 1.7B (Q5_K)", description: "", downloadBytes: 1_744_867_200, nativePunctuation: true, gpuAccelerated: true },
+  { id: "mimo-v2.5-asr", name: "MiMo-V2.5-ASR (Q4_K)", description: "", downloadBytes: 5_753_000_000, nativePunctuation: true, gpuAccelerated: true },
+  { id: "qwen3-asr-1.7b", name: "Qwen3-ASR 1.7B (Q8_0)", description: "", downloadBytes: 3_346_000_000, nativePunctuation: true, gpuAccelerated: true },
   { id: "qwen3-asr", name: "Qwen3-ASR 0.6B (int8)", description: "", downloadBytes: 878_702_423, nativePunctuation: true, gpuAccelerated: false },
   { id: "funasr-nano", name: "Fun-ASR-Nano (int8)", description: "", downloadBytes: 841_730_611, nativePunctuation: true, gpuAccelerated: false },
   { id: "sense-voice", name: "SenseVoice-Small + Punctuation", description: "", downloadBytes: 227_720_639, nativePunctuation: false, gpuAccelerated: false },
@@ -442,7 +442,9 @@ export class MockTransport implements Transport {
       cleanup: cleanupReady,
       accelerator: "cuda",
       acceleratorLabel: "NVIDIA CUDA",
+      acceleratorVerified: false,
       acceleratorWarning: null,
+      vadInstalled: true,
       cleanupMode,
       cleanupProvider,
       cleanupSupported: true,

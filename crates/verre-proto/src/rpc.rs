@@ -1152,8 +1152,14 @@ pub struct VoiceStatus {
     pub accelerator: String,
     /// Human-readable hardware acceleration label (e.g. `NVIDIA CUDA`, `Apple Metal`, `Vulkan`, `CPU`).
     pub accelerator_label: String,
-    /// Present when GPU initialization failed and inference fell back to CPU.
+    /// True once a GPU-capable engine has loaded and confirmed its actual runtime backend.
+    #[serde(default)]
+    pub accelerator_verified: bool,
+    /// Present when GPU initialization or VAD failed and fell back.
     pub accelerator_warning: Option<String>,
+    /// Whether the active local engine's Silero VAD filter model is installed.
+    #[serde(default)]
+    pub vad_installed: bool,
     /// Effective transcript polishing mode (`off`, `clean`, `polish`).
     pub cleanup_mode: String,
     /// Effective transcript polishing provider (`local`, `endpoint`).
@@ -1174,6 +1180,15 @@ pub struct VoiceStatus {
 #[ts(export, optional_fields)]
 pub struct VoiceModelParams {
     pub model_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export, optional_fields)]
+pub struct VoiceWarmupParams {
+    /// Optional visible context terms matching the subsequent `voice.transcribe` call so cached
+    /// hotword-backed models stay warm without reloading.
+    pub context_terms: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

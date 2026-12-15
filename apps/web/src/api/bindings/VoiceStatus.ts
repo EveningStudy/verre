@@ -23,9 +23,17 @@ accelerator: string,
  */
 acceleratorLabel: string, 
 /**
- * Present when GPU initialization failed and inference fell back to CPU.
+ * True once a GPU-capable engine has loaded and confirmed its actual runtime backend.
+ */
+acceleratorVerified: boolean, 
+/**
+ * Present when GPU initialization or VAD failed and fell back.
  */
 acceleratorWarning: string | null, 
+/**
+ * Whether the active local engine's Silero VAD filter model is installed.
+ */
+vadInstalled: boolean, 
 /**
  * Effective transcript polishing mode (`off`, `clean`, `polish`).
  */

@@ -384,6 +384,7 @@ pub(super) struct NativeEngine {
     add_punct: Option<AddPunctFn>,
     free_text: Option<FreeTextFn>,
     is_sensevoice: bool,
+    vad_warning: Option<String>,
     // Keep Library last so C handles are destroyed before unloading the DLL/so/dylib.
     _lib: Library,
 }
@@ -588,6 +589,11 @@ impl NativeEngine {
         };
 
         let vad = vad_model.and_then(|path| load_sherpa_vad(&lib, &c_strs, path));
+        let vad_warning = if vad_model.is_some() && vad.is_none() {
+            Some("Silero VAD failed to initialize for sherpa-onnx; transcribing without silence filtering.".into())
+        } else {
+            None
+        };
 
         Ok(Self {
             recognizer,
@@ -606,8 +612,13 @@ impl NativeEngine {
             add_punct,
             free_text,
             is_sensevoice,
+            vad_warning,
             _lib: lib,
         })
+    }
+
+    pub(super) fn vad_warning(&self) -> Option<&str> {
+        self.vad_warning.as_deref()
     }
 
     pub(super) fn transcribe(&self, wav_bytes: &[u8]) -> Result<String> {

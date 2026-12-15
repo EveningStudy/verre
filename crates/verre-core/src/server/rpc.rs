@@ -590,7 +590,12 @@ async fn call(
         "voice.transcribe" => output(core.voice_transcribe(parse(params)?).await?),
         "voice.cleanup" => output(core.voice_cleanup(parse(params)?).await?),
         "voice.warmup" => {
-            core.voice_warmup();
+            let warmup: VoiceWarmupParams = if params.is_null() {
+                VoiceWarmupParams::default()
+            } else {
+                parse(params)?
+            };
+            core.voice_warmup(warmup);
             empty()
         }
         "storage.status" => output(core.storage_status().await?),
