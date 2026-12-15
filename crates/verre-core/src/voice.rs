@@ -1205,8 +1205,11 @@ impl VoiceManager {
                         vad_model: find_vad_model(root, EngineKind::CrispAsr),
                         threads: default_threads(),
                     };
-                    let vocabulary =
-                        postprocess::build_vocabulary(settings, &context_terms, true, 48);
+                    let vocabulary = if backend_name == "qwen3" {
+                        postprocess::build_vocabulary(settings, &context_terms, true, 24)
+                    } else {
+                        Vec::new()
+                    };
                     self.transcribe_in_process(
                         Arc::clone(&asset_guard),
                         key,
@@ -3755,6 +3758,150 @@ mod tests {
                 polished.text.contains("不要") || polished.text.contains("别"),
                 "mode {mode} dropped prohibition: {:?}",
                 polished.text
+            );
+        }
+
+        manager.unload().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "runs real GPU MiMo-V2.5-ASR + loudness norm + Silero VAD + Qwen3-4B against VERRE_VOICE_TEST_ROOT"]
+    async fn real_gpu_mimo_and_polish_roundtrip() {
+        let voice_root = PathBuf::from(
+            std::env::var("VERRE_VOICE_TEST_ROOT").expect("set VERRE_VOICE_TEST_ROOT"),
+        );
+        let wav_path =
+            PathBuf::from(std::env::var("VERRE_VOICE_TEST_WAV").expect("set VERRE_VOICE_TEST_WAV"));
+        let manager = VoiceManager::default();
+        let settings = VoiceSettings {
+            model_id: Some("mimo-v2.5-asr".into()),
+            developer_terms: true,
+            remove_fillers: false,
+            cleanup_mode: Some("clean".into()),
+            cleanup_provider: Some("local".into()),
+            ..Default::default()
+        };
+
+        let status = manager.status(&voice_root, &settings);
+        assert!(status.installed, "mimo-v2.5-asr should be installed");
+        assert!(status.vad_installed, "Silero VAD should be installed");
+
+        // 1. Pure silence must still be blocked cleanly.
+        let build_wav = |samples: &[f32]| -> Vec<u8> {
+            let mut wav = Vec::with_capacity(44 + samples.len() * 2);
+            let data_bytes = (samples.len() * 2) as u32;
+            wav.extend_from_slice(b"RIFF");
+            wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+            wav.extend_from_slice(b"WAVEfmt ");
+            wav.extend_from_slice(&16u32.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&16_000u32.to_le_bytes());
+            wav.extend_from_slice(&32_000u32.to_le_bytes());
+            wav.extend_from_slice(&2u16.to_le_bytes());
+            wav.extend_from_slice(&16u16.to_le_bytes());
+            wav.extend_from_slice(b"data");
+            wav.extend_from_slice(&data_bytes.to_le_bytes());
+            for &s in samples {
+                let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+                wav.extend_from_slice(&v.to_le_bytes());
+            }
+            wav
+        };
+        let silent = manager
+            .transcribe(
+                || Ok(voice_root.clone()),
+                &settings,
+                VoiceTranscribeParams {
+                    audio_base64: base64::engine::general_purpose::STANDARD
+                        .encode(build_wav(&vec![0.0f32; 32_000])),
+                    language: None,
+                    context_terms: Some(vec!["Verre".into(), "Codex".into()]),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(silent.text.trim().is_empty(), "got {:?}", silent.text);
+
+        // 2. Quiet speech (peak 0.12) with 1s leading silence through MiMo-V2.5-ASR.
+        let speech_wav = fs::read(&wav_path).unwrap();
+        let (_, base_pcm) = hardware::decode_wav_pcm16_f32(&speech_wav).unwrap();
+        let orig_peak = base_pcm
+            .iter()
+            .fold(0.0f32, |m, &s| m.max(s.abs()))
+            .max(1e-6);
+        let mut quiet_padded = vec![0.0f32; 16_000];
+        quiet_padded.extend(base_pcm.iter().map(|&s| s / orig_peak * 0.12));
+        quiet_padded.extend(std::iter::repeat_n(0.0f32, 16_000));
+        let asr = manager
+            .transcribe(
+                || Ok(voice_root.clone()),
+                &settings,
+                VoiceTranscribeParams {
+                    audio_base64: base64::engine::general_purpose::STANDARD
+                        .encode(build_wav(&quiet_padded)),
+                    language: None,
+                    context_terms: Some(vec!["Verre".into(), "Codex".into()]),
+                },
+            )
+            .await
+            .unwrap();
+        let after = manager.status(&voice_root, &settings);
+        eprintln!(
+            "MiMo-V2.5-ASR quiet(0.12)+1s-lead: {}ms | accel={} (verified={}) | text={:?}",
+            asr.duration_ms, after.accelerator_label, after.accelerator_verified, asr.text
+        );
+        assert!(after.accelerator_verified, "CUDA backend must be verified");
+        assert!(
+            asr.text.contains("30 MB") && asr.text.contains("50 MB"),
+            "Expected normalized 30 MB / 50 MB in MiMo output: {:?}",
+            asr.text
+        );
+        assert!(
+            asr.text.contains("不要动") && asr.text.contains("缓存上限"),
+            "MiMo must keep both start and end intact: {:?}",
+            asr.text
+        );
+
+        // 3. Test Qwen3-4B clean & polish on both MiMo's output and noisy homophone transcripts.
+        for (label, mode, sample) in [
+            ("mimo_clean", "clean", asr.text.as_str()),
+            ("mimo_polish", "polish", asr.text.as_str()),
+            (
+                "homophone_clean",
+                "clean",
+                "请帮我检查一下 GitHub 上 Vero 仓库 v0.7.0 版本的 ROS 代码，把超时时间调成 200 ms，先不要修改配置文件，也不要提交和发版。",
+            ),
+            (
+                "main_branch_clean",
+                "clean",
+                "不要直接删除旧的数据库文件，也不要重置密分支，先帮我指读分析一下为什么加载会变慢。",
+            ),
+        ] {
+            let started = Instant::now();
+            let res = manager
+                .cleanup(
+                    || Ok(voice_root.clone()),
+                    &settings,
+                    VoiceCleanupParams {
+                        text: sample.into(),
+                        context_terms: Some(vec!["Verre".into(), "Codex".into()]),
+                        mode: Some(mode.into()),
+                    },
+                )
+                .await
+                .unwrap();
+            eprintln!(
+                "Qwen3-4B [{label}] ({mode}): {}ms | changed={} | fallback={:?} | out={:?}",
+                started.elapsed().as_millis(),
+                res.changed,
+                res.fallback_reason,
+                res.text
+            );
+            assert!(
+                res.fallback_reason.is_none(),
+                "{label} triggered fallback: {:?}",
+                res.fallback_reason
             );
         }
 

@@ -9,7 +9,9 @@ use libloading::Library;
 use verre_agent_api::{AgentError, Result};
 use verre_proto::rpc::ErrorCode;
 
-use super::hardware::{load_library, probe_ggml_accelerator, symbol, Accelerator};
+use super::hardware::{
+    load_library, normalize_speech_pcm, probe_ggml_accelerator, symbol, Accelerator, PcmStats,
+};
 
 enum CrispSession {}
 enum CrispSessionResult {}
@@ -177,6 +179,7 @@ pub(super) fn find_library(runtime_dir: &Path) -> Option<PathBuf> {
 
 pub(super) struct CrispAsrEngine {
     session: *mut CrispSession,
+    backend_name: &'static str,
     model_label: &'static str,
     vad_model_path: Option<CString>,
     set_hotwords: Option<SessionSetHotwordsFn>,
@@ -332,6 +335,7 @@ impl CrispAsrEngine {
 
         Ok(Self {
             session,
+            backend_name,
             model_label,
             vad_model_path,
             set_hotwords,
@@ -369,7 +373,8 @@ impl CrispAsrEngine {
         if pcm.is_empty() {
             return Ok(String::new());
         }
-        let speech = match self.filter_with_vad(pcm) {
+        let (normalized, stats) = normalize_speech_pcm(pcm);
+        let speech = match self.filter_with_vad(&normalized, stats) {
             Some(slice) => slice,
             None => return Ok(String::new()),
         };
@@ -377,10 +382,15 @@ impl CrispAsrEngine {
             return Ok(String::new());
         }
 
-        if let Some(set_hotwords) = self.set_hotwords {
-            let joined = vocabulary.join(", ");
-            if let Ok(hotwords_c) = CString::new(joined) {
-                unsafe { set_hotwords(self.session, hotwords_c.as_ptr(), 0.0) };
+        // Only Qwen3-ASR injects hotwords into its system prompt cleanly. Other CrispASR backends
+        // (including `mimo-asr`) route `set_hotwords` into `s->ask`, which overwrites MiMo's SFT
+        // transcription instruction (`core_mimo_prompt::instruction`).
+        if self.backend_name == "qwen3" {
+            if let Some(set_hotwords) = self.set_hotwords {
+                let joined = vocabulary.join(", ");
+                if let Ok(hotwords_c) = CString::new(joined) {
+                    unsafe { set_hotwords(self.session, hotwords_c.as_ptr(), 0.0) };
+                }
             }
         }
 
@@ -427,7 +437,7 @@ impl CrispAsrEngine {
         Ok(out.trim().to_owned())
     }
 
-    fn filter_with_vad<'a>(&mut self, pcm: &'a [f32]) -> Option<&'a [f32]> {
+    fn filter_with_vad<'a>(&mut self, pcm: &'a [f32], stats: PcmStats) -> Option<&'a [f32]> {
         let (Some(vad_path), Some(vad_segments), Some(vad_free)) =
             (&self.vad_model_path, self.vad_segments, self.vad_free)
         else {
@@ -447,8 +457,8 @@ impl CrispAsrEngine {
                 pcm.as_ptr(),
                 n_samples,
                 16_000,
-                0.35,
-                120,
+                0.20,
+                100,
                 400,
                 self.threads.min(2),
                 false,
@@ -466,7 +476,9 @@ impl CrispAsrEngine {
             if !spans.is_null() {
                 unsafe { vad_free(spans) };
             }
-            return None;
+            // Never discard a clip that clearly carries speech-level energy if noisy acoustics
+            // caused VAD to miss it; pure silence and faint hiss stay dropped.
+            return stats.has_clear_speech_energy().then_some(pcm);
         }
         if !spans.is_null() {
             let raw = unsafe { std::slice::from_raw_parts(spans, (count as usize) * 2) };

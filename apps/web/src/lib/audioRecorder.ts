@@ -1,13 +1,13 @@
 const TARGET_SAMPLE_RATE = 16_000;
 const PREROLL_CHUNKS = 4; // ~340 ms at 48 kHz / 4096 samples so soft first syllables ("不要") are preserved
-const TAIL_KEEP_CHUNKS = 3; // ~255 ms trailing audio kept after speech
-const TRAILING_SILENCE_MS = 600;
-const NATURAL_PAUSE_MS = 550;
-const PREFERRED_SEGMENT_MS = 7_500;
-const MAX_PAUSE_MS = 1_000;
-const LONG_PAUSE_MS = 1_100;
-const MAX_SEGMENT_MS = 20_000;
-const CUT_WINDOW_MS = 8_000;
+const TAIL_KEEP_CHUNKS = 4; // ~340 ms trailing audio kept after speech so soft sentence endings are preserved
+const TRAILING_SILENCE_MS = 650;
+const NATURAL_PAUSE_MS = 850;
+const PREFERRED_SEGMENT_MS = 18_000;
+const MAX_PAUSE_MS = 1_100;
+const LONG_PAUSE_MS = 1_200;
+const MAX_SEGMENT_MS = 28_000;
+const CUT_WINDOW_MS = 10_000;
 const OVERLAP_MS = 600;
 
 export interface AudioSegment {
@@ -45,9 +45,9 @@ export interface EmittedSegment {
   overlapped: boolean;
 }
 
-/** Captures microphone audio as 16 kHz mono 16-bit PCM WAV. Natural pauses after ~7.5 seconds
- * dispatch completed phrases immediately so long dictations finish transcribing before release;
- * nonstop speech is capped at 20 seconds with boundary overlap to protect words across cuts. */
+/** Captures microphone audio as 16 kHz mono 16-bit PCM WAV. Normal utterances up to ~18–28 s stay
+ * whole for maximum ASR context; longer dictations split cleanly on natural pauses (~0.85 s) or
+ * carry 600 ms of overlap when forced to cut nonstop speech. */
 export async function startRecording(
   signal: AbortSignal,
   onLevel: (level: number) => void,
@@ -59,8 +59,8 @@ export async function startRecording(
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: {
       channelCount: 1,
-      echoCancellation: false,
-      noiseSuppression: false,
+      echoCancellation: true,
+      noiseSuppression: true,
       autoGainControl: true,
     },
   });
@@ -501,21 +501,65 @@ function encodeChunks(chunks: Float32Array[], sampleRate: number, overlapped: bo
   };
 }
 
-function downsample(samples: Float32Array, fromRate: number, toRate: number): Float32Array {
+/** Anti-aliased Hann-windowed sinc low-pass FIR decimator for clean 16 kHz speech resampling.
+ * Unlike boxcar averaging, this attenuates above-Nyquist energy (>7.2 kHz) so sibilants and
+ * fricatives ("Rust", "只读") are not degraded by aliasing distortion. Uses a precomputed
+ * polyphase table so a 25-second 48 kHz or 44.1 kHz clip resamples in a few milliseconds. */
+export function downsample(samples: Float32Array, fromRate: number, toRate: number): Float32Array {
   if (samples.length === 0 || fromRate <= toRate) return samples;
   const ratio = fromRate / toRate;
   const length = Math.max(1, Math.round(samples.length / ratio));
   const out = new Float32Array(length);
-  for (let index = 0; index < length; index += 1) {
-    const start = Math.floor(index * ratio);
-    const end = Math.min(samples.length, Math.floor((index + 1) * ratio));
-    let sum = 0;
-    let count = 0;
-    for (let pos = start; pos < end; pos += 1) {
-      sum += samples[pos]!;
-      count += 1;
+  // Cutoff slightly below Nyquist (0.45 * toRate) in input-rate normalized cycles/sample.
+  const cutoff = 0.45 / ratio;
+  const halfWidth = Math.max(8, Math.ceil(4 * ratio));
+  const taps = halfWidth * 2 + 1;
+  const phases = Math.abs(ratio - Math.round(ratio)) < 1e-6 ? 1 : 64;
+  const twoPiFc = 2 * Math.PI * cutoff;
+  const piOverHw = Math.PI / halfWidth;
+
+  const kernels = new Float32Array(phases * taps);
+  for (let p = 0; p < phases; p += 1) {
+    const frac = p / phases;
+    const base = p * taps;
+    let wSum = 0;
+    for (let k = -halfWidth; k <= halfWidth; k += 1) {
+      const dx = k - frac;
+      if (Math.abs(dx) >= halfWidth) continue;
+      const sinc = Math.abs(dx) < 1e-6 ? 2 * cutoff : Math.sin(twoPiFc * dx) / (Math.PI * dx);
+      const hann = 0.5 * (1 + Math.cos(piOverHw * dx));
+      const w = sinc * hann;
+      kernels[base + k + halfWidth] = w;
+      wSum += w;
     }
-    out[index] = count > 0 ? sum / count : 0;
+    if (wSum > 0) {
+      for (let k = 0; k < taps; k += 1) kernels[base + k] = kernels[base + k]! / wSum;
+    }
+  }
+
+  const last = samples.length - 1;
+  for (let index = 0; index < length; index += 1) {
+    const center = index * ratio;
+    const centerInt = Math.floor(center);
+    const phase = phases === 1 ? 0 : Math.min(phases - 1, Math.floor((center - centerInt) * phases));
+    const base = phase * taps;
+    const start = centerInt - halfWidth;
+    if (start >= 0 && start + taps <= samples.length) {
+      let sum = 0;
+      for (let k = 0; k < taps; k += 1) sum += samples[start + k]! * kernels[base + k]!;
+      out[index] = sum;
+    } else {
+      let sum = 0;
+      let wSum = 0;
+      for (let k = 0; k < taps; k += 1) {
+        const pos = start + k;
+        if (pos < 0 || pos > last) continue;
+        const w = kernels[base + k]!;
+        sum += samples[pos]! * w;
+        wSum += w;
+      }
+      out[index] = wSum > 0 ? sum / wSum : 0;
+    }
   }
   return out;
 }

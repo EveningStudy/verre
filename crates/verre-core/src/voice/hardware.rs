@@ -330,6 +330,69 @@ pub(super) fn decode_wav_pcm16_f32(bytes: &[u8]) -> Result<(u32, Vec<f32>)> {
     Ok((sample_rate, samples))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PcmStats {
+    pub peak: f32,
+    pub rms: f32,
+}
+
+impl PcmStats {
+    /// Whether the clip contains clear speech-level energy rather than silence or faint room hiss.
+    pub(super) fn has_clear_speech_energy(self) -> bool {
+        self.peak >= 0.08 && self.rms >= 0.012
+    }
+}
+
+/// Removes DC bias and gently normalizes quiet speech clips into the optimal dynamic range
+/// (`peak ~ 0.65`, capped at `+15.5 dB` / `6x` gain) while leaving pure silence and whisper-level
+/// background noise untouched so VAD still rejects empty clips cleanly.
+pub(super) fn normalize_speech_pcm(pcm: &[f32]) -> (Vec<f32>, PcmStats) {
+    if pcm.is_empty() {
+        return (
+            Vec::new(),
+            PcmStats {
+                peak: 0.0,
+                rms: 0.0,
+            },
+        );
+    }
+    let mean = (pcm.iter().map(|&s| f64::from(s)).sum::<f64>() / pcm.len() as f64) as f32;
+    let mut out = Vec::with_capacity(pcm.len());
+    let mut peak = 0.0f32;
+    let mut sum_sq = 0.0f64;
+    for &sample in pcm {
+        let centered = (sample - mean).clamp(-1.0, 1.0);
+        let abs = centered.abs();
+        if abs > peak {
+            peak = abs;
+        }
+        sum_sq += f64::from(centered) * f64::from(centered);
+        out.push(centered);
+    }
+    let rms = (sum_sq / pcm.len() as f64).sqrt() as f32;
+    if (0.015..0.45).contains(&peak) && rms >= 0.0025 {
+        let gain = (0.65 / peak).min(6.0);
+        let mut new_peak = 0.0f32;
+        let mut new_sum_sq = 0.0f64;
+        for sample in &mut out {
+            *sample = (*sample * gain).clamp(-1.0, 1.0);
+            let abs = sample.abs();
+            if abs > new_peak {
+                new_peak = abs;
+            }
+            new_sum_sq += f64::from(*sample) * f64::from(*sample);
+        }
+        return (
+            out,
+            PcmStats {
+                peak: new_peak,
+                rms: (new_sum_sq / pcm.len() as f64).sqrt() as f32,
+            },
+        );
+    }
+    (out, PcmStats { peak, rms })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,5 +444,37 @@ mod tests {
         wav[34..36].copy_from_slice(&16u16.to_le_bytes());
         wav[36..40].copy_from_slice(b"data");
         assert!(decode_wav_pcm16_f32(&wav).is_err());
+    }
+
+    #[test]
+    fn normalizes_quiet_speech_and_dc_offset_without_boosting_silence() {
+        let silence = vec![0.0f32; 1600];
+        let (_, stats) = normalize_speech_pcm(&silence);
+        assert_eq!(stats.peak, 0.0);
+        assert!(!stats.has_clear_speech_energy());
+
+        let quiet_hiss: Vec<f32> = (0..1600)
+            .map(|i| if i % 2 == 0 { 0.004 } else { -0.004 })
+            .collect();
+        let (_, hiss_stats) = normalize_speech_pcm(&quiet_hiss);
+        assert!(hiss_stats.peak < 0.01);
+        assert!(!hiss_stats.has_clear_speech_energy());
+
+        // Quiet speech (peak 0.12) + DC offset 0.05 should be DC-centered and boosted near 0.65.
+        let quiet_speech: Vec<f32> = (0..1600)
+            .map(|i| 0.05 + 0.12 * (i as f32 * 0.1).sin())
+            .collect();
+        let (norm, speech_stats) = normalize_speech_pcm(&quiet_speech);
+        let mean: f32 = norm.iter().sum::<f32>() / norm.len() as f32;
+        assert!(
+            mean.abs() < 0.005,
+            "DC offset should be removed, got {mean}"
+        );
+        assert!(
+            (speech_stats.peak - 0.65).abs() < 0.02,
+            "Quiet speech peak should normalize near 0.65, got {}",
+            speech_stats.peak
+        );
+        assert!(speech_stats.has_clear_speech_energy());
     }
 }

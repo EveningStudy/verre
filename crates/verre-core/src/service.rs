@@ -1967,10 +1967,43 @@ impl Core {
         &self,
         params: VoiceCleanupParams,
     ) -> Result<VoiceCleanupResult> {
+        let started = std::time::Instant::now();
         let settings = self.home.settings();
-        self.voice
+        let in_chars = params.text.chars().count();
+        let mode = params
+            .mode
+            .as_deref()
+            .or(settings.voice.cleanup_mode.as_deref())
+            .unwrap_or("auto")
+            .to_owned();
+        let provider = settings
+            .voice
+            .cleanup_provider
+            .as_deref()
+            .unwrap_or(if settings.voice.cleanup_url.is_some() {
+                "endpoint"
+            } else {
+                "local"
+            })
+            .to_owned();
+        let result = self
+            .voice
             .cleanup(|| self.home.voice_root(), &settings.voice, params)
-            .await
+            .await;
+        let elapsed_ms = started.elapsed().as_millis();
+        self.home.log(&match &result {
+            Ok(out) => format!(
+                "voice cleanup: {provider} {mode}, {elapsed_ms} ms, {in_chars} -> {} chars, changed={}, fallback={}",
+                out.text.chars().count(),
+                out.changed,
+                out.fallback_reason.as_deref().unwrap_or("none")
+            ),
+            Err(error) => format!(
+                "voice cleanup: {provider} {mode}, {elapsed_ms} ms, failed ({:?})",
+                error.code
+            ),
+        });
+        result
     }
 
     pub fn voice_warmup(&self, params: VoiceWarmupParams) {

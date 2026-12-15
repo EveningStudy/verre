@@ -8,54 +8,61 @@ use crate::bad_request;
 pub(super) const MAX_CONTEXT_TERMS: usize = 8;
 
 /// Developer terms modern ASR engines tend to mishear inside Chinese or mixed speech.
+/// Ordered by real-world developer dictation frequency so compact vocabulary caps keep the highest
+/// signal terms first.
 pub(super) const DEVELOPER_HOTWORDS: &[&str] = &[
     "Verre",
+    "GitHub",
+    "Rust",
+    "TypeScript",
+    "JavaScript",
+    "Python",
     "Claude Code",
     "Codex",
+    "Antigravity",
+    "Tauri",
+    "React",
+    "SQLite",
+    "WAL",
+    "WebView2",
+    "Tailscale",
+    "Docker",
+    "Cargo",
+    "Clippy",
+    "main",
+    "Git",
+    "API",
+    "CLI",
+    "JSON",
+    "CUDA",
+    "GGUF",
+    "GitLab",
+    "GitHub Actions",
+    "WebSocket",
+    "PostgreSQL",
+    "Kubernetes",
+    "Devin",
+    "Kiro",
     "ChatGPT",
     "OpenAI",
     "Anthropic",
     "Gemini",
-    "Antigravity",
-    "Devin",
-    "Kiro",
-    "GitHub",
-    "GitLab",
-    "GitHub Actions",
-    "Tailscale",
-    "Tauri",
-    "React",
-    "TypeScript",
-    "JavaScript",
-    "Rust",
-    "WebSocket",
-    "SQLite",
-    "PostgreSQL",
-    "Docker",
-    "Kubernetes",
     "Ollama",
     "Hugging Face",
     "Qwen",
     "Qwen3-ASR",
     "MiMo",
-    "GGUF",
-    "CUDA",
     "Vulkan",
     "Metal",
     "MCP",
     "ACP",
-    "API",
     "API key",
-    "CLI",
     "SDK",
-    "JSON",
     "HTTPS",
     "README",
-    "cargo",
     "pnpm",
     "npm",
     "Node",
-    "Python",
     "Windows",
     "macOS",
     "Linux",
@@ -636,7 +643,7 @@ fn zh_digit(c: char) -> Option<char> {
 }
 
 fn parse_zh_small_int(slice: &[char]) -> Option<u32> {
-    if slice.is_empty() || slice.len() > 5 {
+    if slice.is_empty() || slice.len() > 6 {
         return None;
     }
     // Pure digit string such as 零七 or 二五
@@ -661,32 +668,38 @@ fn parse_zh_small_int(slice: &[char]) -> Option<u32> {
             }
             total += current * 100;
             current = 0;
+        } else if c == '千' {
+            if current == 0 {
+                return None;
+            }
+            total += current * 1000;
+            current = 0;
         } else {
             return None;
         }
     }
     total += current;
-    (total > 0 && total <= 999).then_some(total)
+    (total > 0 && total <= 9999).then_some(total)
 }
 
 fn is_zh_num_char(c: char) -> bool {
-    zh_digit(c).is_some() || matches!(c, '十' | '百')
+    zh_digit(c).is_some() || matches!(c, '十' | '百' | '千')
 }
 
-fn match_tech_unit(chars: &[char], at: usize) -> Option<(usize, &'static str, bool)> {
-    // Returns (consumed_chars, normalized_unit, needs_space_before_unit).
-    const UNITS: &[(&str, &str, bool)] = &[
-        ("ghz", "GHz", true),
-        ("mhz", "MHz", true),
-        ("gb", "GB", true),
-        ("mb", "MB", true),
-        ("kb", "KB", true),
-        ("tb", "TB", true),
-        ("ms", "ms", true),
-        ("px", "px", false),
-        ("b", "B", false),
+/// Returns `(consumed_chars, normalized_unit, needs_space_before_unit, allow_plain_integer)`.
+fn match_tech_unit(chars: &[char], at: usize) -> Option<(usize, &'static str, bool, bool)> {
+    const ASCII_UNITS: &[(&str, &str, bool, bool)] = &[
+        ("ghz", "GHz", true, true),
+        ("mhz", "MHz", true, true),
+        ("gb", "GB", true, true),
+        ("mb", "MB", true, true),
+        ("kb", "KB", true, true),
+        ("tb", "TB", true, true),
+        ("ms", "ms", true, true),
+        ("px", "px", false, true),
+        ("b", "B", false, false),
     ];
-    for &(raw, canonical, space) in UNITS {
+    for &(raw, canonical, space, allow_int) in ASCII_UNITS {
         let len = raw.len();
         if at + len > chars.len() {
             continue;
@@ -702,8 +715,33 @@ fn match_tech_unit(chars: &[char], at: usize) -> Option<(usize, &'static str, bo
             .get(at + len)
             .is_none_or(|next| !next.is_ascii_alphanumeric());
         if boundary_ok {
-            return Some((len, canonical, space));
+            return Some((len, canonical, space, allow_int));
         }
+    }
+
+    const ZH_UNITS: &[(&[char], &str, bool)] = &[
+        (&['毫', '秒'], "ms", true),
+        (&['兆', '字', '节'], "MB", true),
+        (&['兆', '赫', '兹'], "MHz", true),
+        (&['兆', '赫'], "MHz", true),
+        (&['吉', '字', '节'], "GB", true),
+        (&['千', '字', '节'], "KB", true),
+        (&['兆'], "MB", true),
+    ];
+    for &(pat, canonical, space) in ZH_UNITS {
+        let len = pat.len();
+        if at + len > chars.len() || &chars[at..at + len] != pat {
+            continue;
+        }
+        // Guard single-char `兆` against non-data compounds like `兆瓦` / `兆头` / `兆示`.
+        if pat == ['兆']
+            && chars
+                .get(at + 1)
+                .is_some_and(|next| matches!(next, '瓦' | '头' | '示' | '赫'))
+        {
+            continue;
+        }
+        return Some((len, canonical, space, true));
     }
     None
 }
@@ -793,7 +831,7 @@ fn normalize_spoken_versions_and_units(text: &str) -> String {
                 } else {
                     frac_end
                 };
-                if let (Some(int_val), Some((ulen, unit, space))) = (
+                if let (Some(int_val), Some((ulen, unit, space, _))) = (
                     parse_zh_small_int(&chars[i..int_end]),
                     match_tech_unit(&chars, unit_start),
                 ) {
@@ -809,18 +847,18 @@ fn normalize_spoken_versions_and_units(text: &str) -> String {
                 }
             }
 
-            // Spoken Chinese integer + unambiguous tech unit (e.g. `十二GB` -> `12 GB`, skip bare `B` so `一B` isn't touched)
+            // Spoken Chinese integer + unambiguous tech unit (e.g. `十二GB` -> `12 GB`, `两百毫秒` -> `200 ms`, `五十兆` -> `50 MB`; skip bare `B` so `一B` isn't touched)
             if int_end > i {
                 let unit_start = if chars.get(int_end) == Some(&' ') {
                     int_end + 1
                 } else {
                     int_end
                 };
-                if let (Some(int_val), Some((ulen, unit, space))) = (
+                if let (Some(int_val), Some((ulen, unit, space, allow_int))) = (
                     parse_zh_small_int(&chars[i..int_end]),
                     match_tech_unit(&chars, unit_start),
                 ) {
-                    if ulen >= 2 {
+                    if allow_int {
                         out.push_str(&int_val.to_string());
                         if space {
                             out.push(' ');
@@ -832,20 +870,20 @@ fn normalize_spoken_versions_and_units(text: &str) -> String {
                 }
             }
 
-            // ASCII digits + tech unit casing/spacing (`12gb` -> `12 GB`, `1.7b` -> `1.7B`)
+            // ASCII digits + tech unit casing/spacing (`12gb` -> `12 GB`, `1.7b` -> `1.7B`, `50兆` -> `50 MB`)
             while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '.') {
                 j += 1;
             }
             if j > i && chars[i].is_ascii_digit() && chars[j - 1].is_ascii_digit() {
                 let unit_start = if chars.get(j) == Some(&' ') { j + 1 } else { j };
-                if let Some((ulen, unit, space)) = match_tech_unit(&chars, unit_start) {
+                if let Some((ulen, unit, space, allow_int)) = match_tech_unit(&chars, unit_start) {
                     let num: String = chars[i..j].iter().collect();
                     let next_is_code = chars
                         .get(unit_start + ulen)
                         .is_some_and(|c| c.is_ascii() && is_code_joiner(*c as u8));
                     let prev_is_code =
                         i > 0 && chars[i - 1].is_ascii() && is_code_joiner(chars[i - 1] as u8);
-                    if !next_is_code && !prev_is_code && (ulen >= 2 || num.contains('.')) {
+                    if !next_is_code && !prev_is_code && (allow_int || num.contains('.')) {
                         out.push_str(&num);
                         if space {
                             out.push(' ');
@@ -941,7 +979,7 @@ STRICT RULES:
 Reply with the polished message only, with no preamble, quotes, or explanation.";
 
 const CLEAN_PROMPT_ZH: &str = "你负责校对开发者口述给编程代理的语音识别文本。
-请修正同音错字、技术术语拼写、标点符号与中英文空格。
+请结合编程语境修正明显的语音同音错字（例如把误听的编程语言、仓库名、分支名如 main 分支、只读分析等还原正确），修正标点符号与中英文空格。
 如果说话人明显进行了自我纠正（例如“三十秒不对改成二十五秒”），只保留纠正后的最终要求。
 严格规则：
 - 必须保持中文原文语言与措辞，英文技术词保留英文，绝不翻译成其他语言。
@@ -951,7 +989,7 @@ const CLEAN_PROMPT_ZH: &str = "你负责校对开发者口述给编程代理的�
 只输出修正后的文本本身，不要加引号、前缀或解释。";
 
 const POLISH_PROMPT_ZH: &str = "你负责把开发者口述给编程代理的语音识别文本润色成清晰、简洁、可直接发送的中文指令。
-请修正同音错字与技术术语拼写，消除口语重复、绕弯和语气词，处理说话人的自我纠正（例如“三十秒不对改成二十五秒”只保留“25 秒”），并将松散的口语长句理顺为标点规范、表达流畅的文本（仅当原文明确列举多项独立要点时，才使用 `- ` 短列表）。
+请结合编程语境修正语音同音错字与技术术语拼写，消除口语重复、绕弯和语气词，处理说话人的自我纠正（例如“三十秒不对改成二十五秒”只保留“25 秒”），并将松散的口语长句理顺为标点规范、表达流畅的文本（仅当原文明确列举多项独立要点时，才使用 `- ` 短列表）。
 严格规则：
 - 必须保持中文输出，英文技术术语保留英文原样，严禁翻译成英文。
 - 完整保留每一个需求、细节、数字、版本号、文件路径、命令行参数与代码标识符。
@@ -993,7 +1031,7 @@ pub(super) fn cleanup_prompt(
         prompt.push_str(&context_terms.join(", "));
     }
     let defaults = if settings.developer_terms {
-        DEVELOPER_HOTWORDS
+        &DEVELOPER_HOTWORDS[..DEVELOPER_HOTWORDS.len().min(28)]
     } else {
         &[]
     };
@@ -1289,6 +1327,18 @@ mod tests {
             "帮我检查一下 GitHub Actions 和 rust 代码"
         );
         assert_eq!(normalize_tech_text("设置 200ms", true), "设置 200 ms");
+        assert_eq!(
+            normalize_tech_text("把超时时间调成两百毫秒，缓存上限从三十兆改成五十兆", true),
+            "把超时时间调成 200 ms，缓存上限从 30 MB 改成 50 MB"
+        );
+        assert_eq!(
+            normalize_tech_text("改成50兆或者两千毫秒", true),
+            "改成 50 MB 或者 2000 ms"
+        );
+        assert_eq!(
+            normalize_tech_text("这是一个好兆头，没有先兆", true),
+            "这是一个好兆头，没有先兆"
+        );
         for protected in [
             r"D:\项目2026\版本2\main.rs",
             "https://example.com/文档V2",

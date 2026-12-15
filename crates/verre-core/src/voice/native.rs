@@ -646,7 +646,8 @@ impl NativeEngine {
         if pcm.is_empty() {
             return Ok(String::new());
         }
-        let speech = match self.filter_with_vad(&pcm, sample_rate) {
+        let (normalized, stats) = super::hardware::normalize_speech_pcm(&pcm);
+        let speech = match self.filter_with_vad(&normalized, sample_rate, stats) {
             Some(slice) => slice,
             None => return Ok(String::new()),
         };
@@ -707,7 +708,12 @@ impl NativeEngine {
         Ok(cleaned)
     }
 
-    fn filter_with_vad<'a>(&self, pcm: &'a [f32], sample_rate: i32) -> Option<&'a [f32]> {
+    fn filter_with_vad<'a>(
+        &self,
+        pcm: &'a [f32],
+        sample_rate: i32,
+        stats: super::hardware::PcmStats,
+    ) -> Option<&'a [f32]> {
         let Some(vad) = &self.vad else {
             return Some(pcm);
         };
@@ -747,7 +753,9 @@ impl NativeEngine {
             unsafe { (vad.pop)(vad.handle) };
         }
 
-        let start = first_start?;
+        let Some(start) = first_start else {
+            return stats.has_clear_speech_energy().then_some(pcm);
+        };
         // Keep generous 300 ms pre/post speech padding so soft first syllables are never clipped.
         let pad = 4_800usize;
         let start = start.saturating_sub(pad).min(pcm.len());
@@ -775,9 +783,9 @@ fn load_sherpa_vad(lib: &Library, c_strs: &CStringArena, vad_path: &Path) -> Opt
 
     let mut cfg: VadModelConfig = unsafe { std::mem::zeroed() };
     cfg.silero_vad.model = c_strs.path(vad_path).ok()?;
-    cfg.silero_vad.threshold = 0.35;
+    cfg.silero_vad.threshold = 0.20;
     cfg.silero_vad.min_silence_duration = 0.4;
-    cfg.silero_vad.min_speech_duration = 0.12;
+    cfg.silero_vad.min_speech_duration = 0.10;
     cfg.silero_vad.window_size = 512;
     cfg.silero_vad.max_speech_duration = 30.0;
     cfg.sample_rate = 16_000;

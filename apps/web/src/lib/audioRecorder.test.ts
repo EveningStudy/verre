@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Segmenter, extractContextTerms, stitchTranscript } from "./audioRecorder";
+import { Segmenter, downsample, extractContextTerms, stitchTranscript } from "./audioRecorder";
 
 function toneBlock(size: number, amplitude: number): Float32Array {
   const out = new Float32Array(size);
@@ -8,32 +8,39 @@ function toneBlock(size: number, amplitude: number): Float32Array {
 }
 
 describe("Segmenter", () => {
-  it("dispatches completed phrases on a natural pause once ~7.5 s have accumulated", () => {
+  it("keeps normal utterances whole and dispatches on a natural pause once ~18 s have accumulated", () => {
     const sr = 16_000;
     const block = 1600; // 100 ms per block
     const seg = new Segmenter(sr);
 
-    // 8 seconds of continuous speech: no premature short cut
-    for (let i = 0; i < 80; i += 1) {
+    // 10 seconds of speech + brief 600 ms breath stays intact as one whole sentence
+    for (let i = 0; i < 100; i += 1) {
       expect(seg.push(toneBlock(block, 0.2))).toBeUndefined();
     }
-    // 600 ms natural pause triggers incremental dispatch cleanly without overlap
-    let emitted;
     for (let i = 0; i < 6; i += 1) {
+      expect(seg.push(toneBlock(block, 0.001))).toBeUndefined();
+    }
+    // Continue speaking past 18 seconds
+    for (let i = 0; i < 85; i += 1) {
+      expect(seg.push(toneBlock(block, 0.2))).toBeUndefined();
+    }
+    // 900 ms natural pause dispatches cleanly without overlap
+    let emitted;
+    for (let i = 0; i < 9; i += 1) {
       emitted = seg.push(toneBlock(block, 0.001)) ?? emitted;
     }
     expect(emitted).toBeDefined();
     expect(emitted!.overlapped).toBe(false);
-    expect(emitted!.chunks.length).toBeGreaterThanOrEqual(75);
+    expect(emitted!.chunks.length).toBeGreaterThanOrEqual(180);
   });
 
-  it("carries boundary overlap when forced to cut nonstop speech at 20 s", () => {
+  it("carries boundary overlap when forced to cut nonstop speech at 28 s", () => {
     const sr = 16_000;
     const block = 1600; // 100 ms
     const seg = new Segmenter(sr);
 
     let first;
-    for (let i = 0; i < 205; i += 1) {
+    for (let i = 0; i < 285; i += 1) {
       first = seg.push(toneBlock(block, 0.25)) ?? first;
       if (first) break;
     }
@@ -46,6 +53,30 @@ describe("Segmenter", () => {
     expect(tail).toBeDefined();
     expect(tail!.overlapped).toBe(true);
     expect(tail!.chunks.length).toBeGreaterThanOrEqual(6);
+  });
+});
+
+describe("downsample", () => {
+  it("preserves speech-band 1 kHz signal while attenuating 12 kHz aliasing energy", () => {
+    const fromRate = 48_000;
+    const toRate = 16_000;
+    const len = 4800; // 100 ms
+    const passband = new Float32Array(len);
+    const aliasTone = new Float32Array(len);
+    for (let i = 0; i < len; i += 1) {
+      passband[i] = Math.sin((2 * Math.PI * 1000 * i) / fromRate);
+      aliasTone[i] = Math.sin((2 * Math.PI * 12_000 * i) / fromRate);
+    }
+    const passOut = downsample(passband, fromRate, toRate);
+    const aliasOut = downsample(aliasTone, fromRate, toRate);
+    const rms = (arr: Float32Array) => {
+      let s = 0;
+      // Ignore edge transient samples
+      for (let i = 32; i < arr.length - 32; i += 1) s += arr[i]! * arr[i]!;
+      return Math.sqrt(s / (arr.length - 64));
+    };
+    expect(rms(passOut)).toBeGreaterThan(0.68); // ideal 1 kHz sine RMS = 0.707
+    expect(rms(aliasOut)).toBeLessThan(0.02); // >30 dB aliasing suppression
   });
 });
 
