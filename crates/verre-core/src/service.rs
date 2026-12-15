@@ -1968,7 +1968,9 @@ impl Core {
         params: VoiceCleanupParams,
     ) -> Result<VoiceCleanupResult> {
         let settings = self.home.settings();
-        self.voice.cleanup(&settings.voice, params.text).await
+        self.voice
+            .cleanup(|| self.home.voice_root(), &settings.voice, params)
+            .await
     }
 
     pub fn voice_warmup(&self) {

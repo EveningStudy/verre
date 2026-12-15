@@ -8,6 +8,7 @@ use libloading::Library;
 use verre_agent_api::{AgentError, Result};
 use verre_proto::rpc::ErrorCode;
 
+use super::hardware::{load_library, symbol};
 use super::ModelFiles;
 
 #[repr(C)]
@@ -281,9 +282,50 @@ struct OfflinePunctuationConfig {
     model: OfflinePunctuationModelConfig,
 }
 
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct SileroVadModelConfig {
+    model: *const c_char,
+    threshold: f32,
+    min_silence_duration: f32,
+    min_speech_duration: f32,
+    window_size: i32,
+    max_speech_duration: f32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct TenVadModelConfig {
+    model: *const c_char,
+    threshold: f32,
+    min_silence_duration: f32,
+    min_speech_duration: f32,
+    window_size: i32,
+    max_speech_duration: f32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct VadModelConfig {
+    silero_vad: SileroVadModelConfig,
+    sample_rate: i32,
+    num_threads: i32,
+    provider: *const c_char,
+    debug: i32,
+    ten_vad: TenVadModelConfig,
+}
+
+#[repr(C)]
+struct SpeechSegment {
+    start: i64,
+    samples: *mut f32,
+    n: i32,
+}
+
 enum OpaqueRecognizer {}
 enum OpaqueStream {}
 enum OpaquePunctuation {}
+enum OpaqueVad {}
 
 type CreateRecognizerFn =
     unsafe extern "C" fn(*const OfflineRecognizerConfig) -> *const OpaqueRecognizer;
@@ -303,9 +345,32 @@ type AddPunctFn = unsafe extern "C" fn(*const OpaquePunctuation, *const c_char) 
 type FreeTextFn = unsafe extern "C" fn(*const c_char);
 type GetVersionStrFn = unsafe extern "C" fn() -> *const c_char;
 
+type CreateVadFn = unsafe extern "C" fn(*const VadModelConfig, f32) -> *const OpaqueVad;
+type DestroyVadFn = unsafe extern "C" fn(*const OpaqueVad);
+type VadAcceptFn = unsafe extern "C" fn(*const OpaqueVad, *const f32, i32);
+type VadEmptyFn = unsafe extern "C" fn(*const OpaqueVad) -> i32;
+type VadFrontFn = unsafe extern "C" fn(*const OpaqueVad) -> *const SpeechSegment;
+type VadPopFn = unsafe extern "C" fn(*const OpaqueVad);
+type VadFlushFn = unsafe extern "C" fn(*const OpaqueVad);
+type VadResetFn = unsafe extern "C" fn(*const OpaqueVad);
+type DestroySpeechSegmentFn = unsafe extern "C" fn(*const SpeechSegment);
+
+struct SherpaVad {
+    handle: *const OpaqueVad,
+    destroy: DestroyVadFn,
+    accept: VadAcceptFn,
+    empty: VadEmptyFn,
+    front: VadFrontFn,
+    pop: VadPopFn,
+    flush: VadFlushFn,
+    reset: VadResetFn,
+    destroy_segment: DestroySpeechSegmentFn,
+}
+
 pub(super) struct NativeEngine {
     recognizer: *const OpaqueRecognizer,
     punct: *const OpaquePunctuation,
+    vad: Option<SherpaVad>,
     create_stream: CreateStreamFn,
     destroy_stream: DestroyStreamFn,
     accept_waveform: AcceptWaveformFn,
@@ -329,6 +394,11 @@ unsafe impl Send for NativeEngine {}
 impl Drop for NativeEngine {
     fn drop(&mut self) {
         unsafe {
+            if let Some(vad) = self.vad.take() {
+                if !vad.handle.is_null() {
+                    (vad.destroy)(vad.handle);
+                }
+            }
             if !self.punct.is_null() {
                 if let Some(destroy) = self.destroy_punct {
                     destroy(self.punct);
@@ -372,6 +442,7 @@ impl NativeEngine {
         lib_path: &Path,
         files: &ModelFiles,
         punct_model: Option<&Path>,
+        vad_model: Option<&Path>,
         language: Option<&str>,
         hotwords: &str,
         threads: i32,
@@ -467,6 +538,12 @@ impl NativeEngine {
                 }
                 false
             }
+            ModelFiles::Qwen3Asr17B { .. } | ModelFiles::MimoV25Asr { .. } => {
+                return Err(AgentError::new(
+                    ErrorCode::Internal,
+                    "Model is not served by sherpa-onnx",
+                ));
+            }
         };
 
         let recognizer = unsafe { create_recognizer(&config) };
@@ -510,9 +587,12 @@ impl NativeEngine {
             (null(), None, None, None)
         };
 
+        let vad = vad_model.and_then(|path| load_sherpa_vad(&lib, &c_strs, path));
+
         Ok(Self {
             recognizer,
             punct,
+            vad,
             create_stream,
             destroy_stream,
             accept_waveform,
@@ -541,9 +621,27 @@ impl NativeEngine {
             ));
         }
 
+        let (sample_rate, pcm) = unsafe {
+            let w = &*wave;
+            let rate = w.sample_rate;
+            let slice = if w.samples.is_null() || w.num_samples <= 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(w.samples, w.num_samples as usize).to_vec()
+            };
+            (self.free_wave)(wave);
+            (rate, slice)
+        };
+        if pcm.is_empty() {
+            return Ok(String::new());
+        }
+        let speech = match self.filter_with_vad(&pcm, sample_rate) {
+            Some(slice) => slice,
+            None => return Ok(String::new()),
+        };
+
         let stream = unsafe { (self.create_stream)(self.recognizer) };
         if stream.is_null() {
-            unsafe { (self.free_wave)(wave) };
             return Err(AgentError::new(
                 ErrorCode::Internal,
                 "Could not allocate offline ASR stream",
@@ -551,9 +649,7 @@ impl NativeEngine {
         }
 
         let text = unsafe {
-            let w = &*wave;
-            (self.accept_waveform)(stream, w.sample_rate, w.samples, w.num_samples);
-            (self.free_wave)(wave);
+            (self.accept_waveform)(stream, sample_rate, speech.as_ptr(), speech.len() as i32);
             (self.decode_stream)(self.recognizer, stream);
             let result = (self.get_result)(stream);
             let out = if result.is_null() {
@@ -599,6 +695,99 @@ impl NativeEngine {
         }
         Ok(cleaned)
     }
+
+    fn filter_with_vad<'a>(&self, pcm: &'a [f32], sample_rate: i32) -> Option<&'a [f32]> {
+        let Some(vad) = &self.vad else {
+            return Some(pcm);
+        };
+        if sample_rate != 16_000 || pcm.len() < 6_400 {
+            return Some(pcm);
+        }
+        unsafe { (vad.reset)(vad.handle) };
+        const WINDOW: usize = 512;
+        let mut offset = 0usize;
+        while offset + WINDOW <= pcm.len() {
+            unsafe { (vad.accept)(vad.handle, pcm[offset..].as_ptr(), WINDOW as i32) };
+            offset += WINDOW;
+        }
+        if offset < pcm.len() {
+            let mut padded = [0.0f32; WINDOW];
+            let rem = pcm.len() - offset;
+            padded[..rem].copy_from_slice(&pcm[offset..]);
+            unsafe { (vad.accept)(vad.handle, padded.as_ptr(), WINDOW as i32) };
+        }
+        unsafe { (vad.flush)(vad.handle) };
+
+        let mut first_start: Option<usize> = None;
+        let mut last_end: usize = 0;
+        while unsafe { (vad.empty)(vad.handle) } == 0 {
+            let seg = unsafe { (vad.front)(vad.handle) };
+            if !seg.is_null() {
+                let start = unsafe { (*seg).start };
+                let n = unsafe { (*seg).n };
+                if start >= 0 && n > 0 {
+                    let s = start as usize;
+                    let e = s.saturating_add(n as usize);
+                    first_start = Some(first_start.map_or(s, |cur| cur.min(s)));
+                    last_end = last_end.max(e);
+                }
+                unsafe { (vad.destroy_segment)(seg) };
+            }
+            unsafe { (vad.pop)(vad.handle) };
+        }
+
+        let start = first_start?;
+        // Keep generous 300 ms pre/post speech padding so soft first syllables are never clipped.
+        let pad = 4_800usize;
+        let start = start.saturating_sub(pad).min(pcm.len());
+        let end = last_end.saturating_add(pad).min(pcm.len());
+        if end > start {
+            Some(&pcm[start..end])
+        } else {
+            Some(pcm)
+        }
+    }
+}
+
+fn load_sherpa_vad(lib: &Library, c_strs: &CStringArena, vad_path: &Path) -> Option<SherpaVad> {
+    let create = symbol::<CreateVadFn>(lib, b"SherpaOnnxCreateVoiceActivityDetector\0").ok()?;
+    let destroy = symbol::<DestroyVadFn>(lib, b"SherpaOnnxDestroyVoiceActivityDetector\0").ok()?;
+    let accept =
+        symbol::<VadAcceptFn>(lib, b"SherpaOnnxVoiceActivityDetectorAcceptWaveform\0").ok()?;
+    let empty = symbol::<VadEmptyFn>(lib, b"SherpaOnnxVoiceActivityDetectorEmpty\0").ok()?;
+    let front = symbol::<VadFrontFn>(lib, b"SherpaOnnxVoiceActivityDetectorFront\0").ok()?;
+    let pop = symbol::<VadPopFn>(lib, b"SherpaOnnxVoiceActivityDetectorPop\0").ok()?;
+    let flush = symbol::<VadFlushFn>(lib, b"SherpaOnnxVoiceActivityDetectorFlush\0").ok()?;
+    let reset = symbol::<VadResetFn>(lib, b"SherpaOnnxVoiceActivityDetectorReset\0").ok()?;
+    let destroy_segment =
+        symbol::<DestroySpeechSegmentFn>(lib, b"SherpaOnnxDestroySpeechSegment\0").ok()?;
+
+    let mut cfg: VadModelConfig = unsafe { std::mem::zeroed() };
+    cfg.silero_vad.model = c_strs.path(vad_path).ok()?;
+    cfg.silero_vad.threshold = 0.35;
+    cfg.silero_vad.min_silence_duration = 0.4;
+    cfg.silero_vad.min_speech_duration = 0.12;
+    cfg.silero_vad.window_size = 512;
+    cfg.silero_vad.max_speech_duration = 30.0;
+    cfg.sample_rate = 16_000;
+    cfg.num_threads = 1;
+    cfg.provider = c_strs.str("cpu").ok()?;
+
+    let handle = unsafe { create(&cfg, 30.0) };
+    if handle.is_null() {
+        return None;
+    }
+    Some(SherpaVad {
+        handle,
+        destroy,
+        accept,
+        empty,
+        front,
+        pop,
+        flush,
+        reset,
+        destroy_segment,
+    })
 }
 
 #[derive(Default)]
@@ -626,39 +815,4 @@ impl CStringArena {
         })?;
         self.str(value)
     }
-}
-
-fn load_library(path: &Path) -> Result<Library> {
-    #[cfg(windows)]
-    let loaded = unsafe {
-        const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
-        const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
-        libloading::os::windows::Library::load_with_flags(
-            path,
-            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
-        )
-        .map(Library::from)
-    };
-    #[cfg(not(windows))]
-    let loaded = unsafe { Library::new(path) };
-    loaded.map_err(|error| {
-        AgentError::new(
-            ErrorCode::AgentUnavailable,
-            format!(
-                "Could not load voice shared library {}: {error}",
-                path.display()
-            ),
-        )
-    })
-}
-
-fn symbol<T: Copy>(lib: &Library, name: &[u8]) -> Result<T> {
-    let resolved = unsafe { lib.get::<T>(name) }.map_err(|error| {
-        let label = String::from_utf8_lossy(name);
-        AgentError::new(
-            ErrorCode::AgentUnavailable,
-            format!("Missing symbol {label} in voice library: {error}"),
-        )
-    })?;
-    Ok(*resolved)
 }

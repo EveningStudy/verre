@@ -110,7 +110,7 @@ import { AgentIcon } from "../AgentIcon";
 import { FolderBrowser } from "../FolderBrowser";
 import { CustomAgents } from "./CustomAgents";
 import { SignInMethods } from "../SignIn";
-import { voiceModelDescription, voiceModelLabel, voiceProgressLabel } from "../chat/VoiceButton";
+import { formatVoiceSize, voiceModelDescription, voiceModelLabel, voiceProgressLabel } from "../chat/VoiceButton";
 import { Markdown } from "../chat/Markdown";
 import { limitBarTone, limitTone, rateLimitSource, resetLabel, shortLimitLabel, shownPercent, snapshotAge } from "../chat/RateLimits";
 import { QrCodeSvg } from "../QrCode";
@@ -505,8 +505,33 @@ function AgentRateLimits({ agent }: { agent: AgentInfo }) {
   );
 }
 
-function formatMb(bytes: number) {
-  return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
+const CLEANUP_MODEL_ID = "cleanup-qwen3-4b";
+type CleanupMode = "off" | "clean" | "polish";
+type CleanupProvider = "local" | "endpoint";
+
+function VoiceProgressBar({
+  stage,
+  downloadedBytes,
+  totalBytes,
+  percent,
+}: {
+  stage: string | undefined;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+}) {
+  const t = useT();
+  return (
+    <div className="flex flex-col gap-1.5 px-4 py-3">
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+        <div className="h-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
+      </div>
+      <div className="flex items-center justify-between text-xs tabular-nums text-muted-foreground">
+        <span>{voiceProgressLabel(t, stage)}</span>
+        <span>{totalBytes ? `${formatVoiceSize(downloadedBytes)} / ${formatVoiceSize(totalBytes)}` : `${percent}%`}</span>
+      </div>
+    </div>
+  );
 }
 
 function VoiceSection() {
@@ -523,6 +548,8 @@ function VoiceSection() {
   }, []);
 
   const installing = !!voice?.installing || (!!progress && !progress.done);
+  const installingCleanup = installing && (pendingModel === CLEANUP_MODEL_ID || progress?.stage === "downloading cleanup");
+  const installingAsr = installing && !installingCleanup;
   const percent = progress && progress.totalBytes > 0 ? Math.min(100, Math.round((progress.downloadedBytes / progress.totalBytes) * 100)) : 0;
 
   const saveVoice = async (patch: Partial<VoiceSettings>): Promise<boolean> => {
@@ -536,6 +563,23 @@ function VoiceSection() {
   const models = voice?.models ?? [];
   const busy = remoteClient || installing;
 
+  const cleanupMode: CleanupMode =
+    voice?.cleanupMode === "clean" || voice?.cleanupMode === "polish" || voice?.cleanupMode === "off"
+      ? voice.cleanupMode
+      : settings?.voice.cleanupMode === "clean" || settings?.voice.cleanupMode === "polish" || settings?.voice.cleanupMode === "off"
+        ? settings.voice.cleanupMode
+        : settings?.voice.cleanupUrl
+          ? "clean"
+          : "off";
+  const cleanupProvider: CleanupProvider =
+    voice?.cleanupProvider === "local" || voice?.cleanupProvider === "endpoint"
+      ? voice.cleanupProvider
+      : settings?.voice.cleanupProvider === "local" || settings?.voice.cleanupProvider === "endpoint"
+        ? settings.voice.cleanupProvider
+        : settings?.voice.cleanupUrl
+          ? "endpoint"
+          : "local";
+
   return (
     <section className="flex flex-col gap-6">
       <div>
@@ -543,11 +587,27 @@ function VoiceSection() {
         {remoteClient ? <p className="mb-3 text-xs text-muted-foreground">{t("settings.hostOnly")}</p> : null}
         <SubTitle first>{t("voice.models")}</SubTitle>
         <Group>
+          {voice ? (
+            <Row
+              label={t("voice.acceleration")}
+              hint={
+                voice.acceleratorWarning ? (
+                  <span className="text-warning-foreground">{voice.acceleratorWarning}</span>
+                ) : (
+                  t("voice.accelerationHint")
+                )
+              }
+            >
+              <Badge variant={voice.acceleratorWarning ? "warning" : voice.accelerator !== "cpu" ? "info" : "secondary"}>
+                {t("voice.accelerationAuto", { backend: voice.acceleratorLabel })}
+              </Badge>
+            </Row>
+          ) : null}
           {models.length === 0 ? (
             <Row label={<span className="text-muted-foreground">{voice ? voice.modelName : t("common.loading")}</span>} />
           ) : null}
           {models.map((model) => {
-            const pending = installing && (pendingModel ?? voice?.activeModelId) === model.id;
+            const pending = installingAsr && (pendingModel ?? voice?.activeModelId) === model.id;
             return (
               <Row
                 key={model.id}
@@ -565,7 +625,7 @@ function VoiceSection() {
                 }
                 hint={
                   model.installed
-                    ? `${voiceModelDescription(t, model)} · ${t("voice.diskUsage", { size: formatMb(model.installedBytes) })}`
+                    ? `${voiceModelDescription(t, model)} · ${t("voice.diskUsage", { size: formatVoiceSize(model.installedBytes) })}`
                     : voiceModelDescription(t, model)
                 }
               >
@@ -603,18 +663,13 @@ function VoiceSection() {
               </Row>
             );
           })}
-          {installing ? (
-            <div className="flex flex-col gap-1.5 px-4 py-3">
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                <div className="h-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
-              </div>
-              <div className="flex items-center justify-between text-xs tabular-nums text-muted-foreground">
-                <span>{voiceProgressLabel(t, progress?.stage)}</span>
-                <span>
-                  {progress?.totalBytes ? `${formatMb(progress.downloadedBytes)} / ${formatMb(progress.totalBytes)}` : `${percent}%`}
-                </span>
-              </div>
-            </div>
+          {installingAsr ? (
+            <VoiceProgressBar
+              stage={progress?.stage}
+              downloadedBytes={progress?.downloadedBytes ?? 0}
+              totalBytes={progress?.totalBytes ?? 0}
+              percent={percent}
+            />
           ) : null}
           {voice?.error ? <div className="px-4 py-2.5 text-xs text-destructive-foreground">{voice.error}</div> : null}
         </Group>
@@ -664,36 +719,133 @@ function VoiceSection() {
       <div>
         <SubTitle first>{t("voice.cleanup")}</SubTitle>
         <Group>
-          <Field label={t("voice.cleanupUrl")} hint={t("voice.cleanupUrlHint")}>
-            <CommitText
-              label={t("voice.cleanupUrl")}
-              value={settings?.voice.cleanupUrl ?? ""}
+          <Row label={t("voice.cleanupMode")} hint={t(`voice.cleanupMode.${cleanupMode}.hint`)}>
+            <Segmented
+              label={t("voice.cleanupMode")}
+              value={cleanupMode}
               disabled={!editable}
-              placeholder="http://127.0.0.1:11434/v1/chat/completions"
-              onCommit={(value) => saveVoice({ cleanupUrl: optional(value) })}
+              options={[
+                { value: "off", label: t("voice.cleanupMode.off") },
+                { value: "clean", label: t("voice.cleanupMode.clean") },
+                { value: "polish", label: t("voice.cleanupMode.polish") },
+              ]}
+              onChange={(next) => void saveVoice(next === "off" ? { cleanupMode: "off" } : { cleanupMode: next, cleanupProvider })}
             />
-          </Field>
-          <Field label={t("voice.modelName")}>
-            <CommitText
-              label={t("voice.modelName")}
-              value={settings?.voice.cleanupModel ?? ""}
-              disabled={!editable}
-              placeholder="qwen2.5:3b"
-              onCommit={(value) => saveVoice({ cleanupModel: optional(value) })}
-            />
-          </Field>
-          <Field label={t("voice.cleanupInstructions")}>
-            <CommitText
-              multiline
-              rows={2}
-              label={t("voice.cleanupInstructions")}
-              prose
-              value={settings?.voice.cleanupInstructions ?? ""}
-              disabled={!editable}
-              placeholder={t("voice.cleanupInstructionsPlaceholder")}
-              onCommit={(value) => saveVoice({ cleanupInstructions: optional(value) })}
-            />
-          </Field>
+          </Row>
+          {cleanupMode !== "off" ? (
+            <>
+              <Row label={t("voice.cleanupProvider")}>
+                <Segmented
+                  label={t("voice.cleanupProvider")}
+                  value={cleanupProvider}
+                  disabled={!editable}
+                  options={[
+                    { value: "local", label: t("voice.cleanupProvider.local") },
+                    { value: "endpoint", label: t("voice.cleanupProvider.endpoint") },
+                  ]}
+                  onChange={(next) => void saveVoice({ cleanupProvider: next })}
+                />
+              </Row>
+              {cleanupProvider === "local" ? (
+                <>
+                  <Row
+                    label={
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span>{voice?.cleanupModelName ?? "Qwen3-4B Instruct (Q4_K_M)"}</span>
+                        {voice?.cleanupInstalled ? (
+                          <Badge variant="success">{t("voice.installed")}</Badge>
+                        ) : (
+                          <Badge variant="outline">{t("voice.notInstalled")}</Badge>
+                        )}
+                      </span>
+                    }
+                    hint={
+                      voice?.cleanupSupported === false ? (
+                        <span className="text-warning-foreground">{t("voice.cleanupLocalUnsupported")}</span>
+                      ) : voice?.cleanupInstalled ? (
+                        `${t("voice.cleanupLocalDesc")} · ${t("voice.diskUsage", { size: formatVoiceSize(voice.cleanupInstalledBytes) })}`
+                      ) : voice?.cleanupDownloadBytes ? (
+                        `${t("voice.cleanupLocalDesc")} · ${formatVoiceSize(voice.cleanupDownloadBytes)}`
+                      ) : (
+                        t("voice.cleanupLocalDesc")
+                      )
+                    }
+                  >
+                    {installingCleanup ? (
+                      <Button size="sm" disabled>
+                        <Spinner className="size-3.5" />
+                        {percent}%
+                      </Button>
+                    ) : voice?.cleanupInstalled ? (
+                      <Button
+                        size="sm"
+                        variant="destructive-outline"
+                        disabled={busy}
+                        onClick={() => void actions.uninstallVoice(CLEANUP_MODEL_ID)}
+                      >
+                        <Trash2Icon />
+                        {t("voice.uninstall")}
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="default"
+                        disabled={busy || voice?.cleanupSupported === false}
+                        onClick={() => {
+                          setPendingModel(CLEANUP_MODEL_ID);
+                          void actions.installVoice(CLEANUP_MODEL_ID).finally(() => setPendingModel(null));
+                        }}
+                      >
+                        <DownloadIcon />
+                        {t("voice.download")}
+                      </Button>
+                    )}
+                  </Row>
+                  {installingCleanup ? (
+                    <VoiceProgressBar
+                      stage={progress?.stage}
+                      downloadedBytes={progress?.downloadedBytes ?? 0}
+                      totalBytes={progress?.totalBytes ?? 0}
+                      percent={percent}
+                    />
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <Field label={t("voice.cleanupUrl")} hint={t("voice.cleanupUrlHint")}>
+                    <CommitText
+                      label={t("voice.cleanupUrl")}
+                      value={settings?.voice.cleanupUrl ?? ""}
+                      disabled={!editable}
+                      placeholder="http://127.0.0.1:11434/v1/chat/completions"
+                      onCommit={(value) => saveVoice({ cleanupUrl: optional(value) })}
+                    />
+                  </Field>
+                  <Field label={t("voice.modelName")}>
+                    <CommitText
+                      label={t("voice.modelName")}
+                      value={settings?.voice.cleanupModel ?? ""}
+                      disabled={!editable}
+                      placeholder="qwen3:4b"
+                      onCommit={(value) => saveVoice({ cleanupModel: optional(value) })}
+                    />
+                  </Field>
+                </>
+              )}
+              <Field label={t("voice.cleanupInstructions")}>
+                <CommitText
+                  multiline
+                  rows={2}
+                  label={t("voice.cleanupInstructions")}
+                  prose
+                  value={settings?.voice.cleanupInstructions ?? ""}
+                  disabled={!editable}
+                  placeholder={t("voice.cleanupInstructionsPlaceholder")}
+                  onCommit={(value) => saveVoice({ cleanupInstructions: optional(value) })}
+                />
+              </Field>
+            </>
+          ) : null}
         </Group>
       </div>
       <div>

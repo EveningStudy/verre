@@ -1,15 +1,20 @@
 const TARGET_SAMPLE_RATE = 16_000;
-const PREROLL_CHUNKS = 3;
-const TAIL_KEEP_CHUNKS = 2;
-const TRAILING_SILENCE_MS = 650;
+const PREROLL_CHUNKS = 4; // ~340 ms at 48 kHz / 4096 samples so soft first syllables ("不要") are preserved
+const TAIL_KEEP_CHUNKS = 3; // ~255 ms trailing audio kept after speech
+const TRAILING_SILENCE_MS = 600;
+const NATURAL_PAUSE_MS = 550;
+const PREFERRED_SEGMENT_MS = 7_500;
 const MAX_PAUSE_MS = 1_000;
-const LONG_PAUSE_MS = 1_200;
-const MAX_SEGMENT_MS = 25_000;
-const CUT_WINDOW_MS = 10_000;
+const LONG_PAUSE_MS = 1_100;
+const MAX_SEGMENT_MS = 20_000;
+const CUT_WINDOW_MS = 8_000;
+const OVERLAP_MS = 600;
 
 export interface AudioSegment {
   base64: string;
   durationMs: number;
+  /** True when a forced mid-speech cut carried overlapping boundary audio into the next segment. */
+  overlapped: boolean;
 }
 
 export interface Recording extends AudioSegment {
@@ -34,9 +39,15 @@ interface Chunk {
   quietFor: number;
 }
 
-/** Captures microphone audio as 16 kHz mono 16-bit PCM WAV. An utterance of up to 25 seconds stays
- * whole, because the models transcribe a full sentence more accurately than its fragments; longer
- * recordings are cut at a pause when they reach that limit. */
+export interface EmittedSegment {
+  chunks: Float32Array[];
+  /** True when this segment begins with overlapping audio carried from a forced cut. */
+  overlapped: boolean;
+}
+
+/** Captures microphone audio as 16 kHz mono 16-bit PCM WAV. Natural pauses after ~7.5 seconds
+ * dispatch completed phrases immediately so long dictations finish transcribing before release;
+ * nonstop speech is capped at 20 seconds with boundary overlap to protect words across cuts. */
 export async function startRecording(
   signal: AbortSignal,
   onLevel: (level: number) => void,
@@ -48,8 +59,8 @@ export async function startRecording(
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: {
       channelCount: 1,
-      echoCancellation: true,
-      noiseSuppression: true,
+      echoCancellation: false,
+      noiseSuppression: false,
       autoGainControl: true,
     },
   });
@@ -153,7 +164,7 @@ async function connectRecorder(
     captured += samples.length;
     const segment = segmenter.push(samples);
     onLevel(Math.min(1, segmenter.lastRms * 4.5));
-    if (segment) onSegment(encodeChunks(segment, sampleRate));
+    if (segment) onSegment(encodeChunks(segment.chunks, sampleRate, segment.overlapped));
   });
 
   source.connect(tap.node);
@@ -186,7 +197,9 @@ async function connectRecorder(
       }
       const rest = segmenter.finish();
       return {
-        ...(rest ? encodeChunks(rest, sampleRate) : { base64: "", durationMs: 0 }),
+        ...(rest
+          ? encodeChunks(rest.chunks, sampleRate, rest.overlapped)
+          : { base64: "", durationMs: 0, overlapped: false }),
         capturedMs: Math.round((captured / sampleRate) * 1000),
         heardSpeech: segmenter.heardAnySpeech,
         complete,
@@ -194,8 +207,10 @@ async function connectRecorder(
     },
   };
 }
-/** Splits a microphone stream into utterances. Leading silence and long pauses are shortened so they
- * do not use up the length limit; the rest of the audio is kept unchanged. */
+
+/** Splits a microphone stream into low-latency phrases. Once a phrase reaches ~7.5 seconds, a
+ * natural pause dispatches it immediately for background transcription; nonstop speech hits a
+ * 20-second ceiling and carries ~600 ms of overlap when forced to cut mid-speech. */
 export class Segmenter {
   lastRms = 0;
   private pending: Chunk[] = [];
@@ -209,6 +224,7 @@ export class Segmenter {
   private noiseFloor = 0.008;
   private fallback: Float32Array[] = [];
   private fallbackSamples = 0;
+  private nextOverlapped = false;
   private readonly sampleRate: number;
 
   constructor(sampleRate: number) {
@@ -219,7 +235,7 @@ export class Segmenter {
     return this.everHeardSpeech;
   }
 
-  push(samples: Float32Array): Float32Array[] | undefined {
+  push(samples: Float32Array): EmittedSegment | undefined {
     let sum = 0;
     for (let index = 0; index < samples.length; index += 1) sum += samples[index]! * samples[index]!;
     const rms = Math.sqrt(sum / Math.max(1, samples.length));
@@ -257,7 +273,7 @@ export class Segmenter {
     this.pendingSamples += samples.length;
     this.silentRun = speech ? 0 : this.silentRun + 1;
     const pauseLimit = this.heardSpeech
-      ? Math.max(PREROLL_CHUNKS + TAIL_KEEP_CHUNKS, Math.ceil(this.sampleRate * MAX_PAUSE_MS / 1000 / samples.length))
+      ? Math.max(PREROLL_CHUNKS + TAIL_KEEP_CHUNKS, Math.ceil((this.sampleRate * MAX_PAUSE_MS) / 1000 / samples.length))
       : PREROLL_CHUNKS;
     if (this.silentRun > pauseLimit) {
       const keepHead = pauseLimit - PREROLL_CHUNKS;
@@ -266,26 +282,63 @@ export class Segmenter {
       this.silentRun -= 1;
     }
 
+    // Active natural-pause cut once a phrase has enough context (~7.5 s).
+    if (
+      this.heardSpeech &&
+      !speech &&
+      this.ms(this.pendingSamples) >= PREFERRED_SEGMENT_MS &&
+      this.ms(this.quietFor * samples.length) >= NATURAL_PAUSE_MS &&
+      this.silentRun >= TAIL_KEEP_CHUNKS
+    ) {
+      const cut = Math.max(1, this.pending.length - Math.min(PREROLL_CHUNKS, Math.floor(this.silentRun / 2)));
+      const segment = this.pending.slice(0, cut);
+      const overlapped = this.nextOverlapped;
+      this.nextOverlapped = false;
+      this.reset(this.pending.slice(cut));
+      return segment.some((chunk) => chunk.speech)
+        ? { chunks: segment.map((chunk) => chunk.samples), overlapped }
+        : undefined;
+    }
+
     if (this.ms(this.pendingSamples) < MAX_SEGMENT_MS) return undefined;
-    const cut = this.cutIndex();
+    const { index: cut, forced } = this.cutIndex();
     const segment = this.pending.slice(0, cut);
-    this.reset(this.pending.slice(cut));
-    return segment.some((chunk) => chunk.speech) ? segment.map((chunk) => chunk.samples) : undefined;
+    const overlapped = this.nextOverlapped;
+    let restStart = cut;
+    if (forced) {
+      // Carry ~600 ms of overlap into the next segment so mid-speech cuts do not split a word.
+      let overlapSamples = 0;
+      while (restStart > 0 && this.ms(overlapSamples) < OVERLAP_MS) {
+        restStart -= 1;
+        overlapSamples += this.pending[restStart]!.samples.length;
+      }
+      this.nextOverlapped = restStart < cut;
+    } else {
+      this.nextOverlapped = false;
+    }
+    this.reset(this.pending.slice(restStart));
+    return segment.some((chunk) => chunk.speech)
+      ? { chunks: segment.map((chunk) => chunk.samples), overlapped }
+      : undefined;
   }
 
   /** Returns what is left to transcribe when recording stops. */
-  finish(): Float32Array[] | undefined {
+  finish(): EmittedSegment | undefined {
+    const overlapped = this.nextOverlapped;
+    this.nextOverlapped = false;
     if (!this.everHeardSpeech) {
-      return this.ms(this.fallbackSamples) >= 250 ? this.fallback : undefined;
+      return this.ms(this.fallbackSamples) >= 250 ? { chunks: this.fallback, overlapped: false } : undefined;
     }
     if (!this.heardSpeech) return undefined;
     const trailing = Math.max(0, this.silentRun - TAIL_KEEP_CHUNKS);
-    return this.pending.slice(0, this.pending.length - trailing).map((chunk) => chunk.samples);
+    const slice = this.pending.slice(0, this.pending.length - trailing);
+    if (slice.length === 0) return undefined;
+    return { chunks: slice.map((chunk) => chunk.samples), overlapped };
   }
 
   /** Cuts in the middle of the last long pause after some speech. Without one it takes the longest
    * pause near the end (the later one on ties), and without any pause the quietest chunk there. */
-  private cutIndex(): number {
+  private cutIndex(): { index: number; forced: boolean } {
     let lastLong = -1;
     let spoke = false;
     for (let index = 0, run = 0; index < this.pending.length; index += 1) {
@@ -296,7 +349,7 @@ export class Segmenter {
         lastLong = index - Math.floor(run / 2);
       }
     }
-    if (lastLong > 0) return lastLong;
+    if (lastLong > 0) return { index: lastLong, forced: false };
 
     let windowStart = this.pending.length;
     for (let samples = 0; windowStart > 1 && this.ms(samples) < CUT_WINDOW_MS; ) {
@@ -315,7 +368,10 @@ export class Segmenter {
         best = index - Math.floor(run / 2);
       }
     }
-    return best >= 0 ? best : quietest + 1;
+    if (best >= 0 && this.ms(bestQuiet * this.pending[windowStart]!.samples.length) >= 200) {
+      return { index: best, forced: false };
+    }
+    return { index: Math.min(this.pending.length - 1, quietest + 1), forced: true };
   }
 
   private reset(rest: Chunk[]) {
@@ -332,7 +388,102 @@ export class Segmenter {
   }
 }
 
-function encodeChunks(chunks: Float32Array[], sampleRate: number): AudioSegment {
+const CJK_CHAR = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
+const EDGE_PUNCT = /^[\s,，.。、;；:：!！?？…~～-]+|[\s,，.。、;；:：!！?？…~～-]+$/g;
+
+/** Joins two transcribed segments cleanly. When `overlapped` is true (a forced mid-speech cut
+ * carried ~600 ms of audio into the next segment), removes duplicated suffix/prefix text across
+ * the boundary without altering non-overlapping speech. */
+export function stitchTranscript(existing: string, incoming: string, overlapped: boolean): string {
+  const left = existing.trimEnd();
+  let right = incoming.trimStart();
+  if (!left) return right;
+  if (!right) return left;
+
+  if (overlapped) {
+    right = trimOverlapPrefix(left, right);
+    if (!right) return left;
+  }
+
+  const last = left[left.length - 1]!;
+  const first = right[0]!;
+  const needSpace =
+    (/[A-Za-z0-9.,!?;:]$/.test(last) && /^[A-Za-z0-9]/.test(first)) ||
+    (CJK_CHAR.test(last) && /^[A-Za-z0-9]/.test(first)) ||
+    (/[A-Za-z0-9]$/.test(last) && CJK_CHAR.test(first));
+  return `${left}${needSpace ? " " : ""}${right}`;
+}
+
+function trimOverlapPrefix(left: string, right: string): string {
+  // Build normalized (lowercased, punctuation-stripped) suffix of left and prefix of right while
+  // mapping normalized indices back to original offsets in `right`.
+  const leftTail = left.slice(-40);
+  const leftNorm = leftTail.replace(EDGE_PUNCT, "").replace(/\s+/g, " ").toLowerCase();
+  if (leftNorm.length < 2) return right;
+
+  const rightMap: number[] = [];
+  let rightNorm = "";
+  let inSpace = false;
+  for (let i = 0; i < right.length && rightNorm.length < 40; i += 1) {
+    const ch = right[i]!;
+    if (/\s/.test(ch)) {
+      if (rightNorm.length > 0 && !inSpace) {
+        rightNorm += " ";
+        rightMap.push(i);
+        inSpace = true;
+      }
+      continue;
+    }
+    if (rightNorm.length === 0 && /[,，.。、;；:：!！?？…~～-]/.test(ch)) {
+      continue;
+    }
+    inSpace = false;
+    rightNorm += ch.toLowerCase();
+    rightMap.push(i);
+  }
+  const maxLen = Math.min(28, leftNorm.length, rightNorm.length);
+  for (let len = maxLen; len >= 2; len -= 1) {
+    const candidate = rightNorm.slice(0, len);
+    if (!leftNorm.endsWith(candidate)) continue;
+    // For pure ASCII overlaps, require at least 3 chars and a word boundary so single letters do
+    // not get clipped.
+    const isAscii = /^[\x00-\x7f]+$/.test(candidate);
+    if (isAscii) {
+      if (candidate.trim().length < 3) continue;
+      const nextNorm = rightNorm[len];
+      if (nextNorm && /[a-z0-9]/.test(nextNorm)) continue;
+      const prevIdx = leftNorm.length - len - 1;
+      if (prevIdx >= 0 && /[a-z0-9]/.test(leftNorm[prevIdx]!)) continue;
+    }
+    const lastMatchedIndex = rightMap[len - 1]!;
+    return right.slice(lastMatchedIndex + 1).replace(/^[\s,，、]+/, "");
+  }
+  return right;
+}
+
+const SCRATCH_DIR_NAME = /^\d{4}-\d{2}-\d{2}-.*-[0-9a-f]{6}$/i;
+
+/** Derives short, already-visible local context terms (project folder name and active agent name)
+ * to bias local voice recognition without reading repository contents or conversation history. */
+export function extractContextTerms(cwd?: string | null, agentName?: string | null): string[] {
+  const out: string[] = [];
+  const push = (value?: string | null) => {
+    const trimmed = value?.trim();
+    if (!trimmed || trimmed.length > 48 || /[/\\,=\r\n]/.test(trimmed)) return;
+    if (!out.some((seen) => seen.toLowerCase() === trimmed.toLowerCase())) out.push(trimmed);
+  };
+  if (cwd) {
+    const normalized = cwd.replace(/[\\/]+$/, "");
+    const base = normalized.split(/[\\/]/).pop();
+    if (base && !SCRATCH_DIR_NAME.test(base) && base !== "scratch" && base !== ".verre") {
+      push(base);
+    }
+  }
+  push(agentName);
+  return out;
+}
+
+function encodeChunks(chunks: Float32Array[], sampleRate: number, overlapped: boolean): AudioSegment {
   const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
   const merged = new Float32Array(total);
   let offset = 0;
@@ -341,7 +492,11 @@ function encodeChunks(chunks: Float32Array[], sampleRate: number): AudioSegment 
     offset += chunk.length;
   }
   const wav = encodeWav(downsample(merged, sampleRate, TARGET_SAMPLE_RATE), TARGET_SAMPLE_RATE);
-  return { base64: bytesToBase64(wav), durationMs: Math.round((total / Math.max(1, sampleRate)) * 1000) };
+  return {
+    base64: bytesToBase64(wav),
+    durationMs: Math.round((total / Math.max(1, sampleRate)) * 1000),
+    overlapped,
+  };
 }
 
 function downsample(samples: Float32Array, fromRate: number, toRate: number): Float32Array {

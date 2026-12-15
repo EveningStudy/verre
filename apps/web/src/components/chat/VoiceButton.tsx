@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { VoiceModelInfo } from "~/api/types";
 import { type Translate, useT } from "~/i18n";
-import { type RecordingSession, startRecording } from "~/lib/audioRecorder";
+import { type RecordingSession, startRecording, stitchTranscript } from "~/lib/audioRecorder";
 import { binding, formatShortcut, matchesCommand, releasesShortcut, useBinding } from "~/lib/keyboard";
 import { cn, isMac, overlayOpen } from "~/lib/utils";
 import { actions, useIsLocalDesktop, useStore } from "~/state/store";
@@ -13,11 +13,18 @@ import { Popover, PopoverPopup, PopoverTrigger, Tip } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
 import { composerControlClass } from "./OptionPicker";
 
-function formatMb(bytes: number) {
-  return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
+export interface TranscriptSpan {
+  start: number;
+  text: string;
 }
 
-const KNOWN_MODELS = ["sense-voice", "qwen3-asr", "funasr-nano"] as const;
+export function formatVoiceSize(bytes: number) {
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1000) return `${(mb / 1024).toFixed(1)} GB`;
+  return `${Math.max(1, Math.round(mb))} MB`;
+}
+
+const KNOWN_MODELS = ["mimo-v2.5-asr", "qwen3-asr-1.7b", "qwen3-asr", "funasr-nano", "sense-voice"] as const;
 type KnownModel = (typeof KNOWN_MODELS)[number];
 
 function known(id: string): id is KnownModel {
@@ -30,7 +37,7 @@ export function voiceModelLabel(t: Translate, model: Pick<VoiceModelInfo, "id" |
 
 export function voiceModelDescription(t: Translate, model: Pick<VoiceModelInfo, "id" | "description" | "downloadBytes">) {
   if (known(model.id)) return t(`voice.model.${model.id}.desc`);
-  return [model.description, formatMb(model.downloadBytes)].filter(Boolean).join(" · ");
+  return [model.description, formatVoiceSize(model.downloadBytes)].filter(Boolean).join(" · ");
 }
 
 export function voiceProgressLabel(t: Translate, stage: string | undefined) {
@@ -48,10 +55,12 @@ function formatClock(seconds: number) {
 
 export function VoiceButton({
   disabled,
+  contextTerms,
   onTranscript,
 }: {
   disabled?: boolean;
-  onTranscript: (text: string) => void;
+  contextTerms?: string[];
+  onTranscript: (text: string, previous?: TranscriptSpan) => TranscriptSpan | null;
 }) {
   const t = useT();
   const shortcutLabel = formatShortcut(useBinding("voiceHold"));
@@ -72,8 +81,12 @@ export function VoiceButton({
   const emittedAnyRef = useRef(false);
   const insertedAnyRef = useRef(false);
   const hadErrorRef = useRef(false);
+  const sessionRawRef = useRef("");
+  const sessionSpanRef = useRef<TranscriptSpan | null>(null);
   const skipCleanupRef = useRef<(() => void) | null>(null);
   const holdRef = useRef<{ startedAt: number; pointerId: number | null; shortcut: string } | null>(null);
+  const contextTermsRef = useRef(contextTerms);
+  contextTermsRef.current = contextTerms;
 
   const stopTimer = useCallback(() => {
     if (timerRef.current) {
@@ -101,49 +114,90 @@ export function VoiceButton({
     setInFlight(0);
   }, [releaseRecording]);
 
-  const cleanUp = useCallback(async (sessionId: number, text: string) => {
-    setCleaning(true);
-    const controller = new AbortController();
-    try {
-      const skipped = new Promise<null>((resolve) => {
-        skipCleanupRef.current = () => {
-          controller.abort();
-          resolve(null);
-        };
-      });
-      const request = client()
-        .request("voice.cleanup", { text }, { signal: controller.signal })
-        .catch((error: unknown) => {
-          if (controller.signal.aborted) return null;
-          throw error;
+  const cleanUpUtterance = useCallback(
+    async (sessionId: number, rawText: string) => {
+      setCleaning(true);
+      const controller = new AbortController();
+      try {
+        const skipped = new Promise<null>((resolve) => {
+          skipCleanupRef.current = () => {
+            controller.abort();
+            resolve(null);
+          };
         });
-      const result = await Promise.race([request, skipped]);
-      return result?.text.trim() || text;
-    } catch (error) {
-      if (sessionIdRef.current === sessionId && !controller.signal.aborted) toast.error(errorMessage(error));
-      return text;
-    } finally {
-      skipCleanupRef.current = null;
-      setCleaning(false);
-    }
-  }, []);
+        const terms = contextTermsRef.current;
+        const request = client()
+          .request(
+            "voice.cleanup",
+            terms && terms.length > 0 ? { text: rawText, contextTerms: terms } : { text: rawText },
+            { signal: controller.signal },
+          )
+          .catch((error: unknown) => {
+            if (controller.signal.aborted) return null;
+            throw error;
+          });
+        const result = await Promise.race([request, skipped]);
+        if (!result || sessionIdRef.current !== sessionId) return;
+        if (result.fallbackReason) {
+          toast.info(t("voice.cleanupKeptOriginal"));
+          return;
+        }
+        const polished = result.text.trim();
+        const span = sessionSpanRef.current;
+        if (result.changed && polished && span) {
+          const updated = onTranscript(polished, span);
+          if (updated) {
+            sessionSpanRef.current = updated;
+            toast.info(t("voice.polished"), {
+              label: t("voice.undoPolish"),
+              onClick: () => {
+                onTranscript(rawText, updated);
+              },
+            });
+          }
+        }
+      } catch (error) {
+        if (sessionIdRef.current === sessionId && !controller.signal.aborted) {
+          toast.error(errorMessage(error));
+        }
+      } finally {
+        skipCleanupRef.current = null;
+        setCleaning(false);
+      }
+    },
+    [onTranscript, t],
+  );
 
   const enqueueSegment = useCallback(
-    (sessionId: number, base64: string) => {
+    (sessionId: number, base64: string, overlapped: boolean) => {
       setInFlight((count) => count + 1);
       const task = queueRef.current.then(async () => {
         if (sessionIdRef.current !== sessionId) return;
         try {
-          const result = await client().request("voice.transcribe", { audioBase64: base64 });
+          const terms = contextTermsRef.current;
+          const result = await client().request(
+            "voice.transcribe",
+            terms && terms.length > 0 ? { audioBase64: base64, contextTerms: terms } : { audioBase64: base64 },
+          );
           if (sessionIdRef.current !== sessionId) return;
-          let text = result.text.trim();
-          if (text && useStore.getState().voice?.cleanup) {
-            text = await cleanUp(sessionId, text);
-            if (sessionIdRef.current !== sessionId) return;
-          }
-          if (text) {
+          const piece = result.text.trim();
+          if (piece) {
             insertedAnyRef.current = true;
-            onTranscript(text);
+            const prevRaw = sessionRawRef.current;
+            const nextRaw = stitchTranscript(prevRaw, piece, overlapped);
+            sessionRawRef.current = nextRaw;
+            if (sessionSpanRef.current) {
+              const updated = onTranscript(nextRaw, sessionSpanRef.current);
+              if (updated) {
+                sessionSpanRef.current = updated;
+              } else {
+                // User already edited the draft mid-recording; append only the newly recognised piece.
+                sessionSpanRef.current = onTranscript(piece);
+                sessionRawRef.current = piece;
+              }
+            } else {
+              sessionSpanRef.current = onTranscript(nextRaw);
+            }
           }
         } catch (error) {
           if (sessionIdRef.current !== sessionId) return;
@@ -158,7 +212,7 @@ export function VoiceButton({
       queueRef.current = task;
       return task;
     },
-    [cleanUp, onTranscript],
+    [onTranscript],
   );
 
   const stopAndTranscribe = useCallback(async () => {
@@ -175,10 +229,16 @@ export function VoiceButton({
       if (!recording.complete) toast.info(t("voice.cutShort"));
       // Keep voiced trailing fragments after an earlier cut; only apply the 250ms minimum to whole clips.
       if (recording.base64 && (emittedAnyRef.current || recording.durationMs >= 250)) {
-        enqueueSegment(sessionId, recording.base64);
+        enqueueSegment(sessionId, recording.base64, recording.overlapped);
       }
       await queueRef.current;
-      if (sessionIdRef.current === sessionId && !insertedAnyRef.current && !hadErrorRef.current) {
+      if (sessionIdRef.current !== sessionId) return;
+      const fullRaw = sessionRawRef.current.trim();
+      if (fullRaw && useStore.getState().voice?.cleanup) {
+        await cleanUpUtterance(sessionId, fullRaw);
+        if (sessionIdRef.current !== sessionId) return;
+      }
+      if (!insertedAnyRef.current && !hadErrorRef.current) {
         toast.info(t(recording.capturedMs === 0 ? "voice.noAudio" : recording.heardSpeech ? "voice.empty" : "voice.silent"));
       }
     } catch (error) {
@@ -192,7 +252,7 @@ export function VoiceButton({
         setInFlight(0);
       }
     }
-  }, [enqueueSegment, stopTimer, t]);
+  }, [cleanUpUtterance, enqueueSegment, stopTimer, t]);
 
   const begin = useCallback(async () => {
     if (disabled || phase !== "idle" || requestRef.current) return;
@@ -201,6 +261,8 @@ export function VoiceButton({
     emittedAnyRef.current = false;
     insertedAnyRef.current = false;
     hadErrorRef.current = false;
+    sessionRawRef.current = "";
+    sessionSpanRef.current = null;
     queueRef.current = Promise.resolve();
     setInFlight(0);
 
@@ -215,7 +277,7 @@ export function VoiceButton({
       const session = await startRecording(request.signal, setLevel, (segment) => {
         if (segment.base64 && segment.durationMs >= 250) {
           emittedAnyRef.current = true;
-          enqueueSegment(sessionId, segment.base64);
+          enqueueSegment(sessionId, segment.base64, segment.overlapped);
         }
       });
       if (request.signal.aborted || sessionIdRef.current !== sessionId) {
@@ -404,7 +466,7 @@ export function VoiceButton({
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-medium text-foreground">{t("voice.title")}</span>
             {voice?.downloadBytes ? (
-              <span className="text-xs tabular-nums text-muted-foreground">{formatMb(voice.downloadBytes)}</span>
+              <span className="text-xs tabular-nums text-muted-foreground">{formatVoiceSize(voice.downloadBytes)}</span>
             ) : null}
           </div>
           <div className="text-xs text-muted-foreground">{activeModel ? voiceModelLabel(t, activeModel) : (voice?.modelName ?? "")}</div>

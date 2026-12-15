@@ -1291,6 +1291,8 @@ export const settings: Settings = {
     removeFillers: false,
     endpointUrl: null,
     endpointModel: null,
+    cleanupMode: null,
+    cleanupProvider: null,
     cleanupUrl: null,
     cleanupModel: null,
     cleanupInstructions: null,

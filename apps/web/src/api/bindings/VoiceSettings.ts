@@ -30,6 +30,16 @@ endpointUrl: string | null,
  */
 endpointModel: string | null, 
 /**
+ * Optional transcript polishing mode (`off`, `clean`, `polish`). None keeps legacy behaviour
+ * (`clean` when `cleanup_url` is set, otherwise `off`).
+ */
+cleanupMode: string | null, 
+/**
+ * Transcript polishing backend (`local` built-in GGUF model, or `endpoint`). None defaults to
+ * `endpoint` when `cleanup_url` is set, otherwise `local`.
+ */
+cleanupProvider: string | null, 
+/**
  * Optional local OpenAI-compatible `/v1/chat/completions` URL that tidies transcripts.
  */
 cleanupUrl: string | null, 

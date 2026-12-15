@@ -1070,6 +1070,12 @@ pub struct VoiceSettings {
     pub endpoint_url: Option<String>,
     /// Optional model name sent to `endpoint_url`.
     pub endpoint_model: Option<String>,
+    /// Optional transcript polishing mode (`off`, `clean`, `polish`). None keeps legacy behaviour
+    /// (`clean` when `cleanup_url` is set, otherwise `off`).
+    pub cleanup_mode: Option<String>,
+    /// Transcript polishing backend (`local` built-in GGUF model, or `endpoint`). None defaults to
+    /// `endpoint` when `cleanup_url` is set, otherwise `local`.
+    pub cleanup_provider: Option<String>,
     /// Optional local OpenAI-compatible `/v1/chat/completions` URL that tidies transcripts.
     pub cleanup_url: Option<String>,
     /// Model name sent to `cleanup_url`.
@@ -1092,6 +1098,8 @@ impl Default for VoiceSettings {
             remove_fillers: false,
             endpoint_url: None,
             endpoint_model: None,
+            cleanup_mode: None,
+            cleanup_provider: None,
             cleanup_url: None,
             cleanup_model: None,
             cleanup_instructions: None,
@@ -1114,6 +1122,8 @@ pub struct VoiceModelInfo {
     pub installed_bytes: u64,
     pub active: bool,
     pub native_punctuation: bool,
+    /// Uses native GPU acceleration (CUDA, Metal, or Vulkan) when available.
+    pub gpu_accelerated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1136,8 +1146,27 @@ pub struct VoiceStatus {
     pub models: Vec<VoiceModelInfo>,
     /// The active engine accepts `VoiceSettings.language`; otherwise it always detects the language.
     pub language_hint: bool,
-    /// Transcripts go through `voice.cleanup` before they are inserted.
+    /// Transcripts go through `voice.cleanup` after dictation completes.
     pub cleanup: bool,
+    /// Detected or active hardware accelerator (`cuda`, `metal`, `vulkan`, `cpu`).
+    pub accelerator: String,
+    /// Human-readable hardware acceleration label (e.g. `NVIDIA CUDA`, `Apple Metal`, `Vulkan`, `CPU`).
+    pub accelerator_label: String,
+    /// Present when GPU initialization failed and inference fell back to CPU.
+    pub accelerator_warning: Option<String>,
+    /// Effective transcript polishing mode (`off`, `clean`, `polish`).
+    pub cleanup_mode: String,
+    /// Effective transcript polishing provider (`local`, `endpoint`).
+    pub cleanup_provider: String,
+    /// Whether the built-in offline polishing model is supported on this platform.
+    pub cleanup_supported: bool,
+    /// Whether the built-in offline polishing model and runtime are installed.
+    pub cleanup_installed: bool,
+    #[ts(type = "number")]
+    pub cleanup_download_bytes: u64,
+    #[ts(type = "number")]
+    pub cleanup_installed_bytes: u64,
+    pub cleanup_model_name: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1155,6 +1184,9 @@ pub struct VoiceTranscribeParams {
     pub audio_base64: String,
     /// Optional language hint (`auto`, `zh`, `en`, `ja`, `ko`, `yue`).
     pub language: Option<String>,
+    /// Optional visible context terms (such as current project and agent name) to bias recognition.
+    #[serde(default)]
+    pub context_terms: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1168,9 +1200,15 @@ pub struct VoiceTranscribeResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[ts(export, optional_fields)]
 pub struct VoiceCleanupParams {
     pub text: String,
+    /// Optional visible context terms (such as current project and agent name).
+    #[serde(default)]
+    pub context_terms: Option<Vec<String>>,
+    /// Optional mode override (`clean` or `polish`).
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1178,6 +1216,13 @@ pub struct VoiceCleanupParams {
 #[ts(export)]
 pub struct VoiceCleanupResult {
     pub text: String,
+    /// True when polishing produced a safety-verified edit different from the input.
+    #[serde(default)]
+    pub changed: bool,
+    /// Present when safety checks kept the original transcript instead of an unsafe rewrite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fallback_reason: Option<String>,
 }
 
 // --- storage -----------------------------------------------------------------------------------

@@ -5743,6 +5743,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "bzip2-rs",
+ "flate2",
  "futures-util",
  "getrandom 0.3.4",
  "humantime",
@@ -5774,6 +5775,7 @@ dependencies = [
  "verre-store-antigravity",
  "windows-sys 0.61.2",
  "winreg 0.55.0",
+ "zip",
  "zstd",
 ]
 
@@ -6803,6 +6805,7 @@ checksum = "2d8dbe089cf6b0448b78f5fc50139ab5aaa40d08ac07cdc1baf2c13add35fcce"
 dependencies = [
  "constant_time_eq",
  "crc32fast",
+ "flate2",
  "getrandom 0.4.3",
  "indexmap 2.14.2",
  "libc",

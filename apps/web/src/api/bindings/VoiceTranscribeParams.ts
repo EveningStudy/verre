@@ -8,4 +8,8 @@ audioBase64: string,
 /**
  * Optional language hint (`auto`, `zh`, `en`, `ja`, `ko`, `yue`).
  */
-language?: string, };
+language?: string, 
+/**
+ * Optional visible context terms (such as current project and agent name) to bias recognition.
+ */
+contextTerms?: Array<string>, };

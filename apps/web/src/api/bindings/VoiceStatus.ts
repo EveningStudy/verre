@@ -11,6 +11,34 @@ mode: string, modelName: string, downloadBytes: number, installedBytes: number, 
  */
 languageHint: boolean, 
 /**
- * Transcripts go through `voice.cleanup` before they are inserted.
+ * Transcripts go through `voice.cleanup` after dictation completes.
  */
-cleanup: boolean, };
+cleanup: boolean, 
+/**
+ * Detected or active hardware accelerator (`cuda`, `metal`, `vulkan`, `cpu`).
+ */
+accelerator: string, 
+/**
+ * Human-readable hardware acceleration label (e.g. `NVIDIA CUDA`, `Apple Metal`, `Vulkan`, `CPU`).
+ */
+acceleratorLabel: string, 
+/**
+ * Present when GPU initialization failed and inference fell back to CPU.
+ */
+acceleratorWarning: string | null, 
+/**
+ * Effective transcript polishing mode (`off`, `clean`, `polish`).
+ */
+cleanupMode: string, 
+/**
+ * Effective transcript polishing provider (`local`, `endpoint`).
+ */
+cleanupProvider: string, 
+/**
+ * Whether the built-in offline polishing model is supported on this platform.
+ */
+cleanupSupported: boolean, 
+/**
+ * Whether the built-in offline polishing model and runtime are installed.
+ */
+cleanupInstalled: boolean, cleanupDownloadBytes: number, cleanupInstalledBytes: number, cleanupModelName: string, };

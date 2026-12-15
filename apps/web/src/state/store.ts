@@ -2238,7 +2238,9 @@ export const actions = {
     try {
       const voice = await client().request("voice.install", modelId ? { modelId } : {});
       set({ voice, voiceProgress: null });
-      if (modelId && voice.activeModelId !== modelId) await actions.useVoiceModel(modelId);
+      if (modelId && modelId !== "cleanup-qwen3-4b" && voice.activeModelId !== modelId) {
+        await actions.useVoiceModel(modelId);
+      }
       return true;
     } catch (error) {
       set({ voiceProgress: null });

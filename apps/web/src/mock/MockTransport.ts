@@ -60,10 +60,15 @@ const MOCK_NEW_FILE = `export function ChangesPanel() {
 
 type Run = { cancelled: boolean; resolveRequest?: (optionId: string) => void };
 
+const MOCK_CLEANUP_MODEL_ID = "cleanup-qwen3-4b";
+const MOCK_CLEANUP_DOWNLOAD_BYTES = 2_497_281_120;
+
 const MOCK_VOICE_MODELS: Omit<VoiceModelInfo, "installed" | "installedBytes" | "active">[] = [
-  { id: "sense-voice", name: "SenseVoice-Small + Punctuation", description: "", downloadBytes: 227_720_639, nativePunctuation: false },
-  { id: "qwen3-asr", name: "Qwen3-ASR 0.6B (int8)", description: "", downloadBytes: 878_702_423, nativePunctuation: true },
-  { id: "funasr-nano", name: "Fun-ASR-Nano (int8)", description: "", downloadBytes: 841_730_611, nativePunctuation: true },
+  { id: "mimo-v2.5-asr", name: "MiMo-V2.5-ASR (Q4_K)", description: "", downloadBytes: 4_913_583_488, nativePunctuation: true, gpuAccelerated: true },
+  { id: "qwen3-asr-1.7b", name: "Qwen3-ASR 1.7B (Q5_K)", description: "", downloadBytes: 1_744_867_200, nativePunctuation: true, gpuAccelerated: true },
+  { id: "qwen3-asr", name: "Qwen3-ASR 0.6B (int8)", description: "", downloadBytes: 878_702_423, nativePunctuation: true, gpuAccelerated: false },
+  { id: "funasr-nano", name: "Fun-ASR-Nano (int8)", description: "", downloadBytes: 841_730_611, nativePunctuation: true, gpuAccelerated: false },
+  { id: "sense-voice", name: "SenseVoice-Small + Punctuation", description: "", downloadBytes: 227_720_639, nativePunctuation: false, gpuAccelerated: false },
 ];
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -415,6 +420,12 @@ export class MockTransport implements Transport {
     }));
     const active = models.find((model) => model.active) ?? models[0]!;
     const endpoint = !!this.settings.voice.endpointUrl;
+    const cleanupMode = this.settings.voice.cleanupMode ?? (this.settings.voice.cleanupUrl ? "clean" : "off");
+    const cleanupProvider = this.settings.voice.cleanupProvider ?? (this.settings.voice.cleanupUrl ? "endpoint" : "local");
+    const cleanupInstalled = this.voiceInstalled.has(MOCK_CLEANUP_MODEL_ID);
+    const cleanupInstalledBytes = cleanupInstalled ? MOCK_CLEANUP_DOWNLOAD_BYTES : 0;
+    const cleanupReady =
+      cleanupMode !== "off" && (cleanupProvider === "local" ? cleanupInstalled : !!this.settings.voice.cleanupUrl);
     return {
       supported: true,
       installed: active.installed,
@@ -423,12 +434,22 @@ export class MockTransport implements Transport {
       mode: endpoint ? "endpoint" : active.installed ? "local" : "uninstalled",
       modelName: active.name,
       downloadBytes: active.downloadBytes,
-      installedBytes: models.reduce((sum, model) => sum + model.installedBytes, 0),
+      installedBytes: models.reduce((sum, model) => sum + model.installedBytes, 0) + cleanupInstalledBytes,
       error: null,
       activeModelId,
       models,
       languageHint: !!this.settings.voice.endpointUrl || activeModelId !== "qwen3-asr",
-      cleanup: !!this.settings.voice.cleanupUrl,
+      cleanup: cleanupReady,
+      accelerator: "cuda",
+      acceleratorLabel: "NVIDIA CUDA",
+      acceleratorWarning: null,
+      cleanupMode,
+      cleanupProvider,
+      cleanupSupported: true,
+      cleanupInstalled,
+      cleanupDownloadBytes: MOCK_CLEANUP_DOWNLOAD_BYTES,
+      cleanupInstalledBytes,
+      cleanupModelName: "Qwen3-4B Instruct (Q4_K_M)",
     };
   }
 
@@ -1022,7 +1043,7 @@ export class MockTransport implements Transport {
       return this.voiceStatus();
     },
     "voice.transcribe": () => ({ text: "Mock voice transcript", durationMs: 120 }),
-    "voice.cleanup": (params) => ({ text: params.text }),
+    "voice.cleanup": (params) => ({ text: params.text, changed: false }),
     "voice.warmup": () => ({}),
     "storage.status": () => this.storageStatus(),
     "storage.set": (params) => this.setStorage(params),

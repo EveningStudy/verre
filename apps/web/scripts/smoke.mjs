@@ -833,6 +833,8 @@ try {
 
   await click('button[aria-label="Settings"]');
   await click("button", "Voice");
+  await click('button[role="radio"]', "Light fix");
+  await click('button[role="radio"]', "Custom endpoint");
   await click('input[placeholder*="/v1/chat/completions"]');
   await send("Input.insertText", { text: `http://127.0.0.1:${voiceServer.address().port}/v1/chat/completions` });
   await press("Tab", 9);
