@@ -71,9 +71,14 @@ for line in sys.stdin:
     if "id" not in request:
         continue
     results = {
-        "initialize": {"protocolVersion": 1, "agentCapabilities": {}, "authMethods": []},
+        "initialize": {
+            "protocolVersion": 1,
+            "agentCapabilities": {"sessionCapabilities": {"delete": {}}},
+            "authMethods": [],
+        },
         "session/new": {"sessionId": "package-smoke"},
         "session/close": {},
+        "session/delete": {},
     }
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"],
                       "result": results[request["method"]]}), flush=True)
