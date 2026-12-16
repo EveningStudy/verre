@@ -65,7 +65,10 @@ fn main() {
     std::env::set_var("USERPROFILE", path);
     std::env::remove_var("VERRE_HOME");
     std::env::remove_var("VERRE_WEB_DIR");
-    std::env::set_var("VERRE_TEST_LAN_ADDRESS", "127.0.0.1");
+    std::env::set_var(
+        "VERRE_TEST_LAN_ADDRESS",
+        "Wi-Fi=127.0.0.1,Tailscale=100.122.170.93",
+    );
     let cwd = path.join("workspace");
     fs::create_dir_all(&cwd).unwrap();
     fs::write(cwd.join(".gitignore"), "ignored.rs\n").unwrap();
@@ -1938,11 +1941,45 @@ async fn exercise_lan(addr: SocketAddr, desktop: &mut Client, home: &Path, marke
             .await["error"]["code"],
         "bad_request"
     );
+    assert_eq!(
+        desktop
+            .request(
+                "remote.set",
+                json!({"enabled": true, "tailscaleServe": true, "lanAddress": "127.0.0.1"})
+            )
+            .await["error"]["code"],
+        "bad_request"
+    );
+    for rejected in ["0.0.0.0", "8.8.8.8", "192.168.99.99", "not-an-ip"] {
+        assert_eq!(
+            desktop
+                .request(
+                    "remote.set",
+                    json!({"enabled": true, "lan": true, "lanAddress": rejected})
+                )
+                .await["error"]["code"],
+            "bad_request",
+            "{rejected}"
+        );
+    }
+    let before_lan = desktop.call("remote.status", json!({})).await;
+    assert_eq!(
+        before_lan["lanInterfaces"],
+        json!([
+            {"name": "Wi-Fi", "address": "127.0.0.1"},
+            {"name": "Tailscale", "address": "100.122.170.93"},
+        ])
+    );
     let status = desktop
-        .call("remote.set", json!({"enabled": true, "lan": true}))
+        .call(
+            "remote.set",
+            json!({"enabled": true, "lan": true, "lanAddress": "127.0.0.1"}),
+        )
         .await;
     assert_eq!(status["enabled"], true);
     assert_eq!(remembered()["lan"], true);
+    assert!(remembered()["lanAddress"].is_null());
+    assert_eq!(saved()["lanAddress"], "127.0.0.1");
     let origin = status["lanUrl"].as_str().unwrap().to_owned();
     let lan: SocketAddr = origin.trim_start_matches("http://").parse().unwrap();
     assert_ne!(lan, addr);
@@ -2022,9 +2059,12 @@ async fn exercise_lan(addr: SocketAddr, desktop: &mut Client, home: &Path, marke
     assert_eq!(kept["lanUrl"], origin.as_str());
     assert!(kept["tailscale"]["serveUrl"].is_null());
     assert_eq!(remembered()["lan"], true);
+    let phone_remote = phone.call("remote.status", json!({})).await;
+    assert_eq!(phone_remote["enabled"], true);
     assert_eq!(
-        phone.call("remote.status", json!({})).await["enabled"],
-        true
+        phone_remote["lanInterfaces"],
+        json!([]),
+        "Host network interfaces must not be exposed to remote clients"
     );
 
     let proxy = "https://lan-proxy.example.test";

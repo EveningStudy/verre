@@ -1,4 +1,10 @@
-use std::{env, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    env,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use serde_json::Value;
 use verre_agent_api::{
@@ -14,6 +20,11 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const FLAGS: &[&str] = &["serve", "--https=8443"];
 
 pub(super) struct Tailscale(PathBuf);
+
+pub(super) struct TailscaleProbe {
+    pub(super) status: TailscaleStatus,
+    pub(super) ipv4s: Vec<Ipv4Addr>,
+}
 
 impl Tailscale {
     pub(super) fn find() -> Option<Self> {
@@ -36,7 +47,7 @@ impl Tailscale {
             .map(Self)
     }
 
-    pub(super) async fn status(&self) -> TailscaleStatus {
+    pub(super) async fn status(&self) -> TailscaleProbe {
         let info = self.json(&["status", "--json"]).await.unwrap_or_default();
         let dns_name = info["Self"]["DNSName"]
             .as_str()
@@ -50,16 +61,25 @@ impl Tailscale {
                                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
                     })
             });
+        let running = info["BackendState"] == "Running";
         let https_ready = info["CurrentTailnet"]["MagicDNSEnabled"] == true
             && info["CertDomains"]
                 .as_array()
                 .is_some_and(|domains| !domains.is_empty());
-        TailscaleStatus {
-            installed: true,
-            running: info["BackendState"] == "Running",
-            dns_name,
-            https_ready,
-            serve_url: None,
+        let ipv4s = if running {
+            parse_ipv4s(&info)
+        } else {
+            Vec::new()
+        };
+        TailscaleProbe {
+            status: TailscaleStatus {
+                installed: true,
+                running,
+                dns_name,
+                https_ready,
+                serve_url: None,
+            },
+            ipv4s,
         }
     }
 
@@ -151,4 +171,22 @@ fn forwards(config: &Value, authority: &str, target: &str) -> bool {
                 .as_str()
                 .is_some_and(|url| url.trim_end_matches('/') == target)
     })
+}
+
+fn parse_ipv4s(info: &Value) -> Vec<Ipv4Addr> {
+    let list = info["Self"]["TailscaleIPs"]
+        .as_array()
+        .or_else(|| info["TailscaleIPs"].as_array());
+    let mut ips = Vec::new();
+    for entry in list.into_iter().flatten() {
+        let Some(raw) = entry.as_str() else {
+            continue;
+        };
+        if let Ok(IpAddr::V4(ip)) = raw.parse::<IpAddr>() {
+            if !ips.contains(&ip) {
+                ips.push(ip);
+            }
+        }
+    }
+    ips
 }

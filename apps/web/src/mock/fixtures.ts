@@ -1304,6 +1304,11 @@ export const remote: RemoteStatus = {
   port: 47600,
   externalUrl: null,
   lanUrl: null,
+  lanInterfaces: [
+    { name: "Wi-Fi", address: "192.168.1.23" },
+    { name: "Tailscale", address: "100.100.42.8" },
+    { name: "ZeroTier", address: "10.147.17.5" },
+  ],
   resumeError: null,
   pairingExpiresAt: null,
   tailscale: { installed: true, running: true, dnsName: "verre.example.ts.net", httpsReady: true, serveUrl: "https://verre.example.ts.net:8443" },

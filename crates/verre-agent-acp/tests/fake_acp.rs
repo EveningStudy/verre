@@ -8,7 +8,7 @@ use std::{
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
-use verre_agent_acp::{AcpAgent, QuotaCommand, SpawnSpec};
+use verre_agent_acp::{AcpAgent, QuotaCommand, RuntimeScope, SpawnSpec};
 use verre_agent_api::{Agent, SessionEvent, StartRequest};
 use verre_proto::{
     rpc::ErrorCode, AuthState, ContentBlock, ItemKind, RequestBody, RequestResolution, StopReason,
@@ -301,12 +301,21 @@ fn fake(scenario: &str) {
                 }
                 assert!(params.as_object().is_some());
                 let cwd = env::current_dir().unwrap();
-                let session = if scenario == "kiro-history" {
-                    "sess_fixture"
+                if scenario == "workspace-echo" {
+                    let pid = std::process::id();
+                    if params["cursor"].as_str() == Some("page-2") {
+                        json!({"sessions":[{"sessionId":format!("stored-{pid}-p2"),"cwd":cwd,"title":"Saved 2","updatedAt":"2026-11-23T00:00:00.200Z"}]})
+                    } else {
+                        json!({"sessions":[{"sessionId":format!("stored-{pid}-p1"),"cwd":cwd,"title":"Saved 1","updatedAt":"2026-11-23T00:00:00.250Z"}],"nextCursor":"page-2"})
+                    }
                 } else {
-                    "stored"
-                };
-                json!({"sessions":[{"sessionId":session,"cwd":cwd,"title":"Saved","updatedAt":"2026-11-23T00:00:00.250Z"}]})
+                    let session = if scenario == "kiro-history" {
+                        "sess_fixture"
+                    } else {
+                        "stored"
+                    };
+                    json!({"sessions":[{"sessionId":session,"cwd":cwd,"title":"Saved","updatedAt":"2026-11-23T00:00:00.250Z"}]})
+                }
             }
             Some("session/load" | "session/resume") => {
                 if scenario == "unknown-session" {
@@ -356,12 +365,23 @@ fn fake(scenario: &str) {
                 }
                 let session = if scenario == "kiro-history" {
                     "sess_fixture"
+                } else if scenario == "workspace-echo" {
+                    params["sessionId"].as_str().unwrap()
                 } else {
                     "stored"
                 };
                 assert_eq!(params["sessionId"], session);
                 assert_eq!(params["mcpServers"], json!([]));
-                if message["method"] == "session/load" {
+                if scenario == "workspace-echo" && message["method"] == "session/load" {
+                    let reply = format!(
+                        "pid={}|cwd={}",
+                        std::process::id(),
+                        env::current_dir().unwrap().display()
+                    );
+                    chunk(&params["sessionId"], "agent_message_chunk", &reply);
+                    output(json!({"id":id,"result":{"configOptions":config}}));
+                    continue;
+                } else if message["method"] == "session/load" {
                     if scenario == "replay-boundaries" {
                         for line in include_str!("fixtures/acp_replay.jsonl").lines() {
                             output(serde_json::from_str(line).unwrap());
@@ -610,6 +630,14 @@ fn fake(scenario: &str) {
                     }
                     "hello-pi" if scenario == "startup-banner" => {
                         chunk(session, "agent_message_chunk", "Real pi answer.");
+                    }
+                    "where" if scenario == "workspace-echo" => {
+                        let reply = format!(
+                            "pid={}|cwd={}",
+                            std::process::id(),
+                            env::current_dir().unwrap().display()
+                        );
+                        chunk(session, "agent_message_chunk", &reply);
                     }
                     other => panic!("unexpected or modified user input {other:?}"),
                 }
@@ -1865,5 +1893,164 @@ async fn suites() {
     banner_session.detach().await;
     banner_agent.shutdown().await;
 
+    per_workspace_runtime_isolation().await;
+
     println!("ACP fake-agent suites passed");
+}
+
+async fn per_workspace_runtime_isolation() {
+    let root = tempfile::tempdir().unwrap();
+    let dir_a = root.path().join("project-a");
+    let dir_b = root.path().join("project-b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+
+    let mut spec = SpawnSpec::new(env::current_exe().unwrap());
+    spec.args = vec!["--agent".into(), "workspace-echo".into()];
+    let agent = AcpAgent::new("codebuddy", "CodeBuddy", spec)
+        .with_runtime_scope(RuntimeScope::PerWorkspace);
+
+    // Probing info() before starting any session must not pin later workspace sessions to the probe cwd.
+    let info = agent.info().await;
+    assert!(info.installed && info.error.is_none());
+
+    let extract = |events: &[SessionEvent]| -> (String, std::path::PathBuf) {
+        let text = events
+            .iter()
+            .find_map(|event| match event {
+                SessionEvent::Item(item) => match &item.kind {
+                    ItemKind::AgentMessage {
+                        text,
+                        streaming: false,
+                    } => Some(text.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .unwrap();
+        let (pid, cwd) = text.split_once("|cwd=").unwrap();
+        (
+            pid.strip_prefix("pid=").unwrap().to_owned(),
+            std::fs::canonicalize(cwd).unwrap(),
+        )
+    };
+
+    let (sink_a1, mut events_a1) = mpsc::unbounded_channel();
+    let session_a1 = agent
+        .start(
+            StartRequest {
+                cwd: dir_a.clone(),
+                content: vec![text("where")],
+                options: BTreeMap::new(),
+            },
+            sink_a1,
+        )
+        .await
+        .unwrap();
+    let (_, seen_a1) = until_end(&mut events_a1).await;
+    let (pid_a1, cwd_a1) = extract(&seen_a1);
+    assert_eq!(cwd_a1, std::fs::canonicalize(&dir_a).unwrap());
+
+    let (sink_b1, mut events_b1) = mpsc::unbounded_channel();
+    let session_b1 = agent
+        .start(
+            StartRequest {
+                cwd: dir_b.clone(),
+                content: vec![text("where")],
+                options: BTreeMap::new(),
+            },
+            sink_b1,
+        )
+        .await
+        .unwrap();
+    let (_, seen_b1) = until_end(&mut events_b1).await;
+    let (pid_b1, cwd_b1) = extract(&seen_b1);
+    assert_eq!(cwd_b1, std::fs::canonicalize(&dir_b).unwrap());
+    assert_ne!(
+        pid_a1, pid_b1,
+        "Different workspaces must run in isolated ACP processes"
+    );
+
+    // A second session in project-a reuses project-a's process rather than spawning a duplicate.
+    let (sink_a2, mut events_a2) = mpsc::unbounded_channel();
+    let session_a2 = agent
+        .start(
+            StartRequest {
+                cwd: dir_a.clone(),
+                content: vec![text("where")],
+                options: BTreeMap::new(),
+            },
+            sink_a2,
+        )
+        .await
+        .unwrap();
+    let (_, seen_a2) = until_end(&mut events_a2).await;
+    let (pid_a2, cwd_a2) = extract(&seen_a2);
+    assert_eq!(pid_a2, pid_a1);
+    assert_eq!(cwd_a2, cwd_a1);
+
+    // PerWorkspace must refuse missing cwd instead of falling back to Verre's process directory.
+    assert_eq!(
+        agent
+            .prepare_options(None, &BTreeMap::new())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::BadRequest
+    );
+    let (sink_missing, _) = mpsc::unbounded_channel();
+    assert_eq!(
+        agent
+            .attach("unknown-session", None, sink_missing)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::BadRequest
+    );
+
+    // Listing merges all pages from live workspace runtimes and stays non-authoritative so other projects' history is never pruned.
+    let listed = agent.list(None).await.unwrap();
+    assert!(listed.incomplete);
+    for expected in [
+        format!("stored-{pid_a1}-p1"),
+        format!("stored-{pid_a1}-p2"),
+        format!("stored-{pid_b1}-p1"),
+        format!("stored-{pid_b1}-p2"),
+    ] {
+        assert!(
+            listed
+                .sessions
+                .iter()
+                .any(|record| record.native_id == expected),
+            "missing paginated session {expected}"
+        );
+    }
+
+    // Reading and attaching a session in project-b targets project-b's process.
+    let b_stored = format!("stored-{pid_b1}-p1");
+    let replay = agent.read(&b_stored, Some(&dir_b)).await.unwrap();
+    assert!(replay.items.iter().any(|item| match &item.kind {
+        ItemKind::AgentMessage { text, .. } => text.starts_with(&format!("pid={pid_b1}|")),
+        _ => false,
+    }));
+
+    let (sink_attach, mut events_attach) = mpsc::unbounded_channel();
+    let attached = agent
+        .attach(&b_stored, Some(&dir_b), sink_attach)
+        .await
+        .unwrap();
+    attached.send(vec![text("where")]).await.unwrap();
+    let (_, seen_attach) = until_end(&mut events_attach).await;
+    let (pid_attach, cwd_attach) = extract(&seen_attach);
+    assert_eq!(pid_attach, pid_b1);
+    assert_eq!(cwd_attach, cwd_b1);
+
+    attached.detach().await;
+    session_a1.detach().await;
+    session_a2.detach().await;
+    session_b1.detach().await;
+    assert!(agent.runtime_running());
+    agent.shutdown().await;
+    assert!(!agent.runtime_running());
 }

@@ -36,15 +36,36 @@ use mapping::{array, string};
 use session::AcpSession;
 use wire::{agent_error, session_error, Connection};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RuntimeScope {
+    /// One shared ACP process serves every workspace (default for multi-session daemons).
+    #[default]
+    Shared,
+    /// One ACP process per workspace directory, launched with that directory as its OS cwd.
+    PerWorkspace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum RuntimeKey {
+    Shared,
+    /// Non-workspace control/probe process used in `PerWorkspace` mode (`info`, `authenticate`, `list`).
+    Control,
+    /// Dedicated process launched in a specific workspace directory.
+    Workspace(PathBuf),
+}
+
+type RuntimeSlot = Arc<AsyncMutex<Option<Arc<Runtime>>>>;
+
 pub struct AcpAgent {
     id: String,
     name: String,
     spec: SpawnSpec,
+    runtime_scope: RuntimeScope,
     steering: bool,
     version: OnceCell<Option<String>>,
-    runtime: AsyncMutex<Option<Arc<Runtime>>>,
+    runtimes: Mutex<HashMap<RuntimeKey, RuntimeSlot>>,
     directories: Mutex<HashMap<String, PathBuf>>,
-    connection: Mutex<Weak<Connection>>,
+    connections: Mutex<Vec<Weak<Connection>>>,
     /// Whether the last runtime that started can load or resume sessions; kept after it exits.
     resumes: Mutex<Option<bool>>,
     /// Whether the last runtime that started advertises `session/delete`; kept after it exits.
@@ -67,9 +88,13 @@ struct Runtime {
     prepared: Mutex<Option<(Instant, Arc<AcpSession>)>>,
     auth_probe: OnceCell<()>,
     unused: Option<Arc<Mutex<Vec<String>>>>,
+    last_used: Mutex<Instant>,
 }
 
 const PREPARED_TTL: Duration = Duration::from_secs(60);
+/// Idle grace period before an unused per-workspace ACP process (or a redundant control
+/// process while workspace processes are active) is released.
+const PER_WORKSPACE_IDLE: Duration = Duration::from_secs(60);
 /// Quota changes with each turn; reading it at most this often keeps the agent's command cheap.
 pub(crate) const QUOTA_MAX_AGE: Duration = Duration::from_secs(30);
 const KIRO_PERMISSIONS: &str = "permissionPreset";
@@ -101,10 +126,11 @@ impl AcpAgent {
             id,
             name: name.into(),
             spec,
+            runtime_scope: RuntimeScope::Shared,
             version: OnceCell::new(),
-            runtime: AsyncMutex::new(None),
+            runtimes: Mutex::new(HashMap::new()),
             directories: Mutex::new(HashMap::new()),
-            connection: Mutex::new(Weak::new()),
+            connections: Mutex::new(Vec::new()),
             resumes: Mutex::new(None),
             deletes: Mutex::new(None),
             refused: Mutex::default(),
@@ -113,6 +139,11 @@ impl AcpAgent {
             resume_command: None,
             unused: Arc::default(),
         }
+    }
+
+    pub fn with_runtime_scope(mut self, scope: RuntimeScope) -> Self {
+        self.runtime_scope = scope;
+        self
     }
 
     pub fn antigravity() -> Self {
@@ -180,25 +211,63 @@ impl AcpAgent {
     }
 
     pub async fn wire_log(&self) -> Option<Arc<WireLog>> {
-        self.runtime
-            .lock()
-            .await
-            .as_ref()
-            .map(|runtime| runtime.connection.log())
+        let connections = self.connections.lock().unwrap();
+        connections
+            .iter()
+            .rev()
+            .filter_map(Weak::upgrade)
+            .find(|connection| connection.alive())
+            .map(|connection| connection.log())
+    }
+
+    fn runtime_key(&self, cwd: Option<&Path>) -> RuntimeKey {
+        match self.runtime_scope {
+            RuntimeScope::Shared => RuntimeKey::Shared,
+            RuntimeScope::PerWorkspace => match cwd {
+                Some(path) => RuntimeKey::Workspace(workspace_key(path)),
+                None => RuntimeKey::Control,
+            },
+        }
+    }
+
+    fn runtime_slot(&self, key: RuntimeKey) -> RuntimeSlot {
+        Arc::clone(
+            self.runtimes
+                .lock()
+                .unwrap()
+                .entry(key)
+                .or_insert_with(|| Arc::new(AsyncMutex::new(None))),
+        )
+    }
+
+    fn record_connection(&self, connection: &Arc<Connection>) {
+        let mut connections = self.connections.lock().unwrap();
+        connections.retain(|entry| entry.upgrade().is_some_and(|conn| conn.alive()));
+        connections.push(Arc::downgrade(connection));
     }
 
     async fn runtime(&self, cwd: Option<&Path>) -> Result<Arc<Runtime>> {
-        let mut current = self.runtime.lock().await;
+        let key = self.runtime_key(cwd);
+        let slot = self.runtime_slot(key.clone());
+        let mut current = slot.lock().await;
         if let Some(runtime) = current
             .as_ref()
             .filter(|runtime| runtime.connection.alive())
         {
+            runtime.touch();
             return Ok(Arc::clone(runtime));
         }
         *current = None;
         let mut spec = self.resolved_spec()?;
-        if spec.cwd.is_none() {
-            spec.cwd = cwd.map(Path::to_owned);
+        match (&key, cwd) {
+            (RuntimeKey::Workspace(_), Some(cwd)) => {
+                spec.cwd = Some(cwd.to_owned());
+            }
+            _ => {
+                if spec.cwd.is_none() {
+                    spec.cwd = cwd.map(Path::to_owned).or_else(neutral_cwd);
+                }
+            }
         }
         let connection = Connection::spawn(spec, self.previous_method.clone(), self.id.clone())?;
         let initial = connection
@@ -240,6 +309,7 @@ impl AcpAgent {
                 .delete_command
                 .is_some()
                 .then(|| Arc::clone(&self.unused)),
+            last_used: Mutex::new(Instant::now()),
             capabilities: Capabilities {
                 image: agent["promptCapabilities"]["image"]
                     .as_bool()
@@ -272,9 +342,61 @@ impl AcpAgent {
         *self.resumes.lock().unwrap() =
             Some(runtime.capabilities.load || runtime.capabilities.resume);
         *self.deletes.lock().unwrap() = Some(runtime.capabilities.delete);
+        self.record_connection(&runtime.connection);
         *current = Some(Arc::clone(&runtime));
-        *self.connection.lock().unwrap() = Arc::downgrade(&runtime.connection);
         Ok(runtime)
+    }
+
+    async fn runtime_for_session(
+        &self,
+        native_id: &str,
+        cwd: Option<&Path>,
+        check_cap: impl Fn(&Capabilities) -> Result<()>,
+    ) -> Result<(Arc<Runtime>, PathBuf)> {
+        let known = cwd
+            .map(Path::to_owned)
+            .or_else(|| self.directories.lock().unwrap().get(native_id).cloned());
+        if let Some(known) = known {
+            let cwd = self.cwd(Some(&known))?;
+            let runtime = self.runtime(Some(&cwd)).await?;
+            check_cap(&runtime.capabilities)?;
+            return Ok((runtime, cwd));
+        }
+        let probe = self.runtime(None).await?;
+        check_cap(&probe.capabilities)?;
+        let cwd = self.stored_cwd(&probe, native_id, None).await?;
+        if self.runtime_scope == RuntimeScope::PerWorkspace {
+            let runtime = self.runtime(Some(&cwd)).await?;
+            check_cap(&runtime.capabilities)?;
+            Ok((runtime, cwd))
+        } else {
+            Ok((probe, cwd))
+        }
+    }
+
+    fn prune_empty_slots(&self) {
+        self.runtimes.lock().unwrap().retain(|_, slot| {
+            Arc::strong_count(slot) > 1 || slot.try_lock().map_or(true, |guard| guard.is_some())
+        });
+    }
+
+    async fn live_runtimes(&self) -> Vec<(RuntimeKey, Arc<Runtime>)> {
+        let slots: Vec<(RuntimeKey, RuntimeSlot)> = self
+            .runtimes
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(key, slot)| (key.clone(), Arc::clone(slot)))
+            .collect();
+        let mut live = Vec::new();
+        for (key, slot) in slots {
+            let guard = slot.lock().await;
+            if let Some(runtime) = guard.as_ref().filter(|runtime| runtime.connection.alive()) {
+                live.push((key, Arc::clone(runtime)));
+            }
+        }
+        live.sort_by(|left, right| left.0.cmp(&right.0));
+        live
     }
 
     /// Whether the agent said it can continue earlier sessions, as of the last time it started.
@@ -307,9 +429,16 @@ impl AcpAgent {
     }
 
     fn cwd(&self, cwd: Option<&Path>) -> Result<PathBuf> {
-        let cwd = cwd
-            .or(self.spec.cwd.as_deref())
-            .unwrap_or_else(|| Path::new("."));
+        let cwd = match cwd.or(self.spec.cwd.as_deref()) {
+            Some(cwd) => cwd,
+            None if self.runtime_scope == RuntimeScope::PerWorkspace => {
+                return Err(AgentError::new(
+                    ErrorCode::BadRequest,
+                    "A workspace directory is required for this agent",
+                ));
+            }
+            None => Path::new("."),
+        };
         std::path::absolute(cwd)
             .map_err(|error| AgentError::new(ErrorCode::BadRequest, error.to_string()))
     }
@@ -399,15 +528,38 @@ impl AcpAgent {
         })
     }
 
-    async fn read_replay(&self, native_id: &str, cwd: Option<&Path>) -> Result<Transcript> {
-        let runtime = self.runtime(cwd).await?;
-        if !runtime.capabilities.load {
-            return Err(AgentError::new(
-                ErrorCode::NotResumable,
-                "ACP agent does not support history replay",
-            ));
+    async fn list_all_on(&self, runtime: &Runtime) -> Result<Vec<verre_agent_api::SessionRecord>> {
+        const MAX_PAGES: usize = 64;
+        let mut sessions = Vec::new();
+        let mut cursor = None;
+        let mut visited = HashSet::new();
+        for _ in 0..MAX_PAGES {
+            let page = self.list_on(runtime, cursor).await?;
+            sessions.extend(page.sessions);
+            cursor = page.next_cursor;
+            if !cursor
+                .as_ref()
+                .is_some_and(|next| visited.insert(next.clone()))
+            {
+                break;
+            }
         }
-        let cwd = self.stored_cwd(&runtime, native_id, cwd).await?;
+        Ok(sessions)
+    }
+
+    async fn read_replay(&self, native_id: &str, cwd: Option<&Path>) -> Result<Transcript> {
+        let (runtime, cwd) = self
+            .runtime_for_session(native_id, cwd, |caps| {
+                if caps.load {
+                    Ok(())
+                } else {
+                    Err(AgentError::new(
+                        ErrorCode::NotResumable,
+                        "ACP agent does not support history replay",
+                    ))
+                }
+            })
+            .await?;
         let _lifecycle = runtime.connection.lifecycle.lock().await;
         let session = AcpSession::new(
             Arc::clone(&runtime.connection),
@@ -485,6 +637,14 @@ impl AcpAgent {
 }
 
 impl Runtime {
+    fn touch(&self) {
+        *self.last_used.lock().unwrap() = Instant::now();
+    }
+
+    fn idle_elapsed(&self) -> Duration {
+        self.last_used.lock().unwrap().elapsed()
+    }
+
     async fn permission_preset(
         &self,
         cwd: &Path,
@@ -542,8 +702,10 @@ impl Runtime {
     }
 
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
+        self.touch();
         let result = self.connection.call(method, params).await;
         self.connection.observe_auth(method, &result);
+        self.touch();
         result.map_err(agent_error)
     }
 
@@ -552,6 +714,7 @@ impl Runtime {
             let _ = self.call("session/close", json!({ "sessionId": id })).await;
         }
         self.connection.unregister(id);
+        self.touch();
     }
 
     async fn discard_prepared(&self, session: Arc<AcpSession>) {
@@ -643,7 +806,19 @@ impl Agent for AcpAgent {
                 _ => None,
             }
         };
-        let (runtime, quota) = tokio::join!(self.runtime(None), quota);
+        let probe_runtime = async {
+            if self.runtime_scope == RuntimeScope::PerWorkspace {
+                let live = self.live_runtimes().await;
+                if let Some((_, existing)) = live.first() {
+                    existing.touch();
+                    return Ok((Arc::clone(existing), live));
+                }
+            }
+            self.runtime(None)
+                .await
+                .map(|runtime| (Arc::clone(&runtime), vec![(RuntimeKey::Shared, runtime)]))
+        };
+        let (runtime, quota) = tokio::join!(probe_runtime, quota);
         let (rate_limits, rate_limits_updated_at) =
             quota.map_or((Vec::new(), None), |(limits, at)| (limits, Some(at)));
         let mut info = AgentInfo {
@@ -668,7 +843,7 @@ impl Agent for AcpAgent {
             rate_limits_external: false,
         };
         match runtime {
-            Ok(runtime) => {
+            Ok((runtime, live)) => {
                 let caps = &runtime.capabilities;
                 info.capabilities = AgentCapabilities {
                     image_input: caps.image,
@@ -685,10 +860,8 @@ impl Agent for AcpAgent {
                     session_management: self.session_management(Some(caps)),
                 };
                 info.auth.methods.clone_from(&runtime.methods);
-                if self.id != "devin"
-                    && caps.list
-                    && *runtime.connection.auth.lock().unwrap() == AuthState::Unknown
-                {
+                let mut process_auth = aggregate_auth(&live);
+                if self.id != "devin" && caps.list && process_auth == AuthState::Unknown {
                     runtime
                         .auth_probe
                         .get_or_init(|| async {
@@ -702,8 +875,8 @@ impl Agent for AcpAgent {
                             }
                         })
                         .await;
+                    process_auth = *runtime.connection.auth.lock().unwrap();
                 }
-                let process_auth = *runtime.connection.auth.lock().unwrap();
                 if process_auth != AuthState::Unknown {
                     info.auth.state = process_auth;
                 }
@@ -714,21 +887,57 @@ impl Agent for AcpAgent {
     }
 
     async fn authenticate(&self, method_id: &str) -> Result<AuthenticateResult> {
-        self.runtime(None)
-            .await?
-            .connection
-            .authenticate(method_id)
-            .await?;
+        let target = if self.runtime_scope == RuntimeScope::PerWorkspace {
+            self.live_runtimes()
+                .await
+                .into_iter()
+                .find(|(_, runtime)| {
+                    *runtime.connection.auth.lock().unwrap() == AuthState::Required
+                })
+                .map(|(_, runtime)| runtime)
+        } else {
+            None
+        };
+        let runtime = match target {
+            Some(runtime) => runtime,
+            None => self.runtime(None).await?,
+        };
+        runtime.connection.authenticate(method_id).await?;
+        if self.runtime_scope == RuntimeScope::PerWorkspace {
+            let slots: Vec<RuntimeSlot> = self.runtimes.lock().unwrap().values().cloned().collect();
+            let mut stale = Vec::new();
+            for slot in slots {
+                let mut guard = slot.lock().await;
+                let remove = guard.as_ref().is_some_and(|other| {
+                    !Arc::ptr_eq(other, &runtime)
+                        && *other.connection.auth.lock().unwrap() == AuthState::Required
+                        && !other.connection.has_sessions()
+                        && other.prepared.lock().unwrap().is_none()
+                        && other.connection.background_processes() == 0
+                });
+                if remove {
+                    if let Some(removed) = guard.take() {
+                        stale.push(removed);
+                    }
+                }
+            }
+            for removed in stale {
+                removed.connection.stop().await;
+            }
+            self.prune_empty_slots();
+        }
         Ok(AuthenticateResult::default())
     }
 
     fn process_auth(&self) -> Option<AuthState> {
         self.previous_method.as_ref()?;
-        self.connection
+        self.connections
             .lock()
             .unwrap()
-            .upgrade()
-            .filter(|connection| connection.alive())
+            .iter()
+            .rev()
+            .filter_map(Weak::upgrade)
+            .find(|connection| connection.alive())
             .map(|connection| *connection.auth.lock().unwrap())
     }
 
@@ -736,7 +945,7 @@ impl Agent for AcpAgent {
         let Some(previous_method) = &self.previous_method else {
             return Ok(false);
         };
-        let Some(runtime) = self.runtime.lock().await.clone() else {
+        let Some((_, runtime)) = self.live_runtimes().await.into_iter().next() else {
             return Ok(false);
         };
         let needs_method = previous_method.lock().unwrap().is_none()
@@ -839,9 +1048,74 @@ impl Agent for AcpAgent {
                 }
                 page
             }
+            _ if self.runtime_scope == RuntimeScope::PerWorkspace && cursor.is_none() => {
+                let live_workspaces: Vec<Arc<Runtime>> = self
+                    .live_runtimes()
+                    .await
+                    .into_iter()
+                    .filter_map(|(key, runtime)| {
+                        matches!(key, RuntimeKey::Workspace(_)).then_some(runtime)
+                    })
+                    .collect();
+                let targets = if live_workspaces.is_empty() {
+                    vec![self.runtime(None).await?]
+                } else {
+                    live_workspaces
+                };
+                let mut merged = BTreeMap::new();
+                let mut first_error = None;
+                let mut any_ok = false;
+                for runtime in targets {
+                    match self.list_all_on(&runtime).await {
+                        Ok(sessions) => {
+                            any_ok = true;
+                            for record in sessions {
+                                merged
+                                    .entry(record.native_id.clone())
+                                    .and_modify(|existing: &mut verre_agent_api::SessionRecord| {
+                                        if record.updated_at >= existing.updated_at
+                                            || (existing.cwd.is_none() && record.cwd.is_some())
+                                        {
+                                            *existing = record.clone();
+                                        }
+                                    })
+                                    .or_insert(record);
+                            }
+                        }
+                        Err(error) => {
+                            if first_error.is_none() {
+                                first_error = Some(error);
+                            }
+                        }
+                    }
+                }
+                if !any_ok {
+                    if let Some(error) = first_error {
+                        return Err(error);
+                    }
+                }
+                let mut sessions: Vec<_> = merged.into_values().collect();
+                sessions.sort_by(|left, right| {
+                    right
+                        .updated_at
+                        .cmp(&left.updated_at)
+                        .then_with(|| left.native_id.cmp(&right.native_id))
+                });
+                // A single workspace process may only know sessions for its own directory, so never
+                // mark the merged listing authoritative for pruning indexed sessions elsewhere.
+                SessionPage {
+                    sessions,
+                    next_cursor: None,
+                    incomplete: true,
+                }
+            }
             _ => {
                 let runtime = self.runtime(None).await?;
-                self.list_on(&runtime, cursor).await?
+                let mut page = self.list_on(&runtime, cursor).await?;
+                if self.runtime_scope == RuntimeScope::PerWorkspace {
+                    page.incomplete = true;
+                }
+                page
             }
         };
         self.mark_refused(&mut page);
@@ -980,18 +1254,23 @@ impl Agent for AcpAgent {
         options: BTreeMap<String, String>,
         sink: EventSink,
     ) -> Result<Arc<dyn Session>> {
-        let runtime = self.runtime(cwd).await?;
+        let (runtime, cwd) = self
+            .runtime_for_session(native_id, cwd, |caps| {
+                if (caps.resume && !caps.kiro_presets) || caps.load {
+                    Ok(())
+                } else {
+                    Err(AgentError::new(
+                        ErrorCode::NotResumable,
+                        "ACP agent cannot attach sessions",
+                    ))
+                }
+            })
+            .await?;
         let method = if runtime.capabilities.resume && !runtime.capabilities.kiro_presets {
             "session/resume"
-        } else if runtime.capabilities.load {
-            "session/load"
         } else {
-            return Err(AgentError::new(
-                ErrorCode::NotResumable,
-                "ACP agent cannot attach sessions",
-            ));
+            "session/load"
         };
-        let cwd = self.stored_cwd(&runtime, native_id, cwd).await?;
         let permissions = runtime
             .permission_preset(&cwd, options.get(KIRO_PERMISSIONS).map(String::as_str))
             .await?;
@@ -1053,14 +1332,18 @@ impl Agent for AcpAgent {
                 "This ACP agent only supports forking the whole session",
             ));
         }
-        let runtime = self.runtime(cwd).await?;
-        if !runtime.capabilities.fork {
-            return Err(AgentError::new(
-                ErrorCode::NotResumable,
-                "ACP agent does not support native session forking",
-            ));
-        }
-        let cwd = self.stored_cwd(&runtime, native_id, cwd).await?;
+        let (runtime, cwd) = self
+            .runtime_for_session(native_id, cwd, |caps| {
+                if caps.fork {
+                    Ok(())
+                } else {
+                    Err(AgentError::new(
+                        ErrorCode::NotResumable,
+                        "ACP agent does not support native session forking",
+                    ))
+                }
+            })
+            .await?;
         let _lifecycle = runtime.connection.lifecycle.lock().await;
         let _capture = runtime.connection.capture_new();
         let result = runtime
@@ -1085,33 +1368,50 @@ impl Agent for AcpAgent {
     }
 
     async fn shutdown(&self) {
-        let mut current = self.runtime.lock().await;
-        if let Some(runtime) = current.take() {
-            let prepared = runtime.prepared.lock().unwrap().take();
-            if let Some((_, session)) = prepared {
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(2), runtime.discard_prepared(session))
-                        .await;
+        let slots: Vec<RuntimeSlot> = self.runtimes.lock().unwrap().values().cloned().collect();
+        let mut taken = Vec::new();
+        for slot in slots {
+            let mut current = slot.lock().await;
+            if let Some(runtime) = current.take() {
+                taken.push(runtime);
             }
-            runtime.connection.stop().await;
         }
-        drop(current);
+        let mut stopping = tokio::task::JoinSet::new();
+        for runtime in taken {
+            stopping.spawn(async move {
+                let prepared = runtime.prepared.lock().unwrap().take();
+                if let Some((_, session)) = prepared {
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        runtime.discard_prepared(session),
+                    )
+                    .await;
+                }
+                runtime.connection.stop().await;
+            });
+        }
+        while stopping.join_next().await.is_some() {}
+        self.prune_empty_slots();
+        self.connections.lock().unwrap().clear();
         self.delete_unused().await;
     }
 
     async fn delete(&self, native_id: &str, cwd: Option<&Path>) -> Result<()> {
         if let Some(command) = self.delete_command {
-            let runtime = self.runtime.lock().await.clone();
-            if let Some(runtime) = runtime.filter(|runtime| runtime.connection.alive()) {
-                let idle = {
+            let live = self.live_runtimes().await;
+            if !live.is_empty() {
+                let mut all_idle = true;
+                for (_, runtime) in live {
                     let _lifecycle = runtime.connection.lifecycle.lock().await;
                     let prepared = runtime.prepared.lock().unwrap().take();
                     if let Some((_, session)) = prepared {
                         runtime.discard_prepared(session).await;
                     }
-                    !runtime.connection.has_sessions()
-                };
-                if idle {
+                    if runtime.connection.has_sessions() {
+                        all_idle = false;
+                    }
+                }
+                if all_idle {
                     self.shutdown().await;
                 }
             }
@@ -1119,7 +1419,10 @@ impl Agent for AcpAgent {
                 .run(&self.resolved_spec()?, &[native_id.to_owned()])
                 .await;
         }
-        let runtime = self.runtime(cwd).await?;
+        let resolved_cwd = cwd
+            .map(Path::to_owned)
+            .or_else(|| self.directories.lock().unwrap().get(native_id).cloned());
+        let runtime = self.runtime(resolved_cwd.as_deref()).await?;
         if !runtime.capabilities.delete {
             return Err(AgentError::new(
                 ErrorCode::BadRequest,
@@ -1134,23 +1437,76 @@ impl Agent for AcpAgent {
     }
 
     async fn maintain(&self) {
-        let runtime = self.runtime.lock().await.clone();
-        if let Some(runtime) = runtime {
-            let _lifecycle = runtime.connection.lifecycle.lock().await;
-            if let Some(session) = runtime.take_expired_prepared() {
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(2), runtime.discard_prepared(session))
-                        .await;
+        let slots: Vec<(RuntimeKey, RuntimeSlot)> = self
+            .runtimes
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(key, slot)| (key.clone(), Arc::clone(slot)))
+            .collect();
+        let has_workspace = slots.iter().any(|(key, slot)| {
+            matches!(key, RuntimeKey::Workspace(_))
+                && slot.try_lock().map_or(true, |guard| {
+                    guard
+                        .as_ref()
+                        .is_some_and(|runtime| runtime.connection.alive())
+                })
+        });
+        for (key, slot) in slots {
+            let Ok(mut guard) = slot.try_lock() else {
+                continue;
+            };
+            let Some(runtime) = guard.clone() else {
+                continue;
+            };
+            if !runtime.connection.alive() {
+                guard.take();
+                continue;
+            }
+            {
+                let _lifecycle = runtime.connection.lifecycle.lock().await;
+                if let Some(session) = runtime.take_expired_prepared() {
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        runtime.discard_prepared(session),
+                    )
+                    .await;
+                }
+            }
+            let reap_eligible = match key {
+                RuntimeKey::Workspace(_) => true,
+                RuntimeKey::Control => has_workspace,
+                RuntimeKey::Shared => false,
+            };
+            if self.runtime_scope == RuntimeScope::PerWorkspace
+                && reap_eligible
+                && Arc::strong_count(&runtime) == 2
+                && !runtime.connection.has_sessions()
+                && runtime.prepared.lock().unwrap().is_none()
+                && runtime.connection.background_processes() == 0
+                && runtime.idle_elapsed() >= PER_WORKSPACE_IDLE
+            {
+                let removed = guard.take();
+                drop(runtime);
+                drop(guard);
+                if let Some(removed) = removed {
+                    removed.connection.stop().await;
+                }
             }
         }
+        self.prune_empty_slots();
+        self.connections
+            .lock()
+            .unwrap()
+            .retain(|entry| entry.upgrade().is_some_and(|conn| conn.alive()));
     }
 
     fn runtime_running(&self) -> bool {
-        self.connection
+        self.connections
             .lock()
             .unwrap()
-            .upgrade()
-            .is_some_and(|connection| connection.alive())
+            .iter()
+            .any(|connection| connection.upgrade().is_some_and(|conn| conn.alive()))
     }
 
     fn session_watch(&self) -> Option<SessionWatch> {
@@ -1170,6 +1526,38 @@ impl Agent for AcpAgent {
 
 fn session_params(id: &str, cwd: &Path) -> Value {
     json!({ "sessionId": id, "cwd": cwd, "mcpServers": [] })
+}
+
+fn workspace_key(path: &Path) -> PathBuf {
+    let normalized = std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_path_buf());
+    let cleaned: PathBuf = normalized.components().collect();
+    #[cfg(windows)]
+    {
+        PathBuf::from(cleaned.to_string_lossy().to_ascii_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        cleaned
+    }
+}
+
+fn aggregate_auth(live: &[(RuntimeKey, Arc<Runtime>)]) -> AuthState {
+    let mut state = AuthState::Unknown;
+    for (_, runtime) in live {
+        match *runtime.connection.auth.lock().unwrap() {
+            AuthState::Required => return AuthState::Required,
+            AuthState::Ok => state = AuthState::Ok,
+            AuthState::Unknown => {}
+        }
+    }
+    state
+}
+
+fn neutral_cwd() -> Option<PathBuf> {
+    let temp = std::env::temp_dir();
+    temp.is_dir().then_some(temp)
 }
 
 fn with_permissions(mut params: Value, permissions: Option<&ConfigOption>) -> Value {

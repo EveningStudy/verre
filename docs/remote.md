@@ -17,23 +17,22 @@ Agent sign-in, launch configuration, external apps, voice model setup and managi
 Tailscale puts your devices on a private network (a *tailnet*) that works across Wi-Fi, mobile data, and NAT without opening router ports. The free personal plan is enough. Settings → Remote access shows these steps until it detects the first two are done, and rechecks when you switch back to Verre.
 
 1. **Both devices on one tailnet.** Install Tailscale from [tailscale.com/download](https://tailscale.com/download) on the computer running Verre and on your phone (App Store or Google Play), and sign in to the same account on both. Keep the phone's Tailscale VPN switched on while you use Verre remotely.
-2. **HTTPS certificates.** In the [admin console's DNS page](https://login.tailscale.com/admin/dns), turn on **MagicDNS** (on by default for new tailnets) and, under **HTTPS Certificates**, click **Enable HTTPS**. This is a one-time setting for the tailnet; it publishes your machine names in the public certificate transparency log.
+2. **HTTPS certificates.** In the [admin console's DNS page](https://login.tailscale.com/admin/dns), turn on **MagicDNS** (on by default for new tailnets) and, under **HTTPS Certificates**, click **Enable HTTPS**. This is a one-time setting for the tailnet; it publishes your machine names in the public certificate transparency log. *(If you prefer not to enable MagicDNS or HTTPS certificates, you can still reach Verre over your Tailscale `100.x.x.x` IP directly via [Local or private network](#local-or-private-network) below, over plain HTTP without mobile voice input or push notifications.)*
 3. **Start and pair.** In Verre, click **Start Tailscale Serve**, then **Pair a device**. On the phone, scan the QR code (or open the copied link, or visit the shown `https://<machine>.<tailnet>.ts.net:8443` address and enter the code). The code works once and expires in 10 minutes.
 
 Verre serves over HTTPS port `8443` and leaves any existing service on that port untouched. Stopping remote access or quitting Verre tears down its Serve entry. Previously paired devices reconnect automatically once Serve is started again.
 
 If pairing times out while the host already enrolled the device, click **Connect** again with the same code and device name to recover the session.
 
-## Local network
+## Local or private network
 
-For a phone on the same Wi-Fi as the computer, with nothing else to install. Click **Start** next to **Local network**, then **Pair a device**, and scan the code with the phone.
+For a phone on the same Wi-Fi, Ethernet, or a private overlay VPN such as Tailscale (without MagicDNS) or ZeroTier. When more than one private/VPN interface is available, pick the interface you want next to **Local or private network**, click **Start**, then **Pair a device**, and scan the code with the phone.
 
-- The connection is plain HTTP and **not encrypted**: anyone on the same network can read the traffic. Use it only on networks you trust, such as at home. The pairing code still keeps other devices from taking control.
-- Phone browsers allow the microphone only over HTTPS, so voice input is unavailable over the local network.
-- Verre listens on the computer's private IPv4 address only (the interface that carries its internet route, same port as the desktop app when free). Windows asks about the firewall the first time; allow private networks.
-- If the computer's address changes (another Wi-Fi network, a new DHCP lease), stop and start local network access again, and reopen the new address on the phone. **Resume remote access at launch** brings local network access back only at the address it was turned on at.
-- A phone paired over the local network works only there. To use Tailscale or a reverse proxy from it, pair it again over that connection.
-- Away from home, use Tailscale instead.
+- The connection is plain HTTP and **not encrypted by Verre**: use it only on networks you trust (such as home Wi-Fi or a private encrypted VPN like Tailscale/ZeroTier). The pairing code still keeps other devices from taking control.
+- Phone browsers allow the microphone and Web Push only over HTTPS, so voice input and push notifications are unavailable over plain HTTP.
+- Verre lists only active private RFC 1918 (`10.x`, `172.16–31.x`, `192.168.x`) and recognized VPN overlay (`100.64.0.0/10` on Tailscale/ZeroTier/WireGuard) IPv4 interfaces and binds only the single chosen address (never `0.0.0.0`, a public IP, or an unrecognized carrier CGNAT address; same port as the desktop app when free). Windows asks about the firewall the first time; allow private networks.
+- If the computer's address changes (another Wi-Fi network, a new DHCP lease), stop and start access again on the new interface, and reopen the new address on the phone. **Resume remote access at launch** brings access back only at the exact address it was turned on at.
+- A phone paired over plain HTTP works only there. To use Tailscale Serve or an HTTPS reverse proxy from it, pair it again over that connection.
 
 ## Your own HTTPS reverse proxy
 

@@ -41,6 +41,7 @@ import type {
   VoiceSettings,
 } from "~/api/types";
 import { RpcFailure } from "~/api/protocol";
+import type { LanInterface } from "~/api/bindings/LanInterface";
 import type { PushStatus } from "~/api/bindings/PushStatus";
 import type { RemoteSetParams } from "~/api/bindings/RemoteSetParams";
 import type { TailscaleStatus } from "~/api/bindings/TailscaleStatus";
@@ -1272,38 +1273,61 @@ function RemoteSection() {
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [showManagePairing, setShowManagePairing] = useState(false);
   const [externalUrl, setExternalUrl] = useState("");
+  const [selectedLanAddress, setSelectedLanAddress] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestedPairing = useRef(false);
+  const statusSeq = useRef(0);
+  const busyCount = useRef(0);
+  const focusRefreshInFlight = useRef(false);
+  const lastFocusRefreshAt = useRef(0);
   const now = useNow(1000);
 
-  const refresh = () => {
-    setError(null);
+  const beginAction = () => {
+    busyCount.current += 1;
     setBusy(true);
+  };
+  const endAction = () => {
+    busyCount.current = Math.max(0, busyCount.current - 1);
+    if (busyCount.current === 0) setBusy(false);
+  };
+
+  const refresh = () => {
+    const seq = ++statusSeq.current;
+    setError(null);
+    beginAction();
     client()
       .request("remote.status", {})
-      .then((status) => useStore.setState({ remote: status }))
-      .catch((failure) => setError(errorMessage(failure)))
-      .finally(() => setBusy(false));
+      .then((status) => {
+        if (seq === statusSeq.current) useStore.setState({ remote: status });
+      })
+      .catch((failure) => {
+        if (seq === statusSeq.current) setError(errorMessage(failure));
+      })
+      .finally(endAction);
   };
   useEffect(refresh, []);
 
   const set = (params: RemoteSetParams) => {
+    const seq = ++statusSeq.current;
     setError(null);
-    setBusy(true);
+    beginAction();
     client()
       .request("remote.set", params)
       .then((status) => {
+        if (seq !== statusSeq.current) return;
         useStore.setState({ remote: status });
         if (!status.enabled) setPairing(null);
       })
-      .catch((failure) => setError(errorMessage(failure)))
-      .finally(() => setBusy(false));
+      .catch((failure) => {
+        if (seq === statusSeq.current) setError(errorMessage(failure));
+      })
+      .finally(endAction);
   };
 
   const createPairing = (manageHost = false) => {
     setError(null);
-    setBusy(true);
+    beginAction();
     client()
       .request("remote.createPairing", { manageHost })
       .then((result) => {
@@ -1313,22 +1337,35 @@ function RemoteSection() {
         setPairing(result);
       })
       .catch((failure) => setError(errorMessage(failure)))
-      .finally(() => setBusy(false));
+      .finally(endAction);
   };
 
   const address = remote?.externalUrl ?? remote?.tailscale.serveUrl ?? remote?.lanUrl;
+  const lanInterfaces = remote?.lanInterfaces ?? [];
+  const selectedLan = lanInterfaces.find((iface) => iface.address === selectedLanAddress) ?? lanInterfaces[0] ?? null;
   const tailscaleSetup = !!remote && !remoteClient && !address && !tailscaleReady(remote.tailscale);
+  const autoRefreshOnFocus = !!remote && !remoteClient && !address;
   useEffect(() => {
-    if (!tailscaleSetup) return;
+    if (!autoRefreshOnFocus) return;
     const recheck = () => {
+      const nowMs = Date.now();
+      if (busyCount.current > 0 || focusRefreshInFlight.current || nowMs - lastFocusRefreshAt.current < 3000) return;
+      focusRefreshInFlight.current = true;
+      lastFocusRefreshAt.current = nowMs;
+      const seq = ++statusSeq.current;
       void client()
         .request("remote.status", {})
-        .then((status) => useStore.setState({ remote: status }))
-        .catch(() => undefined);
+        .then((status) => {
+          if (seq === statusSeq.current) useStore.setState({ remote: status });
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          focusRefreshInFlight.current = false;
+        });
     };
     window.addEventListener("focus", recheck);
     return () => window.removeEventListener("focus", recheck);
-  }, [tailscaleSetup]);
+  }, [autoRefreshOnFocus]);
   useEffect(() => {
     if (address && !remoteClient && !requestedPairing.current && new URLSearchParams(location.search).get("pairing") === "1") {
       requestedPairing.current = true;
@@ -1376,9 +1413,31 @@ function RemoteSection() {
           </Row> : null}
           {tailscaleSetup ? <TailscaleSetup tailscale={tailscale} /> : null}
           {!address ? <Row label={t("settings.lan")} hint={t("settings.lanHint")}>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => set({ enabled: true, tailscaleServe: false, lan: true })}>
-              {t("settings.remoteStart")}
-            </Button>
+            <div className="flex max-w-full flex-wrap items-center justify-end gap-2">
+              {lanInterfaces.length > 1 && selectedLan ? (
+                <LanInterfaceSelect
+                  interfaces={lanInterfaces}
+                  selected={selectedLan}
+                  disabled={busy}
+                  onChange={setSelectedLanAddress}
+                />
+              ) : null}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() =>
+                  set({
+                    enabled: true,
+                    tailscaleServe: false,
+                    lan: true,
+                    ...(selectedLan ? { lanAddress: selectedLan.address } : {}),
+                  })
+                }
+              >
+                {t("settings.remoteStart")}
+              </Button>
+            </div>
           </Row> : null}
           {!address ? <form className="grid gap-3 px-4 py-3" onSubmit={(event) => {
             event.preventDefault();
@@ -1513,6 +1572,46 @@ function RemoteSection() {
   );
 }
 
+function LanInterfaceSelect({
+  interfaces,
+  selected,
+  disabled,
+  onChange,
+}: {
+  interfaces: LanInterface[];
+  selected: LanInterface;
+  disabled: boolean;
+  onChange: (address: string) => void;
+}) {
+  const t = useT();
+  return (
+    <Menu>
+      <MenuTrigger
+        disabled={disabled}
+        aria-label={t("settings.lanInterface")}
+        render={<Button size="sm" variant="outline" className="max-w-[13rem] justify-between" />}
+      >
+        <span className="truncate font-mono text-xs">
+          {selected.name} · {selected.address}
+        </span>
+        <ChevronDownIcon className="size-3.5 shrink-0 opacity-70" />
+      </MenuTrigger>
+      <MenuPopup align="end" className="w-64">
+        <MenuRadioGroup value={selected.address} onValueChange={onChange}>
+          {interfaces.map((iface) => (
+            <MenuRadioItem key={iface.address} value={iface.address}>
+              <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                <span className="truncate">{iface.name}</span>
+                <span className="shrink-0 font-mono text-xs text-muted-foreground">{iface.address}</span>
+              </span>
+            </MenuRadioItem>
+          ))}
+        </MenuRadioGroup>
+      </MenuPopup>
+    </Menu>
+  );
+}
+
 function tailscaleReady(tailscale: TailscaleStatus) {
   return tailscale.installed && tailscale.running && tailscale.httpsReady;
 }
@@ -1537,34 +1636,39 @@ function TailscaleSetup({ tailscale }: { tailscale: TailscaleStatus }) {
     },
   ];
   return (
-    <ol className="grid gap-2 px-4 py-3 text-xs text-muted-foreground">
-      {steps.map((step, index) => (
-        <li key={index} className="flex items-start gap-2">
-          {step.done ? (
-            <CircleCheckIcon role="img" aria-label={t("settings.tailscaleStepDone")} className="mt-px size-3.5 shrink-0 text-success" />
-          ) : (
-            <span aria-hidden className="mt-px flex size-3.5 shrink-0 items-center justify-center rounded-full border border-border text-[0.5625rem] font-medium tabular-nums">
-              {index + 1}
+    <div className="grid gap-2 px-4 py-3 text-xs text-muted-foreground">
+      <ol className="grid gap-2">
+        {steps.map((step, index) => (
+          <li key={index} className="flex items-start gap-2">
+            {step.done ? (
+              <CircleCheckIcon role="img" aria-label={t("settings.tailscaleStepDone")} className="mt-px size-3.5 shrink-0 text-success" />
+            ) : (
+              <span aria-hidden className="mt-px flex size-3.5 shrink-0 items-center justify-center rounded-full border border-border text-[0.5625rem] font-medium tabular-nums">
+                {index + 1}
+              </span>
+            )}
+            <span className="min-w-0 text-pretty">
+              {step.text}
+              {step.link ? <>
+                {" "}
+                <a
+                  href={step.link.href}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="inline-flex items-center gap-1 whitespace-nowrap text-foreground underline-offset-2 hover:underline"
+                >
+                  {step.link.label}
+                  <ExternalLinkIcon aria-hidden className="size-3" />
+                </a>
+              </> : null}
             </span>
-          )}
-          <span className="min-w-0 text-pretty">
-            {step.text}
-            {step.link ? <>
-              {" "}
-              <a
-                href={step.link.href}
-                target="_blank"
-                rel="noreferrer noopener"
-                className="inline-flex items-center gap-1 whitespace-nowrap text-foreground underline-offset-2 hover:underline"
-              >
-                {step.link.label}
-                <ExternalLinkIcon aria-hidden className="size-3" />
-              </a>
-            </> : null}
-          </span>
-        </li>
-      ))}
-    </ol>
+          </li>
+        ))}
+      </ol>
+      {tailscale.running && !tailscale.httpsReady ? (
+        <p className="text-pretty text-muted-foreground/90">{t("settings.tailscaleIpHint")}</p>
+      ) : null}
+    </div>
   );
 }
 

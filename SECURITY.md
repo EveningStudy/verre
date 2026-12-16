@@ -17,9 +17,9 @@ touch a workspace.
 Verre never sees agent credentials: sign-in happens inside each agent's own
 flow. Remote access is off until the user turns it on, and goes through one of:
 the user's own Tailscale network (`tailscale serve`), a reverse proxy the user
-runs, or the local network. Only local network access adds a listener: it binds
-the computer's private IPv4 address (never `0.0.0.0` or a public address),
-serves plain HTTP, and is meant for trusted networks only. Requests on that
+runs, or a selected local/private network interface. Only local/private network access adds a listener: it binds
+one chosen private RFC 1918 IPv4 interface or recognized VPN interface in `100.64.0.0/10` (such as Tailscale or ZeroTier; never `0.0.0.0`, a public address, or an unrecognized carrier CGNAT link),
+serves plain HTTP, and is meant for trusted local networks or private VPNs only. Requests on that
 listener are never treated as local, whatever their `Host` header says, and a
 device paired there is accepted only there, because its session crossed the
 network unencrypted. Every request requires the local token or a paired-device

@@ -6,6 +6,11 @@ export type RemoteSetParams = { enabled: boolean,
  */
 tailscaleServe: boolean, externalUrl?: string, 
 /**
- * Listen on this computer's local network address over plain HTTP.
+ * Listen on a private/VPN IPv4 address over plain HTTP.
  */
-lan: boolean, };
+lan: boolean, 
+/**
+ * Specific private/VPN IPv4 address to listen on when `lan` is true.
+ * Omitted selects the preferred available interface.
+ */
+lanAddress?: string, };

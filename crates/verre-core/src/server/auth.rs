@@ -21,7 +21,7 @@ use verre_proto::rpc::{
 };
 
 use super::{
-    lan::LanServer,
+    lan::{self, LanServer},
     tailscale::{Serve, Tailscale},
     HttpState, RequestHost,
 };
@@ -51,6 +51,7 @@ pub(super) struct Auth {
 
 struct Remote {
     tailscale: TailscaleStatus,
+    tailscale_ips: Vec<Ipv4Addr>,
     external: Option<ExternalOrigin>,
     lan: Option<Authority>,
     resume_error: Option<String>,
@@ -271,6 +272,7 @@ impl Auth {
                     https_ready: false,
                     serve_url: None,
                 },
+                tailscale_ips: Vec::new(),
                 external: None,
                 lan: None,
                 resume_error: None,
@@ -356,22 +358,27 @@ impl Auth {
     pub(super) async fn refresh(&self, state: &HttpState) {
         let mut serve = self.serve.lock().await;
         if let Some(tailscale) = self.tailscale() {
-            let mut status = tailscale.status().await;
+            let mut probe = tailscale.status().await;
             self.reap_serve(state, &mut serve);
-            if let Some(entry) = serve.as_ref().filter(|_| status.running) {
-                status.serve_url = Some(entry.url.clone());
+            if let Some(entry) = serve.as_ref().filter(|_| probe.status.running) {
+                probe.status.serve_url = Some(entry.url.clone());
             }
             let mut remote = self.remote.write().unwrap();
-            if remote.tailscale.serve_url != status.serve_url {
+            if remote.tailscale.serve_url != probe.status.serve_url {
                 remote.pairing = None;
                 self.changes.send_replace(());
             }
-            remote.tailscale = status;
+            remote.tailscale = probe.status;
+            remote.tailscale_ips = probe.ipv4s;
         }
     }
 
     /// Applies a remote access change the user made and remembers it for the next launch.
-    pub(super) async fn change(&self, state: &HttpState, params: RemoteSetParams) -> Result<()> {
+    pub(super) async fn change(
+        &self,
+        state: &HttpState,
+        mut params: RemoteSetParams,
+    ) -> Result<()> {
         let _transition = self.transition.lock().await;
         self.set(state, params.clone(), None).await?;
         let lan_address = self
@@ -381,18 +388,19 @@ impl Auth {
             .lan
             .as_ref()
             .map(|authority| authority.host().to_owned());
+        params.lan_address = None;
         state.core.home.change_state(|home| {
             home.remote = params.enabled.then_some(params);
             home.lan_address = lan_address;
         })
     }
 
-    /// `lan_address` pins local network access to the address it was turned on at.
+    /// `resume_lan_address` pins local network access to the address it was turned on at.
     async fn set(
         &self,
         state: &HttpState,
         params: RemoteSetParams,
-        lan_address: Option<Ipv4Addr>,
+        resume_lan_address: Option<Ipv4Addr>,
     ) -> Result<()> {
         let methods = [
             params.tailscale_serve,
@@ -402,6 +410,26 @@ impl Auth {
         if params.enabled && methods.into_iter().filter(|&chosen| chosen).count() != 1 {
             return Err(bad_request("Choose one remote connection method"));
         }
+        let requested_lan = match params
+            .lan_address
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(_) if params.enabled && !params.lan => {
+                return Err(bad_request(
+                    "lanAddress can only be specified with local network access",
+                ));
+            }
+            Some(raw) if params.enabled && params.lan => {
+                let ip: Ipv4Addr = raw
+                    .parse()
+                    .map_err(|_| bad_request("Enter a valid private or VPN IPv4 address"))?;
+                Some(ip)
+            }
+            _ => None,
+        };
+        let target_lan = resume_lan_address.or(requested_lan);
         let external = match params.external_url.as_deref().filter(|_| params.enabled) {
             Some(url) => Some(ExternalOrigin::parse(url)?),
             None => None,
@@ -412,19 +440,40 @@ impl Auth {
         let mut lan = self.lan.lock().await;
         self.reap_serve(state, &mut serve);
         let tailscale = self.tailscale();
-        let mut status = match tailscale {
-            Some(tailscale) => tailscale.status().await,
-            None => self.remote.read().unwrap().tailscale.clone(),
+        let (mut status, tailscale_ips) = match tailscale {
+            Some(tailscale) => {
+                let probe = tailscale.status().await;
+                (probe.status, probe.ipv4s)
+            }
+            None => {
+                let remote = self.remote.read().unwrap();
+                (remote.tailscale.clone(), remote.tailscale_ips.clone())
+            }
         };
         // Bring the chosen method up before taking the others down, so a failure changes nothing.
-        if keep_lan && lan.is_none() {
+        let mut replaced_lan = None;
+        let need_new_lan = keep_lan
+            && match (lan.as_ref(), target_lan) {
+                (None, _) => true,
+                (Some(current), Some(target)) => current.ip != target,
+                (Some(_), None) => false,
+            };
+        if need_new_lan {
             let router = state
                 .lan_router
                 .lock()
                 .unwrap()
                 .clone()
                 .ok_or_else(|| bad_request("Verre is not serving"))?;
-            *lan = Some(LanServer::start(router, state.address.port(), lan_address).await?);
+            let next = LanServer::start(
+                router,
+                state.address.port(),
+                target_lan,
+                &tailscale_ips,
+                resume_lan_address.is_some(),
+            )
+            .await?;
+            replaced_lan = lan.replace(next);
         }
         if keep_serve {
             let tailscale = tailscale.ok_or_else(|| bad_request("Tailscale CLI not found"))?;
@@ -456,12 +505,16 @@ impl Auth {
                 remote.pairing = None;
             }
             remote.tailscale = status;
+            remote.tailscale_ips = tailscale_ips;
             remote.external = external;
             remote.lan = lan_authority;
             remote.resume_error = None;
             self.changes.send_replace(());
         }
         // Clients of the methods that went away are already rejected; now stop serving them.
+        if let Some(previous) = replaced_lan {
+            previous.stop().await;
+        }
         if !keep_lan {
             if let Some(owned) = lan.take() {
                 owned.stop().await;
@@ -798,7 +851,34 @@ pub(super) async fn session(
 }
 
 pub(super) fn status(state: &HttpState, client: Option<&Client>) -> RemoteStatus {
-    let remote = state.auth.remote.read().unwrap();
+    let (
+        enabled,
+        tailscale,
+        tailscale_ips,
+        external_url,
+        lan_url,
+        resume_error,
+        pairing_expires_at,
+    ) = {
+        let remote = state.auth.remote.read().unwrap();
+        (
+            remote.enabled(),
+            remote.tailscale.clone(),
+            remote.tailscale_ips.clone(),
+            remote.external.as_ref().map(|origin| origin.url.clone()),
+            remote.lan_url(),
+            remote.resume_error.clone(),
+            client
+                .filter(|client| !client.remote())
+                .and(remote.pairing.as_ref())
+                .map(|pairing| pairing.expires_at),
+        )
+    };
+    let lan_interfaces = if client.is_some_and(|client| !client.remote()) {
+        lan::interfaces(&tailscale_ips)
+    } else {
+        Vec::new()
+    };
     let mut devices: Vec<_> = state.core.home.read_state(|state| {
         state
             .devices
@@ -813,16 +893,14 @@ pub(super) fn status(state: &HttpState, client: Option<&Client>) -> RemoteStatus
     });
     devices.sort_by(|left, right| (left.created_at, &left.id).cmp(&(right.created_at, &right.id)));
     RemoteStatus {
-        enabled: remote.enabled(),
+        enabled,
         port: state.address.port(),
-        tailscale: remote.tailscale.clone(),
-        external_url: remote.external.as_ref().map(|origin| origin.url.clone()),
-        lan_url: remote.lan_url(),
-        resume_error: remote.resume_error.clone(),
-        pairing_expires_at: client
-            .filter(|client| !client.remote())
-            .and(remote.pairing.as_ref())
-            .map(|pairing| pairing.expires_at),
+        tailscale,
+        external_url,
+        lan_url,
+        lan_interfaces,
+        resume_error,
+        pairing_expires_at,
         devices,
     }
 }

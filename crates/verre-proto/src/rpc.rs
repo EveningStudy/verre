@@ -1414,17 +1414,30 @@ pub struct RemoteDevice {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
+pub struct LanInterface {
+    /// Human-readable interface name (e.g. `Wi-Fi`, `Tailscale`, `ZeroTier`, `en0`).
+    pub name: String,
+    /// Private or recognized VPN IPv4 address bound on this interface.
+    pub address: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
 pub struct RemoteStatus {
-    /// Paired devices may connect. The server listens on loopback, plus this computer's
-    /// local network address while LAN access is on.
+    /// Paired devices may connect. The server listens on loopback, plus a selected
+    /// private/VPN IPv4 address while direct HTTP access is on.
     pub enabled: bool,
     pub port: u16,
     pub tailscale: TailscaleStatus,
     #[serde(default)]
     pub external_url: Option<String>,
-    /// Plain-HTTP address on the local network while LAN access is on.
+    /// Plain-HTTP address on the selected private/VPN network while LAN access is on.
     #[serde(default)]
     pub lan_url: Option<String>,
+    /// Available private/VPN IPv4 interfaces on this computer (local clients only).
+    #[serde(default)]
+    pub lan_interfaces: Vec<LanInterface>,
     /// Why turning remote access back on at launch failed.
     #[serde(default)]
     pub resume_error: Option<String>,
@@ -1445,9 +1458,14 @@ pub struct RemoteSetParams {
     #[serde(default)]
     #[ts(optional)]
     pub external_url: Option<String>,
-    /// Listen on this computer's local network address over plain HTTP.
+    /// Listen on a private/VPN IPv4 address over plain HTTP.
     #[serde(default)]
     pub lan: bool,
+    /// Specific private/VPN IPv4 address to listen on when `lan` is true.
+    /// Omitted selects the preferred available interface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub lan_address: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
