@@ -117,6 +117,8 @@ export const zh: Record<MessageKey, string> = {
   "thread.jumpLatest": "跳到最新",
   "thread.notFound": "无法加载这个会话。",
   "thread.reconnecting": "连接已断开，正在重新连接…",
+  "thread.loadDisconnected": "加载这个会话时连接反复中断。",
+  "thread.backToList": "返回会话列表",
   "thread.empty": "还没有消息。",
   "thread.emptyCatalogRemote": "这个会话在另一台设备上运行。本机只缓存了标题目录，完整对话记录保存在那台设备上。",
   "thread.emptyCatalogCloud": "这是 Codex 云端目录里仅含标题的条目，消息正文未保存在本机。",

@@ -117,6 +117,8 @@ export const es: Record<MessageKey, string> = {
   "thread.jumpLatest": "Ir al final",
   "thread.notFound": "No se pudo cargar este hilo.",
   "thread.reconnecting": "Se perdió la conexión. Reconectando…",
+  "thread.loadDisconnected": "La conexión se interrumpió repetidamente al cargar este hilo.",
+  "thread.backToList": "Volver a los hilos",
   "thread.empty": "Aún no hay mensajes.",
   "thread.emptyCatalogRemote": "Esta sesión se ejecutó en otra máquina. Solo su título está en caché local; los mensajes están en esa máquina.",
   "thread.emptyCatalogCloud": "Entrada de solo título del catálogo en la nube de Codex. Sus mensajes no están en esta máquina.",

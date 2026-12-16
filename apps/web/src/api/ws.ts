@@ -15,12 +15,33 @@ import {
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void; cleanup?: () => void };
 
-const MAX_BACKOFF_MS = 10_000;
+const MAX_BACKOFF_MS = 15_000;
+const STABLE_CONNECTION_MS = 15_000;
 const CONNECT_TIMEOUT_MS = 12_000;
 const HEARTBEAT_INTERVAL_MS = 25_000;
-const HEARTBEAT_TIMEOUT_MS = 5_000;
+const HEARTBEAT_TIMEOUT_MS = 12_000;
+const HEARTBEAT_ACTIVITY_GRACE_MS = 2_000;
 const HEARTBEAT_TIMEOUT_CLOSE_CODE = 4000;
 const AUTH_TIMEOUT_MS = 15_000;
+
+function supportsGzipDecompression(): boolean {
+  if (typeof DecompressionStream === "undefined") return false;
+  try {
+    new DecompressionStream("gzip");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function gunzipText(data: ArrayBuffer | Blob): Promise<string> {
+  const bytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : new Uint8Array(data);
+  const stream = new DecompressionStream("gzip");
+  const writer = stream.writable.getWriter();
+  const write = writer.write(bytes).then(() => writer.close());
+  const [text] = await Promise.all([new Response(stream.readable).text(), write]);
+  return text;
+}
 
 /** One WebSocket to the core. `app.hello` goes first on every connection; requests made while
  * disconnected are queued and flushed after it. */
@@ -36,7 +57,11 @@ export class WsTransport implements Transport {
   private everOpened = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private checkTimer: ReturnType<typeof setTimeout> | null = null;
+  private stableTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatId: number | null = null;
+  private lastActivityAt = 0;
+  private decoding: Promise<void> | null = null;
+  private readonly gzip = supportsGzipDecompression();
 
   constructor(
     private readonly url: string,
@@ -45,13 +70,13 @@ export class WsTransport implements Transport {
 
   start() {
     this.connect();
-    window.addEventListener("online", () => this.checkConnection());
+    window.addEventListener("online", () => this.checkConnection(true));
     window.addEventListener("pageshow", (event) => {
-      if (event.persisted) this.checkConnection();
+      if (event.persisted) this.checkConnection(false);
     });
-    window.addEventListener("focus", () => this.checkConnection());
+    window.addEventListener("focus", () => this.checkConnection(false));
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible") this.checkConnection();
+      if (document.visibilityState === "visible") this.checkConnection(false);
     });
   }
 
@@ -112,20 +137,46 @@ export class WsTransport implements Transport {
     for (const listener of this.statusListeners) listener(status, { info, reconnected });
   }
 
-  private checkConnection() {
+  private checkConnection(resetBackoff: boolean) {
     if (this.current === "open" && this.socket) {
-      this.heartbeat(this.socket);
+      if (Date.now() - this.lastActivityAt > HEARTBEAT_ACTIVITY_GRACE_MS) {
+        this.heartbeat(this.socket);
+      }
       return;
     }
     if (this.current !== "closed") return;
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.attempts = 0;
+    if (resetBackoff) {
+      this.attempts = 0;
+    } else if (this.attempts >= 2 && this.retryTimer !== null) {
+      return;
+    }
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
     this.connect();
   }
 
   private setCheckTimer(callback: () => void, delay: number) {
     if (this.checkTimer !== null) clearTimeout(this.checkTimer);
     this.checkTimer = setTimeout(callback, delay);
+  }
+
+  private armHeartbeatTimeout(socket: WebSocket) {
+    this.setCheckTimer(() => {
+      console.warn("Verre WebSocket heartbeat timed out");
+      this.disconnect(socket, HEARTBEAT_TIMEOUT_CLOSE_CODE);
+    }, HEARTBEAT_TIMEOUT_MS);
+  }
+
+  private noteActivity(socket: WebSocket) {
+    this.lastActivityAt = Date.now();
+    if (this.current !== "open" || this.socket !== socket) return;
+    if (this.heartbeatId === null) {
+      this.setCheckTimer(() => this.heartbeat(socket), HEARTBEAT_INTERVAL_MS);
+    } else {
+      this.armHeartbeatTimeout(socket);
+    }
   }
 
   private heartbeat(socket: WebSocket) {
@@ -136,10 +187,7 @@ export class WsTransport implements Transport {
     }
     const id = this.nextId++;
     this.heartbeatId = id;
-    this.setCheckTimer(() => {
-      console.warn("Verre WebSocket heartbeat timed out");
-      this.disconnect(socket, HEARTBEAT_TIMEOUT_CLOSE_CODE);
-    }, HEARTBEAT_TIMEOUT_MS);
+    this.armHeartbeatTimeout(socket);
     socket.send(JSON.stringify({ id, method: "app.ping", params: {} }));
   }
 
@@ -147,24 +195,28 @@ export class WsTransport implements Transport {
     if (this.socket !== socket) return;
     this.socket = null;
     this.heartbeatId = null;
+    this.decoding = null;
     if (this.checkTimer !== null) clearTimeout(this.checkTimer);
     this.checkTimer = null;
+    if (this.stableTimer !== null) clearTimeout(this.stableTimer);
+    this.stableTimer = null;
     socket.close(closeCode);
+    const delay = Math.min(MAX_BACKOFF_MS, 500 * 2 ** this.attempts++) * (0.75 + Math.random() / 2);
+    this.retryTimer = setTimeout(() => this.connect(), delay);
+    this.setStatus("closed");
     const queued = new Set(this.queue.map((entry) => entry.id));
     for (const [id, pending] of this.pending) {
       if (queued.has(id)) continue;
       pending.reject(new RpcFailure("disconnected", "Connection lost"));
       this.pending.delete(id);
     }
-    const delay = Math.min(MAX_BACKOFF_MS, 500 * 2 ** this.attempts++) * (0.75 + Math.random() / 2);
-    this.retryTimer = setTimeout(() => this.connect(), delay);
-    this.setStatus("closed");
   }
 
   private connect() {
     this.retryTimer = null;
     this.setStatus("connecting");
     const socket = new WebSocket(this.url);
+    socket.binaryType = "arraybuffer";
     this.socket = socket;
     this.setCheckTimer(() => this.disconnect(socket), CONNECT_TIMEOUT_MS);
     socket.onopen = () => {
@@ -172,22 +224,69 @@ export class WsTransport implements Transport {
       const id = this.nextId++;
       this.pending.set(id, {
         resolve: (info) => {
-          this.attempts = 0;
+          if (this.socket !== socket) return;
+          if (this.stableTimer !== null) clearTimeout(this.stableTimer);
+          this.stableTimer = setTimeout(() => {
+            this.stableTimer = null;
+            if (this.socket === socket && this.current === "open") this.attempts = 0;
+          }, STABLE_CONNECTION_MS);
           const reconnected = this.everOpened;
           this.everOpened = true;
           const queued = this.queue;
           this.queue = [];
           this.current = "open";
+          this.lastActivityAt = Date.now();
           this.setCheckTimer(() => this.heartbeat(socket), HEARTBEAT_INTERVAL_MS);
-          for (const entry of queued) socket.send(entry.frame);
           this.setStatus("open", info as AppInfo, reconnected);
+          for (const entry of queued) {
+            if (this.socket !== socket || this.current !== "open") break;
+            if (this.pending.has(entry.id)) socket.send(entry.frame);
+          }
         },
         reject: () => this.disconnect(socket),
       });
-      socket.send(JSON.stringify({ id, method: "app.hello", params: this.hello() }));
+      const helloParams = this.hello();
+      const params: HelloParams = this.gzip
+        ? { ...helloParams, compression: ["gzip"] }
+        : helloParams;
+      socket.send(JSON.stringify({ id, method: "app.hello", params }));
     };
     socket.onmessage = (message) => {
-      if (this.socket === socket) this.handle(String(message.data), socket);
+      if (this.socket !== socket) return;
+      this.noteActivity(socket);
+      const raw = message.data;
+      if (typeof raw === "string" && this.decoding === null) {
+        this.handle(raw, socket);
+        return;
+      }
+      const prev = this.decoding ? this.decoding.catch(() => undefined) : Promise.resolve();
+      const next = prev.then(async () => {
+        if (this.socket !== socket) return;
+        let text: string;
+        if (typeof raw === "string") {
+          text = raw;
+        } else if (raw instanceof ArrayBuffer || raw instanceof Blob) {
+          try {
+            text = await gunzipText(raw);
+          } catch (error) {
+            console.warn("Verre WebSocket failed to decode frame", error);
+            if (this.socket === socket) this.disconnect(socket);
+            return;
+          }
+        } else {
+          text = String(raw);
+        }
+        if (this.socket !== socket) return;
+        try {
+          this.handle(text, socket);
+        } catch (error) {
+          console.error("Verre WebSocket frame handler failed", error);
+        }
+      });
+      this.decoding = next;
+      void next.finally(() => {
+        if (this.decoding === next) this.decoding = null;
+      });
     };
     socket.onclose = (event) => {
       if (this.socket !== socket) return;

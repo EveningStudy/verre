@@ -117,6 +117,8 @@ export const ko: Record<MessageKey, string> = {
   "thread.jumpLatest": "최신으로 이동",
   "thread.notFound": "이 스레드를 불러올 수 없습니다.",
   "thread.reconnecting": "연결이 끊겼습니다. 다시 연결하는 중…",
+  "thread.loadDisconnected": "이 스레드를 불러오는 중 연결이 계속 끊어졌습니다.",
+  "thread.backToList": "스레드 목록으로 돌아가기",
   "thread.empty": "아직 메시지가 없습니다.",
   "thread.emptyCatalogRemote": "이 세션은 다른 기기에서 실행되었습니다. 로컬에는 제목만 캐시되어 있으며 메시지는 해당 기기에 저장되어 있습니다.",
   "thread.emptyCatalogCloud": "Codex 클라우드 카탈로그의 제목 전용 항목입니다. 메시지는 이 기기에 저장되지 않았습니다.",

@@ -27,6 +27,9 @@ pub(super) struct Connection {
     pub(super) presence: Option<u64>,
     /// A paired device does not follow the desktop shell to the thread of a clicked notification.
     pub(super) remote: bool,
+    /// Client declared `"gzip"` support in `app.hello`, so large outbound JSON frames may be sent
+    /// as gzip-compressed binary WebSocket frames.
+    pub(super) gzip: bool,
     subscriptions: HashMap<String, Subscription>,
 }
 
@@ -185,6 +188,11 @@ async fn call(
                 )));
             }
             connection.hello = true;
+            connection.gzip = client.remote()
+                && params
+                    .compression
+                    .as_deref()
+                    .is_some_and(|encodings| encodings.iter().any(|encoding| encoding == "gzip"));
             let mut info = core.app_info(client.remote());
             info.manage_host = client.manages_host(&core.home);
             output(info)

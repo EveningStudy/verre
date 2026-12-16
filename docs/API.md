@@ -9,7 +9,7 @@ Types are defined in `crates/verre-proto` and generated for TypeScript into `app
 - `POST /api/auth/pair` `{ "code": "...", "deviceName": "...", "proposedSession": "..." }` -> `AuthSession` for a new or recovered device. `proposedSession` is optional. Clients that supply it must use cryptographically random 16-byte and 32-byte values for the ID and secret, respectively, written as lowercase hexadecimal and separated by a dot. Keep it private like any session credential. Clients that omit it receive a server-generated session.
 - `GET /api/auth/session` with `Authorization: Bearer <session>` -> `200 { "authenticated": true, "remoteClient": bool }` or `401`.
 - `GET /api/workspace/file?cwd=...&path=...` with `Authorization: Bearer <session>` -> streams a validated PDF file (up to 16 MiB, `%PDF-` header checked) with `Content-Type: application/pdf` and `Cache-Control: private, no-store`. Enforces the same known-project root and no-link rules as `workspace.readFile` for paired devices.
-- `GET /api/ws` -> WebSocket, JSON text frames:
+- `GET /api/ws` -> WebSocket, JSON text frames (remote clients may declare `compression: ["gzip"]` in `app.hello` so the server can send large outbound JSON payloads as gzip-compressed binary frames):
   - request `{ "id": 1, "method": "threads.list", "params": { ... } }`
   - response `{ "id": 1, "result": { ... } }` or `{ "id": 1, "error": { "code": "not_found", "message": "..." } }`
   - event `{ "event": "thread.event", "data": { ... } }`
@@ -43,9 +43,9 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `projects.update` | `ProjectUpdateParams` | `Project` | Verre-local name, pin, hide. |
 | `threads.list` | `ThreadsListParams` | `ThreadsListResult` | Newest first, paged. Linked children appear when `includeChildren` is true or `parentId` is supplied. Automated/internal sessions (`internal: true`) are omitted unless `includeInternal` is true. |
 | `threads.active` | `{}` | `ThreadsListResult` | Running root threads, roots awaiting input, and attached roots with an unreviewed failure, independent of history filters and pagination. |
-| `threads.open` | `ThreadOpenParams` | `ThreadOpenResult` | Loads items and subscribes to `thread.event`. A detached thread also gets its cached options, commands and saved choices. |
+| `threads.open` | `ThreadOpenParams` | `ThreadOpenResult` | Loads the newest page of items (bounded by both `limit` and a per-page byte budget, always returning at least one item when non-empty) and subscribes to `thread.event`. A detached thread also gets its cached options, commands and saved choices. |
 | `threads.close` | `ThreadIdParams` | `Empty` | Unsubscribes. Does not stop the agent. |
-| `threads.items` | `ThreadItemsParams` | `ThreadItemsResult` | Read backwards before `before`, or supply `after` to read forward between the two exclusive cursors. `hasMore` refers to the requested direction within the bounds. |
+| `threads.items` | `ThreadItemsParams` | `ThreadItemsResult` | Read backwards before `before`, or supply `after` to read forward between the two exclusive cursors, bounded by both `limit` and the per-page byte budget (always returning at least one item when any match). `hasMore` refers to the requested direction within the bounds. |
 | `threads.find` | `ThreadFindParams` | `ThreadFindResult` | Literal, case-insensitive find over plain user text and visible Markdown text of agent messages of one thread, including history the client has not loaded yet. Returns the matching item IDs and ordinals, oldest first, with an occurrence count each. |
 | `threads.turns` | `ThreadIdParams` | `ThreadTurnsResult` | Every user turn of one thread, oldest first, including history the client has not loaded yet: the user message ID and ordinal, the start of its text, and the start of the turn's last agent message. Feeds the turn rail and previous/next turn. |
 | `threads.start` | `ThreadStartParams` | `ThreadResult` | Creates the native session, sends the first message, subscribes. |

@@ -117,6 +117,8 @@ export const fr: Record<MessageKey, string> = {
   "thread.jumpLatest": "Aller au plus récent",
   "thread.notFound": "Impossible de charger ce fil.",
   "thread.reconnecting": "Connexion perdue. Reconnexion…",
+  "thread.loadDisconnected": "La connexion s’est interrompue à plusieurs reprises pendant le chargement de ce fil.",
+  "thread.backToList": "Retour aux fils",
   "thread.empty": "Aucun message pour l’instant.",
   "thread.emptyCatalogRemote": "Cette session a tourné sur une autre machine. Seul son titre est en cache local ; ses messages sont sur cette machine.",
   "thread.emptyCatalogCloud": "Entrée sans contenu issue du catalogue cloud de Codex. Ses messages ne sont pas stockés ici.",

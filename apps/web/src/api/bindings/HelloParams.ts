@@ -5,4 +5,9 @@ export type HelloParams = { clientName: string, protocolVersion: number,
  * The session string from `POST /api/auth/local` or `/api/auth/pair`. A connection can call nothing
  * else until a hello with a valid session succeeded.
  */
-session?: string, };
+session?: string, 
+/**
+ * Outbound frame encodings this client can decode (currently `"gzip"`). When negotiated, the
+ * server may send large JSON payloads as compressed binary WebSocket frames.
+ */
+compression?: Array<string>, };

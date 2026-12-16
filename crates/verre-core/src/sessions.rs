@@ -22,6 +22,9 @@ use crate::{
 const DORMANT_THREADS: usize = 64;
 const RETAINED_EVENTS: usize = 256;
 const RETAINED_SENDS: usize = 256;
+/// Soft uncompressed JSON byte cap for one page of timeline items (`threads.open` / `threads.items`).
+/// At least one item is always returned so pagination always makes progress even on oversized items.
+const PAGE_BYTE_BUDGET: usize = 512 * 1024;
 const IDLE_OPTIONS_RETRY: Duration = Duration::from_secs(60);
 const IDLE_OPTIONS_RETRY_MAX: Duration = Duration::from_secs(30 * 60);
 
@@ -951,7 +954,17 @@ impl Thread {
         let end = state.items.partition_point(|item| item.ordinal < before);
         if let Some(after) = after {
             let start = state.items[..end].partition_point(|item| item.ordinal <= after);
-            let stop = end.min(start + page_limit(limit, 200, 2000));
+            let latest = end.min(start + page_limit(limit, 200, 2000));
+            let mut stop = start;
+            let mut bytes = 0usize;
+            while stop < latest {
+                let item_bytes = estimated_item_bytes(&state.items[stop], PAGE_BYTE_BUDGET);
+                if stop > start && bytes.saturating_add(item_bytes) > PAGE_BYTE_BUDGET {
+                    break;
+                }
+                bytes = bytes.saturating_add(item_bytes);
+                stop += 1;
+            }
             return ThreadItemsResult {
                 items: state.items[start..stop].to_vec(),
                 has_more: stop < end,
@@ -2232,7 +2245,18 @@ impl Timeline {
     }
 
     fn page(&self, end: usize, limit: Option<u32>) -> ThreadItemsResult {
-        let start = end.saturating_sub(page_limit(limit, 200, 2000));
+        let earliest = end.saturating_sub(page_limit(limit, 200, 2000));
+        let mut start = end;
+        let mut bytes = 0usize;
+        while start > earliest {
+            let next = start - 1;
+            let item_bytes = estimated_item_bytes(&self.items[next], PAGE_BYTE_BUDGET);
+            if start < end && bytes.saturating_add(item_bytes) > PAGE_BYTE_BUDGET {
+                break;
+            }
+            bytes = bytes.saturating_add(item_bytes);
+            start = next;
+        }
         ThreadItemsResult {
             items: self.items[start..end].to_vec(),
             has_more: start > 0,
@@ -2912,6 +2936,180 @@ fn new_summary(
     summary
 }
 
+fn estimated_item_bytes(item: &Item, cap: usize) -> usize {
+    let cap = cap.saturating_add(1);
+    let mut total = 128usize
+        .saturating_add(item.id.len())
+        .saturating_add(item.turn_id.as_deref().map_or(0, str::len))
+        .min(cap);
+    let add = |total: &mut usize, n: usize| {
+        *total = total.saturating_add(n).min(cap);
+    };
+    match &item.kind {
+        ItemKind::UserMessage { content } => {
+            for block in content {
+                match block {
+                    ContentBlock::Text { text } => add(&mut total, text.len().saturating_add(32)),
+                    ContentBlock::Image {
+                        mime_type,
+                        data,
+                        uri,
+                    } => {
+                        add(&mut total, mime_type.len().saturating_add(48));
+                        if let Some(data) = data {
+                            add(&mut total, data.len());
+                        }
+                        if let Some(uri) = uri {
+                            add(&mut total, uri.len());
+                        }
+                    }
+                    ContentBlock::File { path, name } => {
+                        add(&mut total, path.len().saturating_add(32));
+                        if let Some(name) = name {
+                            add(&mut total, name.len());
+                        }
+                    }
+                }
+                if total >= cap {
+                    return cap;
+                }
+            }
+        }
+        ItemKind::AgentMessage { text, .. } | ItemKind::Reasoning { text, .. } => {
+            add(&mut total, text.len().saturating_add(32));
+        }
+        ItemKind::ToolCall(tool) => {
+            add(
+                &mut total,
+                tool.call_id
+                    .len()
+                    .saturating_add(tool.title.len())
+                    .saturating_add(tool.name.as_deref().map_or(0, str::len))
+                    .saturating_add(128),
+            );
+            if let Some(input) = &tool.input {
+                let extra = estimated_json_bytes(input, cap.saturating_sub(total));
+                add(&mut total, extra);
+            }
+            if total < cap {
+                if let Some(output) = &tool.output {
+                    let extra = estimated_json_bytes(output, cap.saturating_sub(total));
+                    add(&mut total, extra);
+                }
+            }
+            for block in &tool.content {
+                if total >= cap {
+                    return cap;
+                }
+                match block {
+                    ToolContent::Text { text } => add(&mut total, text.len().saturating_add(32)),
+                    ToolContent::Diff {
+                        path,
+                        old_text,
+                        new_text,
+                        unified,
+                    } => {
+                        add(&mut total, path.len().saturating_add(64));
+                        if let Some(text) = old_text {
+                            add(&mut total, text.len());
+                        }
+                        if let Some(text) = new_text {
+                            add(&mut total, text.len());
+                        }
+                        if let Some(text) = unified {
+                            add(&mut total, text.len());
+                        }
+                    }
+                    ToolContent::Terminal {
+                        command,
+                        cwd,
+                        output,
+                        ..
+                    } => {
+                        add(&mut total, output.len().saturating_add(64));
+                        if let Some(command) = command {
+                            add(&mut total, command.len());
+                        }
+                        if let Some(cwd) = cwd {
+                            add(&mut total, cwd.len());
+                        }
+                    }
+                    ToolContent::Image { mime_type, data } => {
+                        add(
+                            &mut total,
+                            mime_type
+                                .len()
+                                .saturating_add(data.len())
+                                .saturating_add(48),
+                        );
+                    }
+                }
+            }
+            for location in &tool.locations {
+                add(&mut total, location.path.len().saturating_add(24));
+            }
+            for child in &tool.child_thread_ids {
+                add(&mut total, child.len().saturating_add(4));
+            }
+        }
+        ItemKind::Plan { entries } => {
+            for entry in entries {
+                add(&mut total, entry.content.len().saturating_add(32));
+            }
+        }
+        ItemKind::Request(request) => {
+            add(
+                &mut total,
+                request
+                    .request_id
+                    .len()
+                    .saturating_add(request.title.len())
+                    .saturating_add(request.detail.as_deref().map_or(0, str::len))
+                    .saturating_add(256),
+            );
+        }
+        ItemKind::Notice { text, detail, .. } => {
+            add(&mut total, text.len().saturating_add(48));
+            if let Some(detail) = detail {
+                let extra = estimated_json_bytes(detail, cap.saturating_sub(total));
+                add(&mut total, extra);
+            }
+        }
+        ItemKind::TurnEnd { .. } => add(&mut total, 128),
+    }
+    total
+}
+
+fn estimated_json_bytes(value: &serde_json::Value, cap: usize) -> usize {
+    let mut total = 0usize;
+    let mut stack = vec![value];
+    while let Some(node) = stack.pop() {
+        let delta = match node {
+            serde_json::Value::Null => 4,
+            serde_json::Value::Bool(_) => 5,
+            serde_json::Value::Number(_) => 12,
+            serde_json::Value::String(text) => text.len().saturating_add(2),
+            serde_json::Value::Array(items) => {
+                stack.extend(items.iter());
+                items.len().saturating_add(2)
+            }
+            serde_json::Value::Object(map) => {
+                let mut overhead = 2usize;
+                for (key, val) in map {
+                    overhead = overhead.saturating_add(key.len()).saturating_add(4);
+                    stack.push(val);
+                }
+                overhead
+            }
+        };
+        total = total.saturating_add(delta);
+        if total >= cap {
+            return cap;
+        }
+    }
+    total
+}
+
 #[cfg(test)]
 impl Sessions {
     pub(crate) fn insert_test_status(&self, core: &Arc<Core>, id: &str, status: ThreadStatus) {
@@ -3395,6 +3593,73 @@ mod tests {
         assert!(newer.has_more);
         assert!(!thread.items(7, Some(4), Some(2)).has_more);
         assert!(thread.items(7, Some(9), Some(2)).items.is_empty());
+    }
+
+    #[test]
+    fn paging_bounds_bytes_and_always_makes_progress() {
+        let (_root, core) = test_core();
+        let mut state = Timeline::new(new_summary("fake", "big", "big".into(), None));
+        let chunk = "x".repeat(200 * 1024);
+        let giant = "y".repeat(PAGE_BYTE_BUDGET + 64 * 1024);
+        for i in 1..=4 {
+            state.item(ItemDraft {
+                id: format!("m{i}"),
+                ts: Some(i),
+                turn_id: None,
+                kind: ItemKind::AgentMessage {
+                    text: chunk.clone(),
+                    streaming: false,
+                },
+            });
+        }
+        state.item(ItemDraft {
+            id: "giant".into(),
+            ts: Some(5),
+            turn_id: None,
+            kind: ItemKind::AgentMessage {
+                text: giant,
+                streaming: false,
+            },
+        });
+        let thread = Thread::new(&core, state);
+
+        // Newest item alone exceeds the budget, so the first page still returns it and marks has_more.
+        let first = thread.snapshot(Some(200));
+        assert_eq!(first.items.len(), 1);
+        assert_eq!(first.items[0].id, "giant");
+        assert!(first.has_more);
+
+        // Next backward page packs two 200 KiB items (~400 KiB <= 512 KiB) and stops before the third.
+        let second = thread.items(first.items[0].ordinal, None, Some(200));
+        assert_eq!(second.items.len(), 2);
+        assert_eq!(second.items[0].id, "m3");
+        assert_eq!(second.items[1].id, "m4");
+        assert!(second.has_more);
+
+        // Remaining two items finish the history.
+        let third = thread.items(second.items[0].ordinal, None, Some(200));
+        assert_eq!(third.items.len(), 2);
+        assert_eq!(third.items[0].id, "m1");
+        assert_eq!(third.items[1].id, "m2");
+        assert!(!third.has_more);
+
+        // Forward paging applies the same budget and still returns a single oversized item.
+        let forward_one = thread.items(u64::MAX, Some(0), Some(200));
+        assert_eq!(forward_one.items.len(), 2);
+        assert_eq!(forward_one.items[0].id, "m1");
+        assert_eq!(forward_one.items[1].id, "m2");
+        assert!(forward_one.has_more);
+
+        let forward_two = thread.items(u64::MAX, Some(forward_one.items[1].ordinal), Some(200));
+        assert_eq!(forward_two.items.len(), 2);
+        assert_eq!(forward_two.items[0].id, "m3");
+        assert_eq!(forward_two.items[1].id, "m4");
+        assert!(forward_two.has_more);
+
+        let forward_giant = thread.items(u64::MAX, Some(forward_two.items[1].ordinal), Some(200));
+        assert_eq!(forward_giant.items.len(), 1);
+        assert_eq!(forward_giant.items[0].id, "giant");
+        assert!(!forward_giant.has_more);
     }
 
     fn test_core() -> (tempfile::TempDir, Arc<Core>) {

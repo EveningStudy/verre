@@ -117,6 +117,8 @@ export const ja: Record<MessageKey, string> = {
   "thread.jumpLatest": "最新へ移動",
   "thread.notFound": "このスレッドを読み込めませんでした。",
   "thread.reconnecting": "接続が切れました。再接続しています…",
+  "thread.loadDisconnected": "このスレッドの読み込み中に接続が繰り返し切断されました。",
+  "thread.backToList": "スレッド一覧に戻る",
   "thread.empty": "メッセージはまだありません。",
   "thread.emptyCatalogRemote": "このセッションは別のマシンで実行されました。ローカルにはタイトルのみがキャッシュされており、メッセージ本体はそのマシンにあります。",
   "thread.emptyCatalogCloud": "Codex のクラウドカタログにあるタイトルのみの項目です。メッセージはこのマシンに保存されていません。",

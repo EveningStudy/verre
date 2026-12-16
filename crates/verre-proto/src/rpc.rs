@@ -1,6 +1,7 @@
 //! Envelopes, methods and events of the UI protocol.
 //!
-//! Transport: one WebSocket at `/api/ws`, JSON text frames.
+//! Transport: one WebSocket at `/api/ws`, JSON text frames (or gzip-compressed binary frames
+//! for large server-to-client payloads when negotiated in `app.hello`).
 //! - client -> server: [`RpcRequest`]
 //! - server -> client: [`RpcResponse`] (has `id`) or [`ServerEvent`] (has `event`)
 //!
@@ -153,6 +154,10 @@ pub struct HelloParams {
     /// The session string from `POST /api/auth/local` or `/api/auth/pair`. A connection can call nothing
     /// else until a hello with a valid session succeeded.
     pub session: Option<String>,
+    /// Outbound frame encodings this client can decode (currently `"gzip"`). When negotiated, the
+    /// server may send large JSON payloads as compressed binary WebSocket frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression: Option<Vec<String>>,
 }
 
 /// Body of a successful `POST /api/auth/local` or `POST /api/auth/pair`. The client keeps `session` in

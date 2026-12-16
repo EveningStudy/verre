@@ -117,6 +117,8 @@ export const zhHant: Record<MessageKey, string> = {
   "thread.jumpLatest": "跳至最新",
   "thread.notFound": "無法載入此對話。",
   "thread.reconnecting": "連線已中斷，正在重新連線…",
+  "thread.loadDisconnected": "載入此對話時連線反覆中斷。",
+  "thread.backToList": "返回對話清單",
   "thread.empty": "尚無訊息。",
   "thread.emptyCatalogRemote": "此工作階段是在另一台裝置上執行的。本機僅快取標題目錄，完整訊息儲存在該裝置上。",
   "thread.emptyCatalogCloud": "這是 Codex 雲端目錄中僅含標題的項目，訊息內容未儲存在本機。",

@@ -117,6 +117,8 @@ export const de: Record<MessageKey, string> = {
   "thread.jumpLatest": "Zum Ende",
   "thread.notFound": "Dieser Thread konnte nicht geladen werden.",
   "thread.reconnecting": "Verbindung unterbrochen. Verbinde neu…",
+  "thread.loadDisconnected": "Die Verbindung wurde beim Laden dieses Threads wiederholt unterbrochen.",
+  "thread.backToList": "Zurück zu den Threads",
   "thread.empty": "Noch keine Nachrichten.",
   "thread.emptyCatalogRemote": "Diese Sitzung lief auf einem anderen Rechner. Lokal ist nur der Titel zwischengespeichert; die Nachrichten liegen dort.",
   "thread.emptyCatalogCloud": "Reiner Titeleintrag aus dem Cloud-Katalog von Codex. Die Nachrichten sind nicht auf diesem Gerät gespeichert.",

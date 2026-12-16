@@ -115,6 +115,8 @@ export const en = {
   "thread.jumpLatest": "Jump to latest",
   "thread.notFound": "This thread could not be loaded.",
   "thread.reconnecting": "Connection lost. Reconnecting…",
+  "thread.loadDisconnected": "Connection kept dropping while loading this thread.",
+  "thread.backToList": "Back to threads",
   "thread.empty": "No messages yet.",
   "thread.emptyCatalogRemote": "This session ran on another machine. Only its title is cached locally; its messages live on that machine.",
   "thread.emptyCatalogCloud": "Title-only entry from Codex's cloud catalog. Its messages are not stored on this machine.",

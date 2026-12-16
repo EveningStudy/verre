@@ -54,26 +54,52 @@ import { Timeline, isPendingRequest } from "./Timeline";
 
 let expandChildrenOnLoad = new URLSearchParams(location.search).get("expand") === "children";
 
+const MAX_AUTO_RETRIES = 2;
+
 export function ThreadView({ threadId }: { threadId: string }) {
   const t = useT();
   const thread = useStore((s) => s.open[threadId]);
   const summary = useStore((s) => s.threads[threadId] ?? s.open[threadId]?.summary);
   const [failure, setFailure] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
+  const [autoRetries, setAutoRetries] = useState(0);
   const agent = useStore((s) => s.agents.find((a) => a.id === (summary?.agentId ?? threadId.split(":")[0])));
 
   useEffect(() => {
+    setAutoRetries(0);
+  }, [threadId]);
+
+  useEffect(() => {
+    let active = true;
     setFailure(null);
     actions.retain(threadId);
-    actions.openThread(threadId).catch((error: unknown) => setFailure(error ?? true));
-    return () => actions.release(threadId);
+    actions.openThread(threadId).catch((error: unknown) => {
+      if (active) setFailure(error ?? true);
+    });
+    return () => {
+      active = false;
+      actions.release(threadId);
+    };
   }, [threadId, attempt]);
 
   const disconnected = failure instanceof RpcFailure && failure.code === "disconnected";
+  const retryExhausted = disconnected && autoRetries >= MAX_AUTO_RETRIES;
   const connection = useStore((s) => s.connection);
   useEffect(() => {
-    if (disconnected && connection === "open") setAttempt((n) => n + 1);
-  }, [disconnected, connection]);
+    if (!disconnected || connection !== "open") return;
+    if (autoRetries < MAX_AUTO_RETRIES) {
+      setAutoRetries((n) => n + 1);
+      setAttempt((n) => n + 1);
+    }
+  }, [disconnected, connection, autoRetries]);
+
+  useEffect(() => {
+    if (thread) setAutoRetries(0);
+  }, [thread]);
+
+  useEffect(() => {
+    if (retryExhausted) actions.clearResumedThread(threadId);
+  }, [retryExhausted, threadId]);
 
   const firstChild = useStore((s) => {
     if (!expandChildrenOnLoad) return undefined;
@@ -86,26 +112,55 @@ export function ThreadView({ threadId }: { threadId: string }) {
     actions.openChildDrawer(firstChild);
   }, [firstChild]);
 
+  const retry = () => {
+    setAutoRetries(0);
+    setAttempt((n) => n + 1);
+  };
+
+  const leaveThread = () => {
+    actions.navigate({ view: "empty" }, true);
+    if (!window.matchMedia?.("(min-width: 48rem)").matches) {
+      useStore.setState({ mobileSidebarOpen: true });
+    }
+  };
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {summary ? <ThreadHeader thread={thread} threadId={threadId} /> : <BareHeader />}
+        {summary ? <ThreadHeader thread={thread} threadId={threadId} /> : <BareHeader loading={!failure} />}
         {failure && !thread ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-(--workspace-gutter) text-sm text-muted-foreground">
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-(--workspace-gutter) text-center text-sm text-muted-foreground">
             {needsAuth(failure) && agent ? (
-              <SignInCard agent={agent} onDone={() => setAttempt((n) => n + 1)} />
-            ) : disconnected ? (
+              <SignInCard agent={agent} onDone={retry} />
+            ) : disconnected && !retryExhausted ? (
               <span className="flex items-center gap-2">
                 <Spinner className="size-3.5" />
                 {t("thread.reconnecting")}
               </span>
+            ) : retryExhausted ? (
+              <>
+                <span className="max-w-md">{t("thread.loadDisconnected")}</span>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button size="sm" variant="outline" onClick={retry}>
+                    {t("common.retry")}
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={leaveThread}>
+                    {t("thread.backToList")}
+                  </Button>
+                </div>
+              </>
             ) : (
               <>
                 <span>{t("thread.notFound")}</span>
                 {failure instanceof RpcFailure ? <span className="max-w-lg text-center text-xs">{failure.message}</span> : null}
-                <Button size="sm" variant="outline" onClick={() => setAttempt((n) => n + 1)}>
-                  {t("common.retry")}
-                </Button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button size="sm" variant="outline" onClick={retry}>
+                    {t("common.retry")}
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={leaveThread}>
+                    {t("thread.backToList")}
+                  </Button>
+                </div>
               </>
             )}
           </div>
@@ -146,13 +201,13 @@ function DockedRequests({ thread }: { thread: OpenThread }) {
   );
 }
 
-function BareHeader() {
+function BareHeader({ loading }: { loading: boolean }) {
   const drag = useWindowDragProps();
   const chromeClass = useHeaderChromeClass("main");
   return (
     <header {...drag} className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-(--workspace-gutter)", chromeClass)}>
       <MobileSidebarButton />
-      <Spinner className="size-3.5 text-muted-foreground" />
+      {loading ? <Spinner className="size-3.5 text-muted-foreground" /> : null}
     </header>
   );
 }
