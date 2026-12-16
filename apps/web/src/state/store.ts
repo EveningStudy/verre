@@ -805,9 +805,7 @@ function fetchAgents(refresh: boolean): Promise<AgentInfo[]> {
 
 async function loadLists() {
   const api = client();
-  void fetchAgents(false).catch((error) => {
-    if (!(error instanceof RpcFailure && error.code === "disconnected")) toast.error(errorMessage(error));
-  });
+  void fetchAgents(false).catch((error) => toast.error(errorMessage(error)));
   const meta = Promise.all([
     api.request("projects.list", {}),
     api.request("settings.get", {}).catch(() => null),
@@ -1050,8 +1048,9 @@ export function startSync() {
         if (completed) markInitialListsSettled();
       })
       .catch((error) => {
-        if (error instanceof RpcFailure && error.code === "disconnected") return;
-        markInitialListsSettled();
+        if (!(error instanceof RpcFailure && error.code === "disconnected")) {
+          markInitialListsSettled();
+        }
         toast.error(errorMessage(error));
       });
     if (info?.indexError && !indexErrorShown) {

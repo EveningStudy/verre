@@ -977,12 +977,21 @@ try {
         transmit.call(this, message);
       };
       const onmessage = Object.getOwnPropertyDescriptor(prototype, "onmessage");
+      const decodeData = async (data) => {
+        if (typeof data === "string") return data;
+        const bytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : new Uint8Array(data);
+        const stream = new DecompressionStream("gzip");
+        const writer = stream.writable.getWriter();
+        const write = writer.write(bytes).then(() => writer.close());
+        const [text] = await Promise.all([new Response(stream.readable).text(), write]);
+        return text;
+      };
       Object.defineProperty(prototype, "onmessage", {
         ...onmessage,
         set(listener) {
           activeListener = listener;
-          onmessage.set.call(this, (event) => {
-            const parsed = JSON.parse(event.data);
+          let chain = null;
+          const handle = (socket, event, parsed) => {
             if (openRequests.has(parsed.id) && parsed.result) {
               const threadId = openRequests.get(parsed.id);
               openRequests.delete(parsed.id);
@@ -1000,15 +1009,30 @@ try {
             }
             if (window.heldRequest && parsed.id === window.heldRequest) {
               window.heldRequest = null;
-              window.deliverStart = () => listener.call(this, event);
+              window.deliverStart = () => listener.call(socket, event);
               return;
             }
-            if (pending.has(this) && parsed.id === pending.get(this)) {
+            if (pending.has(socket) && parsed.id === pending.get(socket)) {
               window.droppedResponse = parsed;
-              this.close();
+              socket.close();
               return;
             }
-            listener.call(this, event);
+            listener.call(socket, event);
+          };
+          onmessage.set.call(this, function (event) {
+            if (typeof event.data === "string" && chain === null) {
+              handle(this, event, JSON.parse(event.data));
+              return;
+            }
+            const prev = chain ?? Promise.resolve();
+            const next = prev.then(async () => {
+              const text = typeof event.data === "string" ? event.data : await decodeData(event.data);
+              handle(this, event, JSON.parse(text));
+            });
+            chain = next;
+            next.finally(() => {
+              if (chain === next) chain = null;
+            });
           });
         },
       });

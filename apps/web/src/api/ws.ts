@@ -19,7 +19,7 @@ const MAX_BACKOFF_MS = 15_000;
 const STABLE_CONNECTION_MS = 15_000;
 const CONNECT_TIMEOUT_MS = 12_000;
 const HEARTBEAT_INTERVAL_MS = 25_000;
-const HEARTBEAT_TIMEOUT_MS = 12_000;
+const HEARTBEAT_TIMEOUT_MS = 8_000;
 const HEARTBEAT_ACTIVITY_GRACE_MS = 2_000;
 const HEARTBEAT_TIMEOUT_CLOSE_CODE = 4000;
 const AUTH_TIMEOUT_MS = 15_000;
@@ -139,7 +139,7 @@ export class WsTransport implements Transport {
 
   private checkConnection(resetBackoff: boolean) {
     if (this.current === "open" && this.socket) {
-      if (Date.now() - this.lastActivityAt > HEARTBEAT_ACTIVITY_GRACE_MS) {
+      if (resetBackoff || Date.now() - this.lastActivityAt > HEARTBEAT_ACTIVITY_GRACE_MS) {
         this.heartbeat(this.socket);
       }
       return;

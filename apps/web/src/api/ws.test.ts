@@ -178,7 +178,7 @@ describe("WsTransport", () => {
     expect(FakeWebSocket.instances).toHaveLength(4);
   });
 
-  it("extends heartbeat on server activity and closes with 4000 only after 12s silence", () => {
+  it("extends heartbeat on server activity and closes with 4000 only after 8s silence", () => {
     vi.useFakeTimers();
     const transport = createTransport();
     const socket = FakeWebSocket.instances[0]!;
@@ -195,12 +195,30 @@ describe("WsTransport", () => {
     expect(socket.sent).toHaveLength(2);
     expect(JSON.parse(socket.sent[1]!).method).toBe("app.ping");
 
-    // Still alive at 11.9s; closes with 4000 at 12s.
-    vi.advanceTimersByTime(11_999);
+    // Still alive at 7.9s; closes with 4000 at 8s.
+    vi.advanceTimersByTime(7_999);
     expect(transport.status()).toBe("open");
     vi.advanceTimersByTime(1);
     expect(transport.status()).toBe("closed");
     expect(socket.closedWith).toBe(4000);
+  });
+
+  it("probes immediately on online event even right after recent server activity", () => {
+    vi.useFakeTimers();
+    const listeners = new Map<string, () => void>();
+    vi.stubGlobal("window", {
+      addEventListener: (event: string, fn: () => void) => {
+        listeners.set(event, fn);
+      },
+    });
+    createTransport();
+    const socket = FakeWebSocket.instances[0]!;
+    completeHello(socket);
+
+    socket.receive(JSON.stringify({ event: "projects.updated", data: { projects: [] } }));
+    listeners.get("online")?.();
+    expect(socket.sent).toHaveLength(2);
+    expect(JSON.parse(socket.sent[1]!).method).toBe("app.ping");
   });
 
   it("notifies open status before flushing queued requests and sets closed before rejecting in-flight calls", async () => {
