@@ -1174,7 +1174,12 @@ impl Core {
         &self,
         summary: &ThreadSummary,
     ) -> (AgentOptionsResult, CachedOptions) {
-        let own = self.store.thread_options(&summary.id).ok().flatten();
+        let own = self
+            .store
+            .thread_options(&summary.id)
+            .ok()
+            .flatten()
+            .filter(|options| options.iter().all(|option| !option.choices.is_empty()));
         let native_commands = self
             .registry()
             .get(&summary.agent_id)

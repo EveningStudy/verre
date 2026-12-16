@@ -334,11 +334,15 @@ function ActiveFileRef({ target, variant, children }: { target: FileTarget; vari
 /** Opens in the system browser; right-click offers the same and copying the address. */
 function WebLink({ href, children }: { href: string; children: ReactNode }) {
   const t = useT();
-  const copy = () => void copyText(href).then(() => toast.success(t("common.copied")));
+  const copy = () => void copyText(href).then((ok) => ok && toast.success(t("common.copied")));
   return (
     <ContextMenu
+      className="max-w-[min(24rem,calc(100vw-2rem))]"
       content={() => (
         <>
+          <div title={href} className="truncate px-2 pt-1 pb-1.5 font-mono text-2xs text-muted-foreground">
+            {href}
+          </div>
           <MenuItem onClick={() => window.open(href, "_blank", "noopener,noreferrer")}>
             <ExternalLinkIcon />
             {t("open.browser")}
@@ -453,7 +457,7 @@ function inline(tokens: Token[] | undefined, renderMath: MathRenderFn | null, ke
         return <br key={key} />;
       case "link": {
         const link = token as Tokens.Link;
-        const href = safeHref(link.href);
+        const href = safeHref(decode(link.href));
         if (href?.startsWith("#")) {
           return (
             <a key={key} href={href}>

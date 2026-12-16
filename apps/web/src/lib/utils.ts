@@ -23,11 +23,16 @@ export async function copyText(text: string) {
   } catch {
     const area = document.createElement("textarea");
     area.value = text;
+    area.setAttribute("readonly", "");
     area.style.position = "fixed";
     area.style.opacity = "0";
-    document.body.append(area);
+    area.style.pointerEvents = "none";
+    const host = document.activeElement?.closest('[role="menu"], [role="dialog"], [role="alertdialog"]') ?? document.body;
+    host.append(area);
+    area.focus({ preventScroll: true });
     area.select();
-    const ok = document.execCommand("copy");
+    area.setSelectionRange(0, text.length);
+    const ok = document.activeElement === area && document.execCommand("copy");
     area.remove();
     return ok;
   }

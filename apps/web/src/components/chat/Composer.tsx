@@ -103,6 +103,7 @@ function dangerActive(option: ConfigOption) {
 }
 
 export function partitionOptions(options: ConfigOption[]) {
+  const selectable = options.filter((option) => option.choices.length > 0);
   const primary: ConfigOption[] = [];
   const seen = new Set<string>();
   const push = (option: ConfigOption | undefined) => {
@@ -110,19 +111,19 @@ export function partitionOptions(options: ConfigOption[]) {
     seen.add(option.id);
     primary.push(option);
   };
-  const modes = options.filter((option) => option.category === "mode");
+  const modes = selectable.filter((option) => option.category === "mode");
   const primaryMode = modes.find((option) => /permission|sandbox/i.test(option.id)) ?? modes[0];
   const approvalMode = modes.find((option) => option.id === "approvalPolicy" && option.id !== primaryMode?.id);
 
-  push(options.find((option) => option.category === "model"));
-  push(options.find((option) => option.category === "thought_level"));
+  push(selectable.find((option) => option.category === "model"));
+  push(selectable.find((option) => option.category === "thought_level"));
   push(primaryMode);
   push(approvalMode);
-  for (const option of options) {
+  for (const option of selectable) {
     if (dangerActive(option)) push(option);
   }
 
-  const remaining = options.filter((option) => !seen.has(option.id));
+  const remaining = selectable.filter((option) => !seen.has(option.id));
   return {
     primary,
     extra: [

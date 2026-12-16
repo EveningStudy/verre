@@ -168,6 +168,45 @@ function maskMathSpans(src: string): string {
     });
 }
 
+const AUTOLINK_STOP =
+  /[\s\x00-\x1f\x7f<>"`\\{}|\u2000-\u206f\u3000-\u303f\ufe10-\ufe6f\uff00-\uffef\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+function countChar(text: string, ch: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === ch) count++;
+  }
+  return count;
+}
+
+/** Trims bare GFM URLs before CJK prose/punctuation and unmatched delimiters so links never swallow the rest of a sentence. */
+export function trimAutolinkUrl(raw: string): string {
+  const stop = raw.search(AUTOLINK_STOP);
+  let url = stop >= 0 ? raw.slice(0, stop) : raw;
+  let prev: string;
+  do {
+    prev = url;
+    url = url.replace(/&[a-zA-Z0-9]+;$/, "");
+    url = url.replace(/[?!.,:;*_'"~]+$/, "");
+    if (url.endsWith(")") && countChar(url, ")") > countChar(url, "(")) url = url.slice(0, -1);
+    else if (url.endsWith("(") && countChar(url, "(") > countChar(url, ")")) url = url.slice(0, -1);
+    else if (url.endsWith("]") && countChar(url, "]") > countChar(url, "[")) url = url.slice(0, -1);
+    else if (url.endsWith("[") && countChar(url, "[") > countChar(url, "]")) url = url.slice(0, -1);
+  } while (url !== prev);
+  return url;
+}
+
+function hasAutolinkHost(prefix: string, url: string): boolean {
+  const rest = url.slice(prefix.length);
+  if (!rest) return false;
+  const authority = rest.split(/[/?#]/, 1)[0] ?? "";
+  const host = authority.slice(authority.lastIndexOf("@") + 1);
+  if (prefix.toLowerCase() === "www.") {
+    return /^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?::\d+)?$/.test(host);
+  }
+  return /^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*(?::\d+)?$/.test(host);
+}
+
 const BLOCK_DOLLAR = /^[ ]{0,3}\$\$(?:\r?\n([\s\S]+?)\r?\n[ ]{0,3}\$\$|([^\r\n]+?)\$\$)[ \t]*(?:\r?\n|$)/;
 const BLOCK_BRACKET = /^[ ]{0,3}\\\[(?:\r?\n([\s\S]+?)\r?\n[ ]{0,3}\\\]|([^\r\n]+?)\\\])[ \t]*(?:\r?\n|$)/;
 const INLINE_DOUBLE_DOLLAR = /^\$\$(?!\$)((?:(?!\n\s*\n)[\s\S])+?)\$\$(?!\$)/;
@@ -179,6 +218,26 @@ const markdownOptions: MarkedExtension = {
   breaks: true,
   hooks: {
     emStrongMask: maskMathSpans,
+  },
+  tokenizer: {
+    url(src) {
+      if (!this.options.gfm) return false;
+      const cap = this.rules.inline.url.exec(src);
+      if (!cap) return undefined;
+      const prefix = cap[1];
+      if (!prefix) return false;
+      const text = trimAutolinkUrl(cap[0]);
+      if (!hasAutolinkHost(prefix, text)) return undefined;
+      const href = prefix.toLowerCase() === "www." ? `http://${text}` : text;
+      return {
+        type: "link",
+        raw: text,
+        text,
+        href,
+        autolink: true,
+        tokens: [{ type: "text", raw: text, text }],
+      };
+    },
   },
   extensions: [
     {

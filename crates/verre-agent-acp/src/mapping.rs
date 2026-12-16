@@ -298,17 +298,49 @@ pub struct Config {
     boolean: Vec<String>,
 }
 
+fn is_core_option(option: &ConfigOption) -> bool {
+    matches!(
+        option.category,
+        ConfigCategory::Mode | ConfigCategory::Model | ConfigCategory::ThoughtLevel
+    )
+}
+
 impl Config {
     pub fn update(&mut self, value: &Value) -> bool {
         let mut changed = false;
-        if let Some(options) = value["configOptions"].as_array() {
-            self.modern = options.iter().filter_map(config_option).collect();
-            self.boolean = options
+        if let Some(raw_options) = value["configOptions"].as_array() {
+            let parsed: Vec<_> = raw_options.iter().filter_map(config_option).collect();
+            let parsed_boolean: Vec<_> = raw_options
                 .iter()
                 .filter(|option| option["currentValue"].is_boolean())
                 .filter_map(|option| string(option, "id"))
                 .collect();
-            changed = true;
+            if parsed.is_empty() {
+                // Non-selectable or empty arrays (e.g. Devin's mid-session `workspace-dirs`
+                // with `options: []`) must not wipe the session's active options.
+            } else if self.modern.iter().any(is_core_option) && !parsed.iter().any(is_core_option) {
+                let previous = self.modern.clone();
+                for option in parsed {
+                    if parsed_boolean.iter().any(|id| id == &option.id) {
+                        if !self.boolean.iter().any(|id| id == &option.id) {
+                            self.boolean.push(option.id.clone());
+                        }
+                    } else {
+                        self.boolean.retain(|id| id != &option.id);
+                    }
+                    if let Some(existing) = self.modern.iter_mut().find(|item| item.id == option.id)
+                    {
+                        *existing = option;
+                    } else {
+                        self.modern.push(option);
+                    }
+                }
+                changed |= self.modern != previous;
+            } else {
+                self.modern = parsed;
+                self.boolean = parsed_boolean;
+                changed = true;
+            }
         }
         for (id, category, state, current_key, choices_key, value_key) in [
             (
@@ -329,22 +361,28 @@ impl Config {
             ),
         ] {
             if let Some(current_value) = string(&value[state], current_key) {
-                self.legacy.insert(
-                    id.to_owned(),
-                    ConfigOption {
-                        id: id.to_owned(),
-                        name: if id == "mode" { "Mode" } else { "Model" }.into(),
-                        description: None,
-                        category,
-                        current_value,
-                        choices: array(&value[state][choices_key])
-                            .filter_map(|choice| {
-                                config_choice(id, category, choice, value_key, None)
-                            })
-                            .collect(),
-                    },
-                );
-                changed = true;
+                let choices: Vec<_> = array(&value[state][choices_key])
+                    .filter_map(|choice| config_choice(id, category, choice, value_key, None))
+                    .collect();
+                if !choices.is_empty() {
+                    self.legacy.insert(
+                        id.to_owned(),
+                        ConfigOption {
+                            id: id.to_owned(),
+                            name: if id == "mode" { "Mode" } else { "Model" }.into(),
+                            description: None,
+                            category,
+                            current_value,
+                            choices,
+                        },
+                    );
+                    changed = true;
+                } else if let Some(existing) = self.legacy.get_mut(id) {
+                    if existing.current_value != current_value {
+                        existing.current_value = current_value;
+                        changed = true;
+                    }
+                }
             }
         }
         changed
@@ -524,7 +562,7 @@ fn config_option(value: &Value) -> Option<ConfigOption> {
             .collect();
         (current.to_string(), choices)
     } else {
-        let choices = array(&value["options"])
+        let choices: Vec<_> = array(&value["options"])
             .flat_map(|choice| {
                 if let Some(options) = choice["options"].as_array() {
                     options
@@ -540,6 +578,9 @@ fn config_option(value: &Value) -> Option<ConfigOption> {
                 }
             })
             .collect();
+        if choices.is_empty() {
+            return None;
+        }
         (current.as_str()?.to_owned(), choices)
     };
     Some(ConfigOption {
@@ -652,5 +693,212 @@ fn tool_content(value: &Value) -> Option<ToolContent> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn devin_full_options() -> Value {
+        json!({
+            "modes": {
+                "currentModeId": "bypass",
+                "availableModes": [
+                    { "id": "accept-edits", "name": "Code" },
+                    { "id": "bypass", "name": "Bypass Permissions" }
+                ]
+            },
+            "configOptions": [
+                {
+                    "id": "mode",
+                    "name": "Session Mode",
+                    "category": "mode",
+                    "type": "select",
+                    "currentValue": "bypass",
+                    "options": [
+                        { "value": "accept-edits", "name": "Code" },
+                        { "value": "bypass", "name": "Bypass Permissions" }
+                    ]
+                },
+                {
+                    "id": "model",
+                    "name": "Model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "gpt-6-3-astra-medium",
+                    "options": [
+                        { "value": "gpt-6-3-astra-medium", "name": "GPT 6.3 Astra" },
+                        { "value": "swe-2-flash", "name": "SWE-2 Flash" }
+                    ]
+                },
+                {
+                    "id": "thought_level",
+                    "name": "Thinking",
+                    "category": "thought_level",
+                    "type": "select",
+                    "currentValue": "high",
+                    "options": [
+                        { "value": "low", "name": "Low" },
+                        { "value": "high", "name": "High" }
+                    ]
+                },
+                {
+                    "id": "speed",
+                    "name": "Speed",
+                    "category": "model_config",
+                    "type": "select",
+                    "currentValue": "standard",
+                    "options": [
+                        { "value": "standard", "name": "Standard" },
+                        { "value": "fast", "name": "Fast" }
+                    ]
+                }
+            ]
+        })
+    }
+
+    #[test]
+    fn non_selectable_config_option_update_preserves_existing_session_options() {
+        let mut config = Config::default();
+        assert!(config.update(&devin_full_options()));
+        let ids = |config: &Config| {
+            config
+                .options()
+                .into_iter()
+                .map(|option| option.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&config), ["mode", "model", "thought_level", "speed"]);
+
+        // Reproduces Devin emitting a mid-session `workspace-dirs` update with empty `options: []`.
+        let workspace_dirs = json!({
+            "configOptions": [{
+                "id": "workspace-dirs",
+                "name": "Workspace Directories",
+                "type": "select",
+                "currentValue": "[\"C:\\\\Users\\\\Chris\\\\ai-memory\"]",
+                "options": []
+            }]
+        });
+        assert!(!config.update(&workspace_dirs));
+        assert_eq!(ids(&config), ["mode", "model", "thought_level", "speed"]);
+
+        // An empty `configOptions: []` reply also preserves the catalog so `set_current` can run.
+        assert!(!config.update(&json!({ "configOptions": [] })));
+        assert_eq!(ids(&config), ["mode", "model", "thought_level", "speed"]);
+    }
+
+    #[test]
+    fn auxiliary_only_config_option_update_merges_without_dropping_core_options() {
+        let mut config = Config::default();
+        assert!(config.update(&devin_full_options()));
+
+        let partial = json!({
+            "configOptions": [{
+                "id": "speed",
+                "name": "Speed",
+                "category": "model_config",
+                "type": "select",
+                "currentValue": "fast",
+                "options": [
+                    { "value": "standard", "name": "Standard" },
+                    { "value": "fast", "name": "Fast" }
+                ]
+            }, {
+                "id": "auto_commit",
+                "name": "Auto Commit",
+                "currentValue": true
+            }]
+        });
+        assert!(config.update(&partial));
+        let options = config.options();
+        let summary: Vec<_> = options
+            .iter()
+            .map(|o| format!("{}={}", o.id, o.current_value))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                "mode=bypass",
+                "model=gpt-6-3-astra-medium",
+                "thought_level=high",
+                "speed=fast",
+                "auto_commit=true"
+            ]
+        );
+        // Repeating an identical partial update reports no change.
+        assert!(!config.update(&partial));
+        // Boolean encoding stays tracked for merged boolean options.
+        let (method, params) = config.request("auto_commit", "false").unwrap();
+        assert_eq!(method, "session/set_config_option");
+        assert_eq!(params, json!({ "configId": "auto_commit", "value": false }));
+    }
+
+    #[test]
+    fn authoritative_config_update_still_removes_dependent_options() {
+        let mut config = Config::default();
+        assert!(config.update(&devin_full_options()));
+
+        // Switching to a model without `thought_level` or `speed` sends a full list with core options.
+        let switched = json!({
+            "configOptions": [
+                {
+                    "id": "mode",
+                    "name": "Session Mode",
+                    "category": "mode",
+                    "type": "select",
+                    "currentValue": "bypass",
+                    "options": [{ "value": "bypass", "name": "Bypass Permissions" }]
+                },
+                {
+                    "id": "model",
+                    "name": "Model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "swe-2-flash",
+                    "options": [{ "value": "swe-2-flash", "name": "SWE-2 Flash" }]
+                }
+            ]
+        });
+        assert!(config.update(&switched));
+        let ids: Vec<_> = config.options().into_iter().map(|o| o.id).collect();
+        assert_eq!(ids, ["mode", "model"]);
+
+        // An update containing only `mode` (e.g. model catalog unavailable) still replaces `modern`.
+        let mode_only = json!({
+            "configOptions": [{
+                "id": "mode",
+                "name": "Session Mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": "accept-edits",
+                "options": [{ "value": "accept-edits", "name": "Code" }]
+            }]
+        });
+        assert!(config.update(&mode_only));
+        let ids: Vec<_> = config.options().into_iter().map(|o| o.id).collect();
+        assert_eq!(ids, ["mode"]);
+    }
+
+    #[test]
+    fn legacy_mode_update_without_choices_preserves_existing_choices() {
+        let mut config = Config::default();
+        assert!(config.update(&json!({
+            "modes": {
+                "currentModeId": "accept-edits",
+                "availableModes": [
+                    { "id": "accept-edits", "name": "Code" },
+                    { "id": "bypass", "name": "Bypass Permissions" }
+                ]
+            }
+        })));
+        assert!(config.update(&json!({
+            "modes": { "currentModeId": "bypass" }
+        })));
+        let options = config.options();
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].current_value, "bypass");
+        assert_eq!(options[0].choices.len(), 2);
     }
 }

@@ -2461,6 +2461,30 @@ mod tests {
             .unwrap();
         assert_eq!(ids(&core).await, ["model=opus", "effortLevel=medium"]);
 
+        // A corrupted remembered option list with an unselectable empty-choices entry falls back
+        // to the agent's cached options so threads recover without losing model/thinking pickers.
+        let corrupted: Vec<verre_proto::ConfigOption> = serde_json::from_value(json!([
+            {
+                "id": "workspace-dirs",
+                "name": "Workspace Directories",
+                "category": "other",
+                "currentValue": "[]",
+                "choices": []
+            },
+            {
+                "id": "mode",
+                "name": "Mode",
+                "category": "mode",
+                "currentValue": "bypass",
+                "choices": [{ "value": "bypass", "name": "Bypass Permissions" }]
+            }
+        ]))
+        .unwrap();
+        core.store
+            .set_thread_options("kiro:idle", &corrupted)
+            .unwrap();
+        assert_eq!(ids(&core).await, ["model=opus"]);
+
         // An agent that reports no options keeps showing none.
         core.store.set_thread_options("kiro:idle", &[]).unwrap();
         assert!(ids(&core).await.is_empty());
