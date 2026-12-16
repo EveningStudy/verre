@@ -765,7 +765,8 @@ try {
     if (request.url === "/v1/chat/completions") {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       cleanups.push(body);
-      response.end(JSON.stringify({ choices: [{ message: { content: `${body.messages[1].content}.` } }] }));
+      const raw = body.messages[1].content.replace(/^<transcript>\n([\s\S]*)\n<\/transcript>$/, "$1");
+      response.end(JSON.stringify({ choices: [{ message: { content: `${raw}.` } }] }));
       return;
     }
     recordings.push({ method: request.method, path: request.url, body: Buffer.concat(chunks) });
@@ -855,7 +856,7 @@ try {
   assert.equal(await evaluate(`document.querySelector("textarea")?.value`), "Verre voice input.", "The shortcut must not type into the draft");
   assert.equal(recordings.length, 2);
   assert.equal(cleanups.length, 1);
-  assert.equal(cleanups[0].messages[1].content, "Verre voice input");
+  assert.equal(cleanups[0].messages[1].content, "<transcript>\nVerre voice input\n</transcript>");
   assert.equal(await evaluate(`testMicrophone[2].tracks[0].readyState`), "ended");
 
   const mic = await visiblePoint(dictate);
