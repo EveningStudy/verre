@@ -589,7 +589,7 @@ export const en = {
   "settings.titles": "Conversation titles",
   "settings.autoTitle": "Title new conversations automatically",
   "settings.autoTitleFor": "Title new conversations automatically ({agents} only)",
-  "settings.autoTitleHint": "Applies only to {agents} conversations started in Verre. After the first reply, Verre asks {agents} for a short title in a separate request and saves it as the conversation's name there. The request is not added to the conversation, but each title uses one more model request on your account.",
+  "settings.autoTitleHint": "Applies only to {agents} conversations started in Verre. When the first message is sent, Verre asks the agent for a short title in a separate request and saves it as the conversation's name there. The request is not added to the conversation, but each title uses one more model request on your account.",
   "settings.autoTitleNone": "None of the installed agents can write titles.",
   "settings.bypassMemory.project": "Per project",
   "settings.bypassMemory.global": "Global",

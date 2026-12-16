@@ -1,7 +1,12 @@
 use std::{
     collections::BTreeMap,
+    fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use tokio::sync::mpsc;
@@ -570,15 +575,85 @@ pub trait Agent: Send + Sync + 'static {
         Ok(true)
     }
 
-    /// Asks the agent, in a side request that does not enter the conversation, for a short title
-    /// of the attached session's conversation so far.
-    async fn suggest_title(&self, _native_id: &str) -> Result<String> {
+    /// Asks the agent, in an isolated side request that does not enter or persist to the
+    /// conversation, for a short title summarizing the opening prompt.
+    async fn suggest_title(&self, _native_id: &str, _prompt: &str) -> Result<String> {
         Err(AgentError::new(
             ErrorCode::BadRequest,
             "This agent cannot suggest a title",
         ))
     }
     async fn shutdown(&self);
+}
+
+const TITLE_INPUT_MAX_CHARS: usize = 2_000;
+
+/// Formats the user's opening message into a short, self-contained prompt for automatic titling.
+/// Returns `None` when the message contains no text.
+pub fn title_prompt(first_message: &str) -> Option<String> {
+    let trimmed = first_message.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let excerpt = truncate_title_input(trimmed, TITLE_INPUT_MAX_CHARS);
+    Some(format!(
+        "Write a short title (at most 8 words, or 18 CJK characters) summarizing the user's \
+         request below, in the same language the user wrote in. Reply with the title only—no \
+         quotes, no prefix, no trailing punctuation, and do not use tools.\n\n\
+         User message:\n{excerpt}"
+    ))
+}
+
+fn truncate_title_input(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_owned();
+    }
+    const MARKER: &str = "\n[...]\n";
+    let budget = max_chars.saturating_sub(MARKER.chars().count());
+    let head_len = budget * 3 / 4;
+    let tail_len = budget - head_len;
+    let head: String = text.chars().take(head_len).collect();
+    let tail: String = text.chars().skip(total.saturating_sub(tail_len)).collect();
+    format!("{head}{MARKER}{tail}")
+}
+
+/// An empty temporary directory removed on drop, used to keep isolated side requests out of the
+/// user's project workspace.
+pub struct EphemeralDir(PathBuf);
+
+impl EphemeralDir {
+    pub fn create(prefix: &str) -> io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir();
+        let pid = std::process::id();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        for _ in 0..32 {
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = root.join(format!("{prefix}-{pid}-{stamp:x}-{seq}"));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Could not create temporary directory",
+        ))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for EphemeralDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 /// The first line of a suggested title, without quotes, a `Title:` label or trailing full stop,
@@ -588,6 +663,8 @@ pub fn clean_title(text: &str) -> Option<String> {
     let line = line
         .strip_prefix("Title:")
         .or_else(|| line.strip_prefix("title:"))
+        .or_else(|| line.strip_prefix("标题:"))
+        .or_else(|| line.strip_prefix("标题："))
         .unwrap_or(line)
         .trim();
     let mut line = line;
@@ -664,10 +741,37 @@ fn suggested_titles_keep_one_plain_line() {
         clean_title("Title: **Refactor   storage**").as_deref(),
         Some("Refactor storage")
     );
-    assert_eq!(clean_title("「修复登录」。").as_deref(), Some("修复登录"));
+    assert_eq!(
+        clean_title("标题：「修复登录」。").as_deref(),
+        Some("修复登录")
+    );
     assert_eq!(clean_title(" \n\"\" ").as_deref(), None);
     assert_eq!(
         clean_title(&"word ".repeat(40)).unwrap().chars().count(),
         80
     );
+}
+
+#[cfg(test)]
+#[test]
+fn title_prompt_trims_and_preserves_head_and_tail() {
+    assert!(title_prompt("   \n\t ").is_none());
+    let short = title_prompt("G:\\path\\dir\nTranscribe these files").unwrap();
+    assert!(short.contains("G:\\path\\dir\nTranscribe these files"));
+    let long = format!("HEAD_START {} TAIL_END", "x".repeat(3_000));
+    let built = title_prompt(&long).unwrap();
+    assert!(built.contains("HEAD_START"));
+    assert!(built.contains("TAIL_END"));
+    assert!(built.contains("\n[...]\n"));
+}
+
+#[cfg(test)]
+#[test]
+fn ephemeral_dir_is_created_empty_and_removed_on_drop() {
+    let dir = EphemeralDir::create("verre-test").unwrap();
+    let path = dir.path().to_path_buf();
+    assert!(path.is_dir());
+    assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+    drop(dir);
+    assert!(!path.exists());
 }

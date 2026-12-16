@@ -262,6 +262,116 @@ async fn native_history() {
     assert!(!page.sessions.is_empty() && !transcript.items.is_empty());
 }
 
+#[tokio::test]
+#[ignore = "Uses installed Claude Code and sends two tiny Haiku prompts (session + parallel auto-title)"]
+async fn native_parallel_auto_title_and_live_rename() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let scratch = root.join(".orchestra/smoke");
+    fs::create_dir_all(&scratch).unwrap();
+    let cwd = tempfile::Builder::new()
+        .prefix("claude-title-")
+        .tempdir_in(&scratch)
+        .unwrap();
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(
+                std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap(),
+            )
+            .join(".claude")
+        });
+    let projects_dir = config.join("projects");
+    let before_projects: std::collections::BTreeSet<String> = fs::read_dir(&projects_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+
+    let agent = ClaudeAgent::default();
+    let opening =
+        "G:\\我的云端硬盘\\奥数\\1.pdf 帮我总结这份资料的重点。只回复 OK，不要调用任何工具。";
+    let (sink, mut events) = unbounded_channel();
+    let session = agent
+        .start(
+            StartRequest {
+                cwd: cwd.path().to_path_buf(),
+                content: prompt(opening),
+                options: BTreeMap::from([("model".into(), "haiku".into())]),
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+    let id = session.native_id().to_owned();
+
+    // Run suggest_title and live rename_session concurrently with Turn 1, just like Core::start().
+    let started = Instant::now();
+    let title = agent.suggest_title(&id, opening).await.unwrap();
+    let suggest_ms = started.elapsed().as_millis();
+    println!("Claude suggest_title -> {title:?} in {suggest_ms} ms");
+    assert!(!title.is_empty() && title.chars().count() <= 80, "{title}");
+    agent.rename(&id, Some(cwd.path()), &title).await.unwrap();
+
+    // Drain until Turn 1 finishes, recording any session_title_changed event.
+    let mut saw_title = None;
+    let mut turn_done = false;
+    while let Some(event) = next(&mut events).await {
+        match event {
+            SessionEvent::Title(name) => saw_title = Some(name),
+            SessionEvent::Item(item) if matches!(item.kind, ItemKind::TurnEnd { .. }) => {
+                turn_done = true;
+                break;
+            }
+            SessionEvent::Closed { error } => panic!("Claude closed early: {error:?}"),
+            _ => {}
+        }
+    }
+    assert!(turn_done);
+    assert!(agent.has_native_name(&id).await.unwrap());
+    session.detach().await;
+    agent.shutdown().await;
+    println!(
+        "Claude live rename saw_title={saw_title:?}, persisted={}",
+        agent.has_native_name(&id).await.unwrap()
+    );
+    assert!(
+        agent.has_native_name(&id).await.unwrap(),
+        "live rename_session must persist custom-title to Claude JSONL"
+    );
+
+    // Clean up only the scratch project directory created by this test, and assert no ephemeral title dir leaked.
+    let after_projects: std::collections::BTreeSet<String> = fs::read_dir(&projects_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let added: Vec<String> = after_projects
+        .difference(&before_projects)
+        .cloned()
+        .collect();
+    println!("Claude projects dirs added during test: {added:?}");
+    let scratch_tag = cwd
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    for dir in &added {
+        assert!(
+            !dir.contains("verre-claude-title"),
+            "ephemeral title process leaked a Claude project dir: {dir}"
+        );
+        if dir.contains(&scratch_tag) {
+            let _ = fs::remove_dir_all(projects_dir.join(dir));
+        }
+    }
+}
+
 fn prompt(text: &str) -> Vec<ContentBlock> {
     vec![ContentBlock::Text { text: text.into() }]
 }

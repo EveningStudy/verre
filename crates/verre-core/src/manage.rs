@@ -5,11 +5,12 @@
 use std::{
     path::Path,
     sync::{atomic::Ordering, Arc},
+    time::Duration,
 };
 
 use verre_agent_api::{Agent, Result};
 use verre_proto::{
-    rpc::{ProjectArchiveParams, ProjectArchiveResult, ThreadUpdateParams},
+    rpc::{ErrorCode, ProjectArchiveParams, ProjectArchiveResult, ThreadUpdateParams},
     SessionManagement, ThreadSummary,
 };
 
@@ -76,10 +77,25 @@ impl Core {
                     }
                     let cwd = summary.cwd.as_deref().map(Path::new);
                     if let Some(title) = rename {
-                        self.user_agent_call_on(&registry, &summary.agent_id, || {
-                            agent.rename(&summary.native_id, cwd, title)
-                        })
-                        .await?;
+                        let renamed = self
+                            .user_agent_call_on(&registry, &summary.agent_id, || {
+                                agent.rename(&summary.native_id, cwd, title)
+                            })
+                            .await;
+                        match renamed {
+                            Ok(()) => {}
+                            Err(error)
+                                if agent.manages_attached_sessions()
+                                    && error.message.starts_with("Unsupported control request") =>
+                            {
+                                self.release_for_change(&summary.id).await?;
+                                self.user_agent_call_on(&registry, &summary.agent_id, || {
+                                    agent.rename(&summary.native_id, cwd, title)
+                                })
+                                .await?;
+                            }
+                            Err(error) => return Err(error),
+                        }
                         self.store.set_native_title(&summary.id, title)?;
                         self.session_change_gen.fetch_add(1, Ordering::AcqRel);
                         if self.home.read_state(|state| {
@@ -260,11 +276,22 @@ impl Core {
         Ok(())
     }
 
-    /// After the first turn of a session started in Verre, asks its agent for a short title in a
-    /// side request and saves it as the session's own name, unless the user named it meanwhile.
+    /// Immediately after a new session starts in Verre, asks its agent for a short title from the
+    /// opening prompt in an isolated side request and saves it as the session's own name, unless
+    /// the user named it meanwhile.
     pub(crate) fn request_title(
         self: &Arc<Self>,
         summary: ThreadSummary,
+        prompt: String,
+    ) -> tokio::task::JoinHandle<()> {
+        self.request_title_with_delay(summary, prompt, Duration::from_secs(2))
+    }
+
+    fn request_title_with_delay(
+        self: &Arc<Self>,
+        summary: ThreadSummary,
+        prompt: String,
+        retry_delay: Duration,
     ) -> tokio::task::JoinHandle<()> {
         let core = Arc::clone(self);
         tokio::spawn(async move {
@@ -294,11 +321,31 @@ impl Core {
                 if !agent.manages_attached_sessions() || skip() || has_name().await? || skip() {
                     return Ok(());
                 }
-                let title = core
-                    .user_agent_call_on(&registry, &summary.agent_id, || {
-                        agent.suggest_title(&summary.native_id)
-                    })
-                    .await?;
+                let mut attempt = 0u8;
+                let title = loop {
+                    match core
+                        .user_agent_call_on(&registry, &summary.agent_id, || {
+                            agent.suggest_title(&summary.native_id, &prompt)
+                        })
+                        .await
+                    {
+                        Ok(title) => break title,
+                        Err(error)
+                            if attempt == 0
+                                && !matches!(
+                                    error.code,
+                                    ErrorCode::BadRequest | ErrorCode::AuthRequired
+                                ) =>
+                        {
+                            attempt += 1;
+                            tokio::time::sleep(retry_delay).await;
+                            if skip() {
+                                return Ok(());
+                            }
+                        }
+                        Err(error) => return Err(error),
+                    }
+                };
                 let _change = core.history_edits.write().await;
                 if skip() || has_name().await? || skip() {
                     return Ok(());
@@ -307,7 +354,19 @@ impl Core {
                 core.user_agent_call_on(&registry, &summary.agent_id, || {
                     agent.rename(&summary.native_id, cwd, &title)
                 })
-                .await
+                .await?;
+                core.store.set_native_title(&summary.id, &title)?;
+                core.session_change_gen.fetch_add(1, Ordering::AcqRel);
+                if let Some(actor) = core.sessions.get(&summary.id) {
+                    actor.set_native_title(title);
+                }
+                if let Ok(known) = core.known_summary(&summary.id) {
+                    let updated = core.overlay(known);
+                    core.publish(verre_proto::rpc::ServerEvent::ThreadsUpserted {
+                        threads: vec![updated],
+                    });
+                }
+                Ok(())
             }
             .await;
             if let Err(error) = result {
@@ -371,6 +430,32 @@ mod tests {
         management: SessionManagement,
         calls: Mutex<Vec<String>>,
         refuse: bool,
+        fail_first_suggest: Mutex<Option<ErrorCode>>,
+    }
+
+    struct StubSession;
+
+    #[async_trait]
+    impl Session for StubSession {
+        fn native_id(&self) -> &str {
+            "started"
+        }
+        async fn send(&self, _: Vec<verre_proto::ContentBlock>) -> Result<()> {
+            Ok(())
+        }
+        async fn interrupt(&self) -> Result<()> {
+            Ok(())
+        }
+        async fn set_option(&self, _: &str, _: &str) -> Result<Vec<verre_proto::ConfigOption>> {
+            Ok(Vec::new())
+        }
+        async fn respond(&self, _: &str, _: verre_proto::RequestResolution) -> Result<()> {
+            Ok(())
+        }
+        async fn detach(&self) {}
+        fn wire_log(&self) -> Arc<verre_agent_api::WireLog> {
+            Arc::new(verre_agent_api::WireLog::new(0))
+        }
     }
 
     #[async_trait]
@@ -411,7 +496,7 @@ mod tests {
         }
 
         async fn start(&self, _: StartRequest, _: EventSink) -> Result<Arc<dyn Session>> {
-            unreachable!()
+            Ok(Arc::new(StubSession))
         }
 
         async fn attach(
@@ -445,12 +530,15 @@ mod tests {
         }
         async fn has_native_name(&self, _: &str) -> Result<bool> {
             let mut calls = self.calls.lock().unwrap();
-            let named = self.refuse && calls.iter().any(|s| s == "sample");
+            let named = self.refuse && calls.iter().any(|s| s.starts_with("sample:"));
             calls.push("read".into());
             Ok(named)
         }
-        async fn suggest_title(&self, _: &str) -> Result<String> {
-            self.calls.lock().unwrap().push("sample".into());
+        async fn suggest_title(&self, _: &str, prompt: &str) -> Result<String> {
+            self.calls.lock().unwrap().push(format!("sample:{prompt}"));
+            if let Some(code) = self.fail_first_suggest.lock().unwrap().take() {
+                return Err(AgentError::new(code, "transient"));
+            }
             Ok("Generated".into())
         }
         async fn shutdown(&self) {}
@@ -476,6 +564,7 @@ mod tests {
             management,
             calls: Mutex::default(),
             refuse,
+            fail_first_suggest: Mutex::new(None),
         });
         let core = Core::new(
             home,
@@ -535,14 +624,196 @@ mod tests {
                 .update_settings(serde_json::json!({"autoTitle": true}), |_, _| Ok(()))
                 .unwrap();
             let thread = core.thread("codex:native").await.unwrap();
-            core.request_title(thread.summary()).await.unwrap();
+            let mut events = core.events.subscribe();
+            core.request_title_with_delay(
+                thread.summary(),
+                "Fix the login flow".into(),
+                Duration::from_millis(1),
+            )
+            .await
+            .unwrap();
             let calls = agent.calls.lock().unwrap();
-            assert_eq!(calls[..3], ["read", "sample", "read"]);
+            assert_eq!(calls[..3], ["read", "sample:Fix the login flow", "read"]);
             assert_eq!(
                 calls.iter().any(|s| s == "rename native Generated"),
                 !renamed
             );
+            if !renamed {
+                assert_eq!(shown(&core), "Generated");
+                let upserted = std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
+                    matches!(
+                        &*event,
+                        ServerEvent::ThreadsUpserted { threads }
+                            if threads.iter().any(|t| t.id == "codex:native" && t.title == "Generated")
+                    )
+                });
+                assert!(upserted);
+            }
         }
+    }
+
+    #[tokio::test]
+    async fn auto_title_retries_once_on_transient_failure_only() {
+        let (_dir, core, agent) = setup(
+            SessionManagement {
+                auto_title: true,
+                rename: true,
+                ..Default::default()
+            },
+            false,
+        );
+        core.home
+            .update_settings(serde_json::json!({"autoTitle": true}), |_, _| Ok(()))
+            .unwrap();
+        *agent.fail_first_suggest.lock().unwrap() = Some(ErrorCode::AgentUnavailable);
+        let thread = core.thread("codex:native").await.unwrap();
+        core.request_title_with_delay(
+            thread.summary(),
+            "Retry prompt".into(),
+            Duration::from_millis(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            *agent.calls.lock().unwrap(),
+            [
+                "read",
+                "sample:Retry prompt",
+                "sample:Retry prompt",
+                "read",
+                "rename native Generated"
+            ]
+        );
+        assert_eq!(shown(&core), "Generated");
+
+        let (_dir, core, agent) = setup(
+            SessionManagement {
+                auto_title: true,
+                rename: true,
+                ..Default::default()
+            },
+            false,
+        );
+        core.home
+            .update_settings(serde_json::json!({"autoTitle": true}), |_, _| Ok(()))
+            .unwrap();
+        *agent.fail_first_suggest.lock().unwrap() = Some(ErrorCode::BadRequest);
+        let thread = core.thread("codex:native").await.unwrap();
+        core.request_title_with_delay(
+            thread.summary(),
+            "Bad prompt".into(),
+            Duration::from_millis(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(*agent.calls.lock().unwrap(), ["read", "sample:Bad prompt"]);
+        assert_eq!(shown(&core), "Native title");
+    }
+
+    #[tokio::test]
+    async fn start_triggers_auto_title_in_parallel_without_waiting_for_turn_end() {
+        let (_dir, core, agent) = setup(
+            SessionManagement {
+                auto_title: true,
+                rename: true,
+                ..Default::default()
+            },
+            false,
+        );
+        core.home
+            .update_settings(serde_json::json!({"autoTitle": true}), |_, _| Ok(()))
+            .unwrap();
+        let (summary, _thread) = core
+            .start(verre_proto::rpc::ThreadStartParams {
+                agent_id: "codex".into(),
+                cwd: String::new(),
+                content: vec![verre_proto::ContentBlock::Text {
+                    text: "Inspect auth timeout".into(),
+                }],
+                options: BTreeMap::new(),
+                client_message_id: None,
+                recover_only: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(summary.id, "codex:started");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if core
+                .store
+                .get("codex:started")
+                .unwrap()
+                .is_some_and(|thread| thread.title == "Generated")
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "expected parallel auto-title to finish while turn is still running; calls={:?}",
+                *agent.calls.lock().unwrap()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            *agent.calls.lock().unwrap(),
+            [
+                "read",
+                "sample:Inspect auth timeout",
+                "read",
+                "rename started Generated"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn orphaned_internal_subagents_stay_hidden_from_root_listings() {
+        let (_dir, core, _agent) = setup(
+            SessionManagement {
+                delete: true,
+                ..Default::default()
+            },
+            false,
+        );
+        let sub = crate::service::summary(
+            "antigravity",
+            SessionRecord {
+                native_id: "sub-1".into(),
+                title: "Chunk 000-003 Transcriber".into(),
+                preview: None,
+                cwd: None,
+                created_at: None,
+                updated_at: 2,
+                source: ThreadSource::Cli,
+                origin: Some("antigravity-cli".into()),
+                model: None,
+                resumable: false,
+                parent_native_id: Some("deleted-parent".into()),
+                internal: true,
+            },
+        );
+        core.store
+            .mark(&sub, Some("antigravity:deleted-parent"), "m1", &sub.title)
+            .unwrap();
+        let default_roots = core
+            .threads(verre_proto::rpc::ThreadsListParams::default())
+            .unwrap();
+        assert!(
+            !default_roots
+                .threads
+                .iter()
+                .any(|t| t.id == "antigravity:sub-1"),
+            "orphaned internal subagent must not appear in default root list"
+        );
+        let with_internal = core
+            .threads(verre_proto::rpc::ThreadsListParams {
+                include_internal: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(with_internal
+            .threads
+            .iter()
+            .any(|t| t.id == "antigravity:sub-1"));
     }
 
     fn archive(archived: bool) -> ThreadUpdateParams {

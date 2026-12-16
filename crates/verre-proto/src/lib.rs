@@ -123,9 +123,9 @@ pub struct SessionManagement {
     /// `threads.update` with `archived` archives or restores the session in the agent's own
     /// records too. Otherwise archiving is kept only in Verre.
     pub archive: bool,
-    /// The agent can write a short title for a conversation in a side request that does not
-    /// enter the conversation. Verre asks once after the first turn when `Settings.autoTitle`
-    /// is on and the session has no name yet.
+    /// The agent can write a short title for a conversation in an isolated side request that does
+    /// not enter the conversation. Verre asks in parallel when the first message is sent if
+    /// `Settings.autoTitle` is on and the session has no name yet.
     pub auto_title: bool,
     /// The agent's own command that resumes a session in a terminal. An element `{id}` stands for
     /// the session's native ID; the command runs in the session's working folder.

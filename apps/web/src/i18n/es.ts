@@ -591,7 +591,7 @@ export const es: Record<MessageKey, string> = {
   "settings.titles": "Títulos de conversación",
   "settings.autoTitle": "Poner título automáticamente a las conversaciones nuevas",
   "settings.autoTitleFor": "Poner título automáticamente a las conversaciones nuevas (solo {agents})",
-  "settings.autoTitleHint": "Solo se aplica a las conversaciones de {agents} iniciadas en Verre. Tras la primera respuesta, Verre solicita un título breve en una petición aparte y lo guarda como nombre de la conversación. La solicitud no se añade a la conversación, pero cada título usa una solicitud de modelo más de tu cuenta.",
+  "settings.autoTitleHint": "Solo se aplica a las conversaciones de {agents} iniciadas en Verre. Al enviar el primer mensaje, Verre solicita en segundo plano un título breve en una petición aparte y lo guarda como nombre de la conversación. La solicitud no se añade a la conversación, pero cada título usa una solicitud de modelo más de tu cuenta.",
   "settings.autoTitleNone": "Ninguno de los agentes instalados puede poner títulos.",
   "settings.bypassMemory.project": "Por proyecto",
   "settings.bypassMemory.global": "Global",

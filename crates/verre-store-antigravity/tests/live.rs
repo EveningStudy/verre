@@ -90,11 +90,15 @@ fn reads_real_stores() {
                 .or_default() += 1;
         }
         println!(
-            "{name}: {} conversations listed in {list_ms} ms; with cwd {}, with parent {}, sources {sources:?}",
+            "{name}: {} conversations listed in {list_ms} ms; with cwd {}, with parent {}, internal {}, sources {sources:?}",
             list.len(),
             list.iter().filter(|r| r.cwd.is_some()).count(),
             list.iter().filter(|r| r.parent_native_id.is_some()).count(),
+            list.iter().filter(|r| r.internal).count(),
         );
+        assert!(list
+            .iter()
+            .all(|r| r.parent_native_id.is_none() || r.internal));
 
         let mut sized: Vec<(u64, String)> = list
             .iter()

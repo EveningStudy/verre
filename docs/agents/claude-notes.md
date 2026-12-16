@@ -72,7 +72,7 @@ model fields with `--no-claude-models`, because reading them needs a signed-in C
 
 ## Session management
 
-Claude Code's own `/rename <name>` is a local command: sent as the only message of a one-off `claude -p --resume <id>` over stream-json, it ended with `duration_api_ms: 0` and `num_turns: 0`, wrote a `custom-title` record and a `/rename` command record to the transcript, and Verre's history hides the command record. Verre renames this way after releasing its own session. Claude Code has no command that deletes one session (`claude rm` keeps the history and `claude purge` removes a whole project), so Verre offers no delete for Claude and never removes its files.
+Live sessions rename via Claude Code's `rename_session` control request (`source: "host"`), without detaching or interrupting a running turn. Detached sessions (and older CLIs without `rename_session`) fall back to Claude Code's local `/rename <name>` command in a one-off `claude -p --resume <id>` over stream-json (`duration_api_ms: 0`, `num_turns: 0`), which writes a `custom-title` record and a `/rename` command record that Verre's history hides. The opt-in automatic title runs an isolated `claude -p --output-format json --no-session-persistence --tools "" --disable-slash-commands --permission-mode dontAsk` request in an empty temporary folder with hooks disabled and a fast Haiku model when using Anthropic's standard endpoint, then saves the result through the native rename. Claude Code has no command that deletes one session (`claude rm` keeps the history and `claude purge` removes a whole project), so Verre offers no delete for Claude and never removes its files.
 
 ## History and contract gaps
 

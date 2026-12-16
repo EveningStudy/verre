@@ -146,7 +146,7 @@ Renaming, archiving and deleting go through each agent's own interface, as if th
 | Agent | Rename | Archive | Delete | Resume in a terminal |
 |---|---|---|---|---|
 | Codex | `thread/name/set` | `thread/archive`, `thread/unarchive` | `thread/delete` | `codex resume <id>` |
-| Claude Code | its own `/rename`, run as a local command in `claude -p --resume <id>`; Claude saves the name without a model request | Verre only | none | `claude --resume <id>` |
+| Claude Code | live `rename_session` control request (fallback: local `/rename` in `claude -p --resume <id>`); no model request | Verre only | none | `claude --resume <id>` |
 | Antigravity | Verre only | Verre only | `agy conversations clean --yes <id>` | `agy --conversation <id>` |
 | Kiro, Devin and other ACP agents | Verre only | Verre only | ACP `session/delete` when advertised | Kiro: `kiro-cli chat --resume-id <id>` |
 
@@ -154,9 +154,9 @@ Renaming, archiving and deleting go through each agent's own interface, as if th
 - Before permanent deletion the client previews the linked internal sessions and confirms their IDs. Each completed deletion clears associated drafts on connected clients.
 - ACP option preparation requires an advertised delete method or a preset cleanup command. Otherwise cached choices and session-independent options remain available before the first message.
 - Codex refuses to resume an archived session, so continuing an archived Codex conversation restores it first, as an archived thread in Verre comes back when it continues.
-- A running `agy acp` keeps the files of the conversations it opened locked on Windows. Deleting an Antigravity conversation stops that process first when no other conversation needs it. Sessions Verre opened only to read the new-thread page's options and never used are deleted with the same command once the process has stopped.
+- A running `agy acp` keeps the files of the conversations it opened locked on Windows. Deleting an Antigravity conversation stops that process first when no other conversation needs it. Sessions Verre opened only to read the new-thread page's options and never used are deleted with the same command once the process has stopped. Native Antigravity sub-conversations (with a recorded parent ID) are marked `internal` so they stay linked under their parent, cascade when deleting the parent, and do not leak to the top-level list if orphaned.
 - Verre keeps the agent's own title beside a name given in Verre (`ThreadOverlay.title_base`). A different title later means the session was renamed in the agent's own app, and that name wins.
-- With **Title new conversations automatically** on (off by default), the first confirmed turn of a session started in Verre asks agents with `sessionManagement.autoTitle` for a short title in a side request (Codex `thread/sample`, which answers from the conversation without adding to it), and saves the answer with the agent's own rename, unless the user named the session meanwhile. Verre checks for a native name before sampling and again before saving. Each title is one model request on the user's account.
+- With **Title new conversations automatically** on (off by default), sending the first message of a session started in Verre asks agents with `sessionManagement.autoTitle` (Codex and Claude Code) for a short title in parallel via an isolated, non-persistent side request (`codex exec --ephemeral` / `claude -p --no-session-persistence --tools ""`) using only the opening prompt, with one transient retry, and saves the answer with the agent's own rename unless the user named the session meanwhile. Verre checks for a native name before generating and again before saving. Each title is one model request on the user's account.
 
 ### Native response references
 

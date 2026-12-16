@@ -140,9 +140,10 @@ impl Live {
         self.emit(SessionEvent::Commands(crate::commands::list()));
     }
 
-    pub(crate) fn lowest_effort(&self) -> Option<String> {
+    pub(crate) fn title_context(&self) -> (Option<String>, Option<String>, Vec<String>) {
         let selected = self.state.lock().unwrap().selected.clone();
-        self.catalog.lowest_effort(&selected)
+        let (model, effort) = self.catalog.title_target(&selected);
+        (model, effort, self.catalog.mcp_servers().to_vec())
     }
 
     pub(crate) async fn start_turn(

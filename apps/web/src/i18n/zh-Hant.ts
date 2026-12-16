@@ -591,7 +591,7 @@ export const zhHant: Record<MessageKey, string> = {
   "settings.titles": "對話標題",
   "settings.autoTitle": "自動為新對話命名",
   "settings.autoTitleFor": "自動為新對話命名（僅 {agents}）",
-  "settings.autoTitleHint": "僅對在 Verre 中新開啟的 {agents} 對話生效。完成第一輪回覆後，Verre 會發送一次獨立請求產生短標題，存成它自己紀錄中的對話名稱。這次請求不會加入對話，但每個標題都會多用你帳號的一次模型請求。",
+  "settings.autoTitleHint": "僅對在 Verre 中新開啟的 {agents} 對話生效。送出第一則訊息後，Verre 會在背景發送一次獨立請求產生短標題，存成它自己紀錄中的對話名稱。這次請求不會加入對話，但每個標題都會多用你帳號的一次模型請求。",
   "settings.autoTitleNone": "已安裝的 agent 都無法自動命名。",
   "settings.bypassMemory.project": "依專案",
   "settings.bypassMemory.global": "全域",

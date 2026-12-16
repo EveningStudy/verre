@@ -633,7 +633,7 @@ impl Store {
                 model: None,
                 resumable: false,
                 parent_native_id: s.parent.clone(),
-                internal: unused,
+                internal: unused || s.parent.is_some(),
             };
             out.push((record.classify("antigravity"), native_activity));
         }

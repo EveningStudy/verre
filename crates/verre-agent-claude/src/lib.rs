@@ -5,14 +5,15 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
+    time::Duration,
 };
 
 use serde_json::Value;
 use verre_agent_api::{
     async_trait, gateway_origin,
     process::{Process, SpawnSpec},
-    Agent, AgentError, AgentOptions, EventSink, Result, Session, SessionPage, StartRequest,
-    Transcript, WireLog,
+    Agent, AgentError, AgentOptions, EphemeralDir, EventSink, Result, Session, SessionPage,
+    StartRequest, Transcript, WireLog,
 };
 use verre_proto::{
     rpc::{AuthenticateResult, ErrorCode},
@@ -24,6 +25,8 @@ mod history;
 mod session;
 
 use session::{ClaudeSession, LaunchMode};
+
+const TITLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 pub struct ClaudeAgent {
     spec: Option<SpawnSpec>,
@@ -77,6 +80,41 @@ impl ClaudeAgent {
                 "Claude Code executable not found",
             )
         })
+    }
+
+    fn live(&self, native_id: &str) -> Option<Arc<ClaudeSession>> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let mut found = None;
+        sessions.retain(|weak| match weak.upgrade() {
+            Some(session) => {
+                if session.native_id() == native_id {
+                    found = Some(session);
+                }
+                true
+            }
+            None => false,
+        });
+        found
+    }
+
+    fn custom_endpoint(&self) -> bool {
+        let key = "ANTHROPIC_BASE_URL";
+        let base_url = self
+            .spec
+            .as_ref()
+            .and_then(|spec| {
+                spec.env.iter().find_map(|(name, value)| {
+                    (name == OsStr::new(key)
+                        || (cfg!(windows) && name.to_string_lossy().eq_ignore_ascii_case(key)))
+                    .then(|| value.clone())
+                })
+            })
+            .or_else(|| env::var_os(key));
+        base_url
+            .as_deref()
+            .and_then(OsStr::to_str)
+            .and_then(|url| gateway_origin(url, &["api.anthropic.com"]))
+            .is_some()
     }
 
     async fn launch(
@@ -435,13 +473,16 @@ impl Agent for ClaudeAgent {
             .await?)
     }
 
-    /// Runs Claude Code's own `/rename` on the stored session. It is a local command: Claude
-    /// saves the name without a model request.
+    /// Renames a live session through Claude's `rename_session` control request, or falls back to
+    /// its local `/rename` command on a detached session (no model request in either case).
     async fn rename(&self, native_id: &str, cwd: Option<&Path>, title: &str) -> Result<()> {
         history::validate_id(native_id)?;
         let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
         if title.is_empty() {
             return Err(bad_request("Enter a name"));
+        }
+        if let Some(session) = self.live(native_id) {
+            return session.rename(&title).await;
         }
         let root = self.projects.clone();
         let id = native_id.to_owned();
@@ -516,6 +557,42 @@ impl Agent for ClaudeAgent {
         }
     }
 
+    fn manages_attached_sessions(&self) -> bool {
+        true
+    }
+
+    async fn has_native_name(&self, native_id: &str) -> Result<bool> {
+        history::validate_id(native_id)?;
+        if self
+            .live(native_id)
+            .is_some_and(|session| session.has_native_title())
+        {
+            return Ok(true);
+        }
+        let root = self.projects.clone();
+        let id = native_id.to_owned();
+        disk(move || history::has_native_name(&root, &id)).await
+    }
+
+    async fn suggest_title(&self, native_id: &str, prompt: &str) -> Result<String> {
+        let request = verre_agent_api::title_prompt(prompt)
+            .ok_or_else(|| bad_request("No prompt text to title"))?;
+        let base = self.spawn_spec()?.clone();
+        let model = (!self.custom_endpoint())
+            .then(|| {
+                self.live(native_id)
+                    .and_then(|session| session.title_model())
+            })
+            .flatten();
+        let strict_mcp = !has_managed_mcp_config();
+        let first = run_claude_title(&base, &request, model.as_deref(), strict_mcp).await;
+        match first {
+            Ok(title) => Ok(title),
+            Err(_) if model.is_some() => run_claude_title(&base, &request, None, strict_mcp).await,
+            Err(error) => Err(error),
+        }
+    }
+
     async fn shutdown(&self) {
         let sessions = std::mem::take(&mut *self.sessions.lock().unwrap());
         for session in sessions.into_iter().filter_map(|session| session.upgrade()) {
@@ -527,9 +604,196 @@ impl Agent for ClaudeAgent {
 fn session_management() -> verre_proto::SessionManagement {
     verre_proto::SessionManagement {
         rename: true,
+        auto_title: true,
         resume_command: Some(vec!["claude".into(), "--resume".into(), "{id}".into()]),
         ..Default::default()
     }
+}
+
+fn has_managed_mcp_config() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        Path::new("/Library/Application Support/ClaudeCode/managed-mcp.json").is_file()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut candidates = vec![PathBuf::from(
+            r"C:\Program Files\ClaudeCode\managed-mcp.json",
+        )];
+        if let Some(dir) = env::var_os("PROGRAMDATA") {
+            candidates.push(
+                PathBuf::from(dir)
+                    .join("ClaudeCode")
+                    .join("managed-mcp.json"),
+            );
+        }
+        candidates.into_iter().any(|path| path.is_file())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Path::new("/etc/claude-code/managed-mcp.json").is_file()
+    }
+}
+
+async fn run_claude_title(
+    base: &SpawnSpec,
+    prompt: &str,
+    model: Option<&str>,
+    strict_mcp: bool,
+) -> Result<String> {
+    let dir = EphemeralDir::create("verre-claude-title").map_err(|error| {
+        AgentError::new(
+            ErrorCode::AgentUnavailable,
+            format!("Could not prepare Claude title workspace: {error}"),
+        )
+    })?;
+    let settings_path = dir.path().join("settings.json");
+    std::fs::write(&settings_path, r#"{"disableAllHooks":true}"#).map_err(io_error)?;
+    let mut spec = SpawnSpec {
+        program: base.program.clone(),
+        args: [
+            "-p",
+            "--output-format",
+            "json",
+            "--no-session-persistence",
+            "--tools",
+            "",
+            "--disable-slash-commands",
+            "--permission-mode",
+            "dontAsk",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect(),
+        cwd: Some(dir.path().to_path_buf()),
+        env: base.env.clone(),
+    };
+    spec.args.push("--settings".into());
+    spec.args.push(settings_path.as_os_str().to_os_string());
+    if strict_mcp {
+        spec.args.push("--strict-mcp-config".into());
+    }
+    if let Some(model) = model {
+        spec.args.push("--model".into());
+        spec.args.push(model.into());
+    }
+    let (process, mut stdout) =
+        Process::spawn(spec, Arc::new(WireLog::new(0))).map_err(|error| {
+            AgentError::new(
+                ErrorCode::AgentUnavailable,
+                format!("Could not start Claude Code for title: {error}"),
+            )
+        })?;
+    let mut collected = String::new();
+    let outcome = tokio::time::timeout(TITLE_TIMEOUT, async {
+        for line in prompt.lines() {
+            process.send_line(line).await.map_err(io_error)?;
+        }
+        process.close_stdin();
+        while let Some(line) = stdout.recv().await {
+            let line = line.map_err(io_error)?;
+            if !collected.is_empty() {
+                collected.push('\n');
+            }
+            collected.push_str(&line);
+        }
+        let status = process.wait().await.map_err(io_error)?;
+        if !status.success() {
+            let detail = claude_json_error(&collected).unwrap_or_default();
+            let detail = if detail.is_empty() {
+                process.exit_detail().await
+            } else {
+                format!(": {detail}")
+            };
+            return Err(AgentError::new(
+                ErrorCode::AgentUnavailable,
+                format!("Claude Code title request failed{detail}"),
+            ));
+        }
+        Ok(())
+    })
+    .await;
+    match outcome {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            let _ = process.kill().await;
+            return Err(error);
+        }
+        Err(_) => {
+            let _ = process.kill().await;
+            return Err(AgentError::new(
+                ErrorCode::AgentUnavailable,
+                "Claude Code title request timed out",
+            ));
+        }
+    }
+    parse_claude_title(&collected)
+}
+
+fn claude_json_error(stdout: &str) -> Option<String> {
+    let parsed: Value = serde_json::from_str(stdout.trim()).ok()?;
+    let rows: Vec<&Value> = match parsed.as_array() {
+        Some(items) => items.iter().collect(),
+        None => vec![&parsed],
+    };
+    rows.into_iter().rev().find_map(|row| {
+        if row["is_error"] != true {
+            return None;
+        }
+        string(row, "result")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                let errors: Vec<&str> = row["errors"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !s.starts_with("[ede_diagnostic]"))
+                    .collect();
+                (!errors.is_empty()).then(|| errors.join("; "))
+            })
+    })
+}
+
+fn parse_claude_title(stdout: &str) -> Result<String> {
+    if let Some(error) = claude_json_error(stdout) {
+        return Err(AgentError::new(ErrorCode::AgentUnavailable, error));
+    }
+    let parsed: Value = serde_json::from_str(stdout.trim()).map_err(|_| {
+        AgentError::new(
+            ErrorCode::AgentUnavailable,
+            "Claude Code returned invalid title output",
+        )
+    })?;
+    let rows: Vec<&Value> = match parsed.as_array() {
+        Some(items) => items.iter().collect(),
+        None => vec![&parsed],
+    };
+    let text = rows
+        .into_iter()
+        .rev()
+        .find_map(|row| {
+            (string(row, "type") == Some("result") || rows_has_single_result(row))
+                .then(|| string(row, "result"))
+                .flatten()
+        })
+        .ok_or_else(|| {
+            AgentError::new(
+                ErrorCode::AgentUnavailable,
+                "Claude Code returned an empty title",
+            )
+        })?;
+    verre_agent_api::clean_title(text).ok_or_else(|| {
+        AgentError::new(
+            ErrorCode::AgentUnavailable,
+            "Claude Code returned an empty title",
+        )
+    })
+}
+
+fn rows_has_single_result(row: &Value) -> bool {
+    row.get("result").is_some_and(Value::is_string) && row["is_error"] != true
 }
 
 fn account_info(account: Option<&Value>, base_url: Option<&str>, auth_required: bool) -> AgentAuth {
@@ -572,6 +836,32 @@ fn account_info(account: Option<&Value>, base_url: Option<&str>, auth_required: 
         provider,
         endpoint,
     }
+}
+
+#[test]
+fn parse_claude_title_handles_objects_arrays_and_errors() {
+    assert_eq!(
+        parse_claude_title(
+            r#"{"type":"result","is_error":false,"result":"  \"Fix login flow\"  "}"#
+        )
+        .unwrap(),
+        "Fix login flow"
+    );
+    assert_eq!(
+        parse_claude_title(
+            r#"[{"type":"system","subtype":"init"},{"type":"result","is_error":false,"result":"标题：排查标题超时"}]"#
+        )
+        .unwrap(),
+        "排查标题超时"
+    );
+    let err = parse_claude_title(
+        r#"{"type":"result","is_error":true,"result":"","errors":["[ede_diagnostic] noise","Model not found"]}"#,
+    )
+    .unwrap_err();
+    assert!(err.message.contains("Model not found"));
+    assert!(!err.message.contains("ede_diagnostic"));
+    assert!(parse_claude_title(r#"{"type":"result","is_error":false,"result":"   "}"#).is_err());
+    assert!(parse_claude_title("not json").is_err());
 }
 
 #[test]

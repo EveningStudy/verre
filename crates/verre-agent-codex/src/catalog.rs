@@ -28,6 +28,8 @@ pub(crate) struct Catalog {
     default_service_tier: Option<String>,
     /// Codex's own `fast_mode` feature switch; off hides the speed choice as Codex does.
     speed_disabled: bool,
+    /// Enabled MCP server names from `config/read`, disabled during isolated title runs.
+    mcp_servers: Vec<String>,
     /// Why a list Codex offers could not be read, so the options shown would miss choices.
     pub(crate) unread: Option<String>,
 }
@@ -67,6 +69,14 @@ impl Catalog {
             catalog.default_sandbox = string(config, "sandbox_mode");
             catalog.default_service_tier = string(config, "service_tier");
             catalog.speed_disabled = config["features"]["fast_mode"] == false;
+            if let Some(servers) = config["mcp_servers"].as_object() {
+                catalog.mcp_servers = servers
+                    .iter()
+                    .filter(|(_, value)| value["enabled"] != false)
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                catalog.mcp_servers.sort();
+            }
             catalog.default_permissions = string(config, "default_permissions").or_else(|| {
                 match catalog.default_sandbox.as_deref()? {
                     "read-only" => Some(":read-only".into()),
@@ -99,19 +109,52 @@ impl Catalog {
         }
     }
 
-    pub(crate) fn lowest_effort(&self, selected: &BTreeMap<String, String>) -> Option<String> {
-        let supported: Vec<&str> = self
-            .model(selected)
-            .into_iter()
-            .flat_map(|entry| array(&entry["supportedReasoningEfforts"]))
-            .filter_map(|entry| entry["reasoningEffort"].as_str())
-            .collect();
-        for preferred in ["none", "minimal", "low", "medium"] {
-            if supported.contains(&preferred) {
-                return Some(preferred.to_owned());
-            }
-        }
-        supported.first().map(|effort| (*effort).to_owned())
+    pub(crate) fn mcp_servers(&self) -> &[String] {
+        &self.mcp_servers
+    }
+
+    /// Picks the lightest runnable model from this account's catalog and its lowest supported
+    /// reasoning effort for isolated title generation.
+    pub(crate) fn title_target(
+        &self,
+        selected: &BTreeMap<String, String>,
+    ) -> (Option<String>, Option<String>) {
+        let fast = self
+            .models
+            .iter()
+            .filter(|entry| {
+                model_id(entry).is_some()
+                    && entry["hidden"] != true
+                    && !entry["upgrade"].is_string()
+            })
+            .filter_map(|entry| {
+                let id = model_id(entry)?;
+                let lower = id.to_ascii_lowercase();
+                let desc = entry["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let rank = if lower.contains("nano")
+                    || lower.contains("spark")
+                    || lower.contains("mini")
+                {
+                    0
+                } else if desc.contains("cheapest")
+                    || desc.contains("affordable")
+                    || desc.contains("low-cost")
+                {
+                    1
+                } else {
+                    return None;
+                };
+                Some((rank, entry))
+            })
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, entry)| entry);
+        let chosen = fast.or_else(|| self.model(selected));
+        let model = chosen.and_then(model_id).map(str::to_owned);
+        let effort = chosen.and_then(lowest_effort_for_model);
+        (model, effort)
     }
 
     pub(crate) fn options(&self, selected: &BTreeMap<String, String>) -> Vec<ConfigOption> {
@@ -500,4 +543,55 @@ fn launch_browser(url: &str) -> Result<()> {
         return Err(unavailable("Could not open the Codex sign-in URL"));
     }
     Ok(())
+}
+
+fn lowest_effort_for_model(entry: &Value) -> Option<String> {
+    let supported: Vec<&str> = array(&entry["supportedReasoningEfforts"])
+        .iter()
+        .filter_map(|item| item["reasoningEffort"].as_str())
+        .collect();
+    for preferred in ["none", "minimal", "low", "medium"] {
+        if supported.contains(&preferred) {
+            return Some(preferred.to_owned());
+        }
+    }
+    supported.first().map(|effort| (*effort).to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn title_target_prefers_fast_non_legacy_model_with_lowest_effort() {
+    let catalog = Catalog {
+        models: vec![
+            json!({
+                "id": "gpt-6-heavy",
+                "isDefault": true,
+                "supportedReasoningEfforts": [{"reasoningEffort": "medium"}, {"reasoningEffort": "high"}]
+            }),
+            json!({
+                "id": "gpt-5-mini-old",
+                "upgrade": "gpt-6-mini",
+                "supportedReasoningEfforts": [{"reasoningEffort": "low"}]
+            }),
+            json!({
+                "id": "gpt-6-mini",
+                "supportedReasoningEfforts": [{"reasoningEffort": "minimal"}, {"reasoningEffort": "low"}]
+            }),
+        ],
+        ..Catalog::default()
+    };
+    let selected = BTreeMap::from([("model".into(), "gpt-6-heavy".into())]);
+    assert_eq!(
+        catalog.title_target(&selected),
+        (Some("gpt-6-mini".into()), Some("minimal".into()))
+    );
+
+    let single = Catalog {
+        models: vec![catalog.models[0].clone()],
+        ..Catalog::default()
+    };
+    assert_eq!(
+        single.title_target(&selected),
+        (Some("gpt-6-heavy".into()), Some("medium".into()))
+    );
 }

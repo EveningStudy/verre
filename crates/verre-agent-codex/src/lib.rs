@@ -21,8 +21,8 @@ use verre_agent_api::{
     async_trait, gateway_origin,
     jsonrpc::{self, Incoming, Peer, RemoteError, Version},
     process::{Process, SpawnSpec},
-    Agent, AgentError, AgentOptions, EventSink, Result, Session, SessionPage, StartRequest,
-    Transcript, WireLog,
+    Agent, AgentError, AgentOptions, EphemeralDir, EventSink, Result, Session, SessionPage,
+    StartRequest, Transcript, WireLog,
 };
 use verre_proto::{
     rpc::{AuthenticateResult, ErrorCode},
@@ -46,9 +46,7 @@ const SOURCE_KINDS: &[&str] = &[
     "unknown",
 ];
 const TIMEOUT: Duration = Duration::from_secs(60);
-/// Sent with `thread/sample`, which answers from the conversation without adding to it.
-const TITLE_PROMPT: &str = "Write a short title for this conversation: at most six words, in the \
-language the user writes in. Reply with the title only, without quotes or a full stop.";
+const TITLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 pub struct CodexAgent {
     spec: Option<SpawnSpec>,
@@ -523,36 +521,36 @@ impl Agent for CodexAgent {
         }
     }
 
-    async fn suggest_title(&self, native_id: &str) -> Result<String> {
-        let app = self.app().await?;
-        let turns = app
-            .call(
-                "thread/turns/list",
-                json!({
-                    "threadId": native_id,
-                    "itemsView": "notLoaded",
-                    "sortDirection": "desc",
-                    "limit": 1,
-                }),
-            )
-            .await?;
-        let turn = turns["data"][0]["id"]
-            .as_str()
-            .ok_or_else(|| bad_request("The Codex thread has no finished turn yet"))?
-            .to_owned();
-        let mut params = json!({
-            "threadId": native_id,
-            "expectedTurnId": turn,
-            "prompt": TITLE_PROMPT,
-        });
-        if let Some(effort) = app.live(native_id).and_then(|live| live.lowest_effort()) {
-            params["effort"] = Value::String(effort);
+    async fn suggest_title(&self, native_id: &str, prompt: &str) -> Result<String> {
+        let request = verre_agent_api::title_prompt(prompt)
+            .ok_or_else(|| bad_request("No prompt text to title"))?;
+        let base = self
+            .spec
+            .as_ref()
+            .ok_or_else(|| unavailable(self.missing_binary_message))?
+            .clone();
+        let (model, effort, mcp_servers) = {
+            let slot = self.app.lock().await;
+            slot.as_ref()
+                .and_then(|app| app.live(native_id))
+                .map(|live| live.title_context())
+                .unwrap_or_default()
+        };
+        let first = run_codex_title(
+            &base,
+            &request,
+            model.as_deref(),
+            effort.as_deref(),
+            &mcp_servers,
+        )
+        .await;
+        match first {
+            Ok(title) => Ok(title),
+            Err(_) if model.is_some() => {
+                run_codex_title(&base, &request, None, None, &mcp_servers).await
+            }
+            Err(error) => Err(error),
         }
-        let sample = app.call("thread/sample", params).await?;
-        sample["text"]
-            .as_str()
-            .and_then(verre_agent_api::clean_title)
-            .ok_or_else(|| unavailable("Codex returned an empty title"))
     }
 
     async fn shutdown(&self) {
@@ -576,6 +574,125 @@ fn already_there(error: &AgentError, archived: bool) -> bool {
     } else {
         error.message.contains("no archived rollout found")
     }
+}
+
+async fn run_codex_title(
+    base: &SpawnSpec,
+    prompt: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    mcp_servers: &[String],
+) -> Result<String> {
+    let dir = EphemeralDir::create("verre-codex-title").map_err(|error| {
+        unavailable(format!("Could not prepare Codex title workspace: {error}"))
+    })?;
+    let output_path = dir.path().join("title.txt");
+    let mut spec = SpawnSpec {
+        program: base.program.clone(),
+        args: Vec::new(),
+        cwd: Some(dir.path().to_path_buf()),
+        env: base.env.clone(),
+    };
+    spec.args.push("exec".into());
+    spec.args.extend(base.args.iter().cloned());
+    spec.args.extend(
+        [
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "-s",
+            "read-only",
+            "--color",
+            "never",
+            "-c",
+            "features.codex_hooks=false",
+            "-c",
+            "features.hooks=false",
+            "-c",
+            "features.plugins=false",
+            "-c",
+            "features.apps=false",
+            "-c",
+            "features.connectors=false",
+            "-c",
+            "model_reasoning_summary=\"none\"",
+        ]
+        .into_iter()
+        .map(Into::into),
+    );
+    if !mcp_servers.is_empty() {
+        let entries: Vec<String> = mcp_servers
+            .iter()
+            .filter_map(|name| {
+                serde_json::to_string(name)
+                    .ok()
+                    .map(|quoted| format!("{quoted}={{enabled=false}}"))
+            })
+            .collect();
+        if !entries.is_empty() {
+            spec.args.push("-c".into());
+            spec.args
+                .push(format!("mcp_servers={{{}}}", entries.join(",")).into());
+        }
+        for name in mcp_servers
+            .iter()
+            .filter(|name| !name.contains('.') && !name.contains('='))
+        {
+            spec.args.push("-c".into());
+            spec.args
+                .push(format!("mcp_servers.{name}.enabled=false").into());
+        }
+    }
+    if let Some(model) = model {
+        spec.args.push("--model".into());
+        spec.args.push(model.into());
+    }
+    if let Some(effort) = effort {
+        spec.args.push("-c".into());
+        spec.args
+            .push(format!("model_reasoning_effort=\"{effort}\"").into());
+    }
+    spec.args.push("-o".into());
+    spec.args.push(output_path.as_os_str().to_os_string());
+    spec.args.push("-".into());
+
+    let (process, mut stdout) = Process::spawn(spec, Arc::new(WireLog::new(0)))
+        .map_err(|error| unavailable(format!("Could not start Codex for title: {error}")))?;
+    let outcome = tokio::time::timeout(TITLE_TIMEOUT, async {
+        for line in prompt.lines() {
+            process
+                .send_line(line)
+                .await
+                .map_err(|error| unavailable(format!("Could not send title prompt: {error}")))?;
+        }
+        process.close_stdin();
+        while stdout.recv().await.is_some() {}
+        let status = process
+            .wait()
+            .await
+            .map_err(|error| unavailable(format!("Codex title process failed: {error}")))?;
+        if !status.success() {
+            return Err(unavailable(format!(
+                "Codex title request failed{}",
+                process.exit_detail().await
+            )));
+        }
+        Ok(())
+    })
+    .await;
+    match outcome {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            let _ = process.kill().await;
+            return Err(error);
+        }
+        Err(_) => {
+            let _ = process.kill().await;
+            return Err(unavailable("Codex title request timed out"));
+        }
+    }
+    let text = std::fs::read_to_string(&output_path)
+        .map_err(|_| unavailable("Codex did not write a title"))?;
+    verre_agent_api::clean_title(&text).ok_or_else(|| unavailable("Codex returned an empty title"))
 }
 
 fn auth_methods(requirements: &Value) -> Vec<AuthMethod> {

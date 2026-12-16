@@ -591,7 +591,7 @@ export const ja: Record<MessageKey, string> = {
   "settings.titles": "会話のタイトル",
   "settings.autoTitle": "新しい会話に自動でタイトルを付ける",
   "settings.autoTitleFor": "新しい会話に自動でタイトルを付ける（{agents} のみ）",
-  "settings.autoTitleHint": "Verre で始めた {agents} の会話のみが対象です。最初の返答が終わると、Verre は別のリクエストで短いタイトルを作成し、その会話名として保存します。このリクエストは会話には追加されませんが、タイトルごとにアカウントのモデルリクエストを 1 回使います。",
+  "settings.autoTitleHint": "Verre で始めた {agents} の会話のみが対象です。最初のメッセージを送ると、Verre はバックグラウンドで別のリクエストを出して短いタイトルを作成し、その会話名として保存します。このリクエストは会話には追加されませんが、タイトルごとにアカウントのモデルリクエストを 1 回使います。",
   "settings.autoTitleNone": "インストール済みのエージェントはどれもタイトルを作成できません。",
   "settings.bypassMemory.project": "プロジェクトごと",
   "settings.bypassMemory.global": "グローバル",

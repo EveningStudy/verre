@@ -34,8 +34,8 @@ externalEditor: string | null,
  */
 notificationsEnabled: boolean, notifications: NotificationSettings, voice: VoiceSettings, 
 /**
- * After the first turn of a session that has no name, ask agents that can
- * (`SessionManagement.autoTitle`) for a short title and save it as the session's own name.
+ * When a new session starts with no name, ask agents that can (`SessionManagement.autoTitle`)
+ * for a short title in an isolated side request and save it as the session's own name.
  * Each title is one extra model request on the user's account, so it is off by default.
  */
 autoTitle: boolean, };

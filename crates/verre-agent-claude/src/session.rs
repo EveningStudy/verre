@@ -49,6 +49,7 @@ struct State {
     speed: String,
     commands: Vec<SlashCommand>,
     usage: ThreadUsage,
+    has_native_title: bool,
 }
 
 struct Permission {
@@ -256,6 +257,34 @@ impl ClaudeSession {
         self.process.close_stdin();
         let _ = tokio::time::timeout(Duration::from_secs(10), self.process.wait()).await;
         let _ = self.process.stop().await;
+    }
+
+    pub fn has_native_title(&self) -> bool {
+        self.state.lock().unwrap().has_native_title
+    }
+
+    /// Picks a fast Haiku model reported by this session's `initialize` response, if any.
+    pub fn title_model(&self) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        state.initialize["models"]
+            .as_array()?
+            .iter()
+            .filter_map(|entry| string(entry, "value"))
+            .find(|value| {
+                let lower = value.to_ascii_lowercase();
+                lower != "default" && lower.contains("haiku")
+            })
+            .map(str::to_owned)
+    }
+
+    pub async fn rename(&self, title: &str) -> Result<()> {
+        self.control(
+            json!({"subtype": "rename_session", "title": title, "source": "host"}),
+            Duration::from_secs(15),
+        )
+        .await?;
+        self.state.lock().unwrap().has_native_title = true;
+        Ok(())
     }
 
     pub fn metadata(&self, selected: &BTreeMap<String, String>) -> (Value, AgentOptions) {
@@ -472,6 +501,7 @@ impl ClaudeSession {
                     Some("session_title_changed") => {
                         if let Some(title) = string(row, "title").filter(|title| !title.is_empty())
                         {
+                            state.has_native_title = true;
                             events.push(SessionEvent::Title(title.into()));
                         }
                     }

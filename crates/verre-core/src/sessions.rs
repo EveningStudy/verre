@@ -119,8 +119,6 @@ struct Timeline {
     side_questions: usize,
     /// A live session added items since the timeline was last built from stored history.
     session_items: bool,
-    /// Ask the agent for a title once the first turn of this new session is confirmed.
-    title_requested: bool,
 }
 
 impl Sessions {
@@ -502,10 +500,21 @@ impl Core {
         let mut state = Timeline::new(summary.clone());
         state.initial_options = initial_options;
         state.options_before = options_before;
-        state.title_requested = self.home.settings().auto_title
+        let auto_title = self.home.settings().auto_title
             && agent
                 .snapshot()
                 .is_some_and(|info| info.capabilities.session_management.auto_title);
+        let opening_prompt = auto_title.then(|| {
+            params
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Text { text } if !text.trim().is_empty() => Some(text.trim()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
         match session.current_options() {
             Some(options) => {
                 if params
@@ -532,6 +541,9 @@ impl Core {
         self.publish_projects();
         thread.remember_options(self);
         thread.listen(0, events);
+        if let Some(prompt) = opening_prompt.filter(|text| !text.is_empty()) {
+            self.request_title(summary.clone(), prompt);
+        }
         Ok((self.overlay(summary), thread))
     }
 
@@ -1069,13 +1081,8 @@ impl Thread {
                 });
                 core.push_thread(&state.summary, crate::push::PushKind::Finished);
                 let initial = state.vouch_confirmed(generation);
-                let title =
-                    std::mem::take(&mut state.title_requested).then(|| state.summary.clone());
                 drop(state);
                 self.turn_confirmed(&core, generation, initial);
-                if let Some(summary) = title {
-                    core.request_title(summary);
-                }
                 return true;
             }
             SessionEvent::Item(draft) => {
@@ -2212,7 +2219,6 @@ impl Timeline {
             history_reload_needed: false,
             side_questions: 0,
             session_items: false,
-            title_requested: false,
         }
     }
 

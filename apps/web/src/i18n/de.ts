@@ -591,7 +591,7 @@ export const de: Record<MessageKey, string> = {
   "settings.titles": "Titel von Unterhaltungen",
   "settings.autoTitle": "Neue Unterhaltungen automatisch benennen",
   "settings.autoTitleFor": "Neue Unterhaltungen automatisch benennen (nur {agents})",
-  "settings.autoTitleHint": "Gilt nur für in Verre gestartete {agents}-Unterhaltungen. Nach der ersten Antwort bittet Verre in einer separaten Anfrage um einen kurzen Titel und speichert ihn dort als Namen der Unterhaltung. Die Anfrage wird der Unterhaltung nicht hinzugefügt, aber jeder Titel kostet eine weitere Modellanfrage deines Kontos.",
+  "settings.autoTitleHint": "Gilt nur für in Verre gestartete {agents}-Unterhaltungen. Beim Senden der ersten Nachricht bittet Verre den Agenten im Hintergrund in einer separaten Anfrage um einen kurzen Titel und speichert ihn dort als Namen der Unterhaltung. Die Anfrage wird der Unterhaltung nicht hinzugefügt, aber jeder Titel kostet eine weitere Modellanfrage deines Kontos.",
   "settings.autoTitleNone": "Keiner der installierten Agenten kann Titel schreiben.",
   "settings.bypassMemory.project": "Pro Projekt",
   "settings.bypassMemory.global": "Global",

@@ -260,16 +260,19 @@ fn lists_desktop_conversations_newest_first() {
     }
     assert_eq!(first.source, ThreadSource::Desktop);
     assert!(!first.resumable);
+    assert!(!first.internal);
     assert_eq!(first.origin.as_deref(), Some("antigravity"));
 
     let sub = list.iter().find(|r| r.native_id == "bbbb-2").unwrap();
     assert_eq!(sub.title, "Page Checker");
     assert_eq!(sub.parent_native_id.as_deref(), Some("aaaa-1"));
+    assert!(sub.internal);
     assert_eq!(sub.created_at, Some(T0));
 
     let orphan = list.iter().find(|r| r.native_id == "dddd-4").unwrap();
     assert_eq!(orphan.title, "orphan first line");
     assert_eq!(orphan.cwd, Some(PathBuf::from("/home/u/other")));
+    assert!(!orphan.internal);
     assert_eq!(orphan.created_at, Some(T0));
 }
 

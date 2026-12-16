@@ -19,9 +19,9 @@ delete: boolean,
  */
 archive: boolean, 
 /**
- * The agent can write a short title for a conversation in a side request that does not
- * enter the conversation. Verre asks once after the first turn when `Settings.autoTitle`
- * is on and the session has no name yet.
+ * The agent can write a short title for a conversation in an isolated side request that does
+ * not enter the conversation. Verre asks in parallel when the first message is sent if
+ * `Settings.autoTitle` is on and the session has no name yet.
  */
 autoTitle: boolean, 
 /**

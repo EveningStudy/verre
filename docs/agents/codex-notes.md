@@ -64,9 +64,12 @@ Trimmed handshake and history probe from the installed server:
   archived thread, so continuing one unarchives it first. Unarchiving a thread
   that is still loaded fails with an active-writer error, which is not
   transient. `thread/delete` keeps the review sub-threads a thread spawned, so
-  Verre deletes those exact sub-sessions with it. `thread/sample` answers a
-  one-off prompt from the thread's context without adding it to the rollout;
-  the opt-in automatic title uses it.
+  Verre deletes those exact sub-sessions with it. The opt-in automatic title
+  runs an isolated `codex exec --ephemeral --skip-git-repo-check -s read-only`
+  request in an empty temporary folder with hooks, plugins, apps, connectors,
+  and configured MCP servers disabled, using only the opening prompt and a fast
+  catalog model (falling back to the default model) with the lowest supported
+  reasoning effort, then saves the result via `thread/name/set`.
 - A catalog list that fails for another reason than an older Codex lacking the
   method makes `agents.options` fail instead of returning, and caching, a
   partial set of choices.

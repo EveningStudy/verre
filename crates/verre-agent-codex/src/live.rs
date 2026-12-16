@@ -301,7 +301,7 @@ async fn installed_session_management_round_trip() {
         notices.iter().any(|text| text.contains("review")),
         "{notices:?}"
     );
-    let title = agent.suggest_title(&id).await.unwrap();
+    let title = agent.suggest_title(&id, "Reply OK.").await.unwrap();
     assert!(!title.is_empty() && title.chars().count() <= 80, "{title}");
     agent.rename(&id, None, &title).await.unwrap();
     let renamed = tokio::time::timeout(Duration::from_secs(10), async {
@@ -357,6 +357,45 @@ async fn installed_session_management_round_trip() {
     }
     agent.shutdown().await;
     std::fs::remove_dir_all(cwd).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "uses one short provider request on the installed Codex via codex exec --ephemeral"]
+async fn installed_auto_title_leaves_no_ephemeral_session() {
+    let agent = CodexAgent::default();
+    let before: std::collections::BTreeSet<String> = agent
+        .list(None)
+        .await
+        .unwrap()
+        .sessions
+        .into_iter()
+        .map(|s| s.native_id)
+        .collect();
+    let started = std::time::Instant::now();
+    let title = agent
+        .suggest_title(
+            "unused",
+            "G:\\我的云端硬盘\\奥数\\1.pdf 请帮我分析这套题的解题思路",
+        )
+        .await
+        .unwrap();
+    let elapsed = started.elapsed();
+    println!("Codex suggest_title -> {title:?} in {elapsed:?}");
+    assert!(!title.is_empty() && title.chars().count() <= 80, "{title}");
+    let after: std::collections::BTreeSet<String> = agent
+        .list(None)
+        .await
+        .unwrap()
+        .sessions
+        .into_iter()
+        .map(|s| s.native_id)
+        .collect();
+    let added: Vec<_> = after.difference(&before).collect();
+    assert!(
+        added.is_empty(),
+        "ephemeral Codex title left sessions behind: {added:?}"
+    );
+    agent.shutdown().await;
 }
 
 async fn notices_until_confirmed(

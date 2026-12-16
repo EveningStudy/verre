@@ -17,15 +17,51 @@ use verre_proto::{
 };
 
 fn main() {
-    if env::args().nth(1).as_deref() == Some("app-server") {
-        app_server();
-    } else if !env::args().any(|arg| arg == "--ignored") {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(test_adapter());
+    match env::args().nth(1).as_deref() {
+        Some("app-server") => app_server(),
+        Some("exec") => fake_exec(),
+        _ if !env::args().any(|arg| arg == "--ignored") => {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(test_adapter());
+        }
+        _ => {}
     }
+}
+
+fn fake_exec() {
+    let args: Vec<String> = env::args().skip(2).collect();
+    assert!(args.iter().any(|arg| arg == "--ephemeral"), "{args:?}");
+    assert!(
+        args.iter().any(|arg| arg == "--skip-git-repo-check"),
+        "{args:?}"
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair[0] == "-s" && pair[1] == "read-only"),
+        "{args:?}"
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair[0] == "-c" && pair[1] == "features.hooks=false"),
+        "{args:?}"
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair[0] == "-c" && pair[1] == "features.plugins=false"),
+        "{args:?}"
+    );
+    assert_eq!(args.last().map(String::as_str), Some("-"));
+    let out = args
+        .windows(2)
+        .find_map(|pair| (pair[0] == "-o").then(|| pair[1].clone()))
+        .expect("-o output file");
+    let mut stdin = String::new();
+    io::Read::read_to_string(&mut io::stdin().lock(), &mut stdin).unwrap();
+    assert!(stdin.contains("Audio folder transcription"), "{stdin}");
+    std::fs::write(out, "\"Batch Audio Transcription.\"\n").unwrap();
 }
 
 fn app_server() {
@@ -732,6 +768,11 @@ async fn test_adapter() {
         }
     }
     assert!(agent.info().await.error.is_none());
+    let suggested = agent
+        .suggest_title("saved", "G:\\folder\\path\nAudio folder transcription")
+        .await
+        .unwrap();
+    assert_eq!(suggested, "Batch Audio Transcription");
     agent.shutdown().await;
     println!("Codex app-server fixture passed");
 }

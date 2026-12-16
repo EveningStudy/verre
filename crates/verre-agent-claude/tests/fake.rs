@@ -94,6 +94,8 @@ async fn test() {
     assert!(info.capabilities.history_edit.preview_rewind_files);
     assert!(info.capabilities.history_edit.rollback_conversation);
     assert!(info.capabilities.side_question);
+    assert!(info.capabilities.session_management.auto_title);
+    assert!(info.capabilities.session_management.rename);
 
     let mut unauthed = SpawnSpec::new(env::current_exe().unwrap());
     unauthed
@@ -407,6 +409,20 @@ async fn test() {
         sent[1]["message"],
         json!({"role":"user","content":[{"type":"text","text":PROMPT}]})
     );
+    assert!(!agent.has_native_name(session.native_id()).await.unwrap());
+    let suggested = agent
+        .suggest_title(
+            session.native_id(),
+            "G:\\folder\\path\nTranscribe all audio",
+        )
+        .await
+        .unwrap();
+    assert_eq!(suggested, "Audio Batch Transcription");
+    agent
+        .rename(session.native_id(), None, &suggested)
+        .await
+        .unwrap();
+    assert!(agent.has_native_name(session.native_id()).await.unwrap());
     session.detach().await;
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
 
@@ -443,6 +459,7 @@ async fn test() {
     assert_eq!(list.sessions.len(), 1);
     let record = &list.sessions[0];
     assert_eq!(record.title, "Own Title");
+    assert!(agent.has_native_name(ID).await.unwrap());
     assert_eq!(record.preview.as_deref(), Some("Initial title"));
     assert_eq!(record.origin.as_deref(), Some("sdk-cli"));
     assert_eq!(record.source, ThreadSource::Exec);
@@ -589,11 +606,44 @@ async fn next(receiver: &mut UnboundedReceiver<SessionEvent>) -> SessionEvent {
     event
 }
 
+fn fake_title(args: &[String]) {
+    assert!(args.iter().any(|arg| arg == "--no-session-persistence"));
+    assert!(args.iter().any(|arg| arg == "--disable-slash-commands"));
+    assert!(args
+        .windows(2)
+        .any(|pair| pair[0] == "--tools" && pair[1].is_empty()));
+    assert!(args
+        .windows(2)
+        .any(|pair| pair[0] == "--permission-mode" && pair[1] == "dontAsk"));
+    let settings_file = args
+        .windows(2)
+        .find_map(|pair| (pair[0] == "--settings").then(|| pair[1].clone()))
+        .expect("--settings file");
+    let settings: Value =
+        serde_json::from_str(&fs::read_to_string(settings_file).unwrap()).unwrap();
+    assert_eq!(settings, json!({"disableAllHooks": true}));
+    // The fake agent sets a custom ANTHROPIC_BASE_URL, so --model haiku must be omitted.
+    assert!(!args.iter().any(|arg| arg == "--model"), "{args:?}");
+    let mut stdin = String::new();
+    io::Read::read_to_string(&mut io::stdin().lock(), &mut stdin).unwrap();
+    assert!(stdin.contains("Transcribe all audio"), "{stdin}");
+    emit(
+        json!({"type": "result", "subtype": "success", "is_error": false, "result": "\"Audio Batch Transcription.\""}),
+    );
+}
+
 fn text(text: &str) -> ContentBlock {
     ContentBlock::Text { text: text.into() }
 }
 
 fn fake(args: &[String]) {
+    if args
+        .windows(2)
+        .any(|pair| pair[0] == "--output-format" && pair[1] == "json")
+    {
+        fake_title(args);
+        return;
+    }
     assert_eq!(&args[..PREFIX.len()], PREFIX);
     assert!(matches!(
         args[PREFIX.len()].as_str(),
@@ -678,6 +728,14 @@ fn fake(args: &[String]) {
                         json!({})
                     }
                     "interrupt" => json!({}),
+                    "rename_session" => {
+                        assert_eq!(req["source"], "host");
+                        let title = req["title"].as_str().unwrap().to_owned();
+                        emit(
+                            json!({"type":"system","subtype":"session_title_changed","title":title}),
+                        );
+                        json!({})
+                    }
                     "side_question" => {
                         let expected =
                             json!({"subtype":"side_question","question":req["question"]});

@@ -31,7 +31,7 @@ export const agents: AgentInfo[] = [
     path: `${HOME}\\.local\\bin\\claude.exe`,
     version: "2.1.31",
     auth: { state: "ok", methods: [], account: "Claude Pro" },
-    capabilities: { imageInput: true, midTurnInput: false, resume: true, listSessions: true, fork: { whole: true, atTurn: false }, historyEdit: { rollbackConversation: true, rewindFiles: true, previewRewindFiles: true }, sideQuestion: true, mentionTargets: false, sessionManagement: { rename: true, delete: false, archive: false, autoTitle: false, resumeCommand: ["claude", "--resume", "{id}"] } },
+    capabilities: { imageInput: true, midTurnInput: false, resume: true, listSessions: true, fork: { whole: true, atTurn: false }, historyEdit: { rollbackConversation: true, rewindFiles: true, previewRewindFiles: true }, sideQuestion: true, mentionTargets: false, sessionManagement: { rename: true, delete: false, archive: false, autoTitle: true, resumeCommand: ["claude", "--resume", "{id}"] } },
     error: null,
     rateLimits: [
       { label: "5h", usedPercent: 28, resetsAt: now + 50 * MIN },

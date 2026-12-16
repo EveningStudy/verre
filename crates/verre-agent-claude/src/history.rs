@@ -106,6 +106,39 @@ pub(crate) fn original_cwd(root: &Path, id: &str) -> Result<Option<PathBuf>> {
     Ok(cwd)
 }
 
+pub(crate) fn has_native_name(root: &Path, id: &str) -> Result<bool> {
+    let Some(path) = locate(root, id)? else {
+        return Ok(false);
+    };
+    let Some(file) = open_optional(&path).map_err(io_error)? else {
+        return Ok(false);
+    };
+    let mut named = false;
+    scan(file, |line| {
+        if named {
+            return;
+        }
+        if has_type(line, |kind| matches!(kind, b"custom-title" | b"ai-title")) {
+            if let Ok(row) = serde_json::from_slice::<Value>(line) {
+                if row["isSidechain"] == true {
+                    return;
+                }
+                match string(&row, "type") {
+                    Some("custom-title") if nonempty(&row, "customTitle").is_some() => {
+                        named = true;
+                    }
+                    Some("ai-title") if nonempty(&row, "aiTitle").is_some() => {
+                        named = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    })
+    .map_err(io_error)?;
+    Ok(named)
+}
+
 pub(crate) fn read(root: &Path, id: &str) -> Result<Transcript> {
     let path = locate(root, id)?.ok_or_else(not_found)?;
     let file = open_optional(&path)
