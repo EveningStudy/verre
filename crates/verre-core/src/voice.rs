@@ -1193,8 +1193,13 @@ impl VoiceManager {
                         vad_model: find_vad_model(root, EngineKind::CrispAsr),
                         threads: default_threads(),
                     };
-                    let vocabulary =
-                        postprocess::build_vocabulary(settings, &context_terms, true, 24);
+                    let vocabulary = postprocess::build_vocabulary(
+                        settings,
+                        &context_terms,
+                        true,
+                        24,
+                        Some(postprocess::ASR_DEFAULT_HOTWORDS_LIMIT),
+                    );
                     self.transcribe_in_process(
                         Arc::clone(&asset_guard),
                         key,
@@ -1322,6 +1327,7 @@ impl VoiceManager {
             };
         let prompt =
             postprocess::cleanup_prompt(settings, &terms, &context_terms, mode, &params.text);
+        let framed_input = postprocess::wrap_cleanup_input(&params.text);
 
         let reply = match provider {
             postprocess::CleanupProvider::Endpoint => {
@@ -1334,7 +1340,7 @@ impl VoiceManager {
                 };
                 match tokio::time::timeout(
                     ENDPOINT_CLEANUP_TIMEOUT,
-                    request_cleanup(&url, settings, &prompt, &params.text),
+                    request_cleanup(&url, settings, &prompt, &framed_input),
                 )
                 .await
                 {
@@ -1378,7 +1384,8 @@ impl VoiceManager {
                             threads: default_threads(),
                         },
                         prompt,
-                        params.text.clone(),
+                        framed_input,
+                        params.text.chars().count(),
                     ),
                 )
                 .await
@@ -1500,7 +1507,8 @@ impl VoiceManager {
         asset_guard: Arc<tokio::sync::OwnedRwLockReadGuard<()>>,
         key: WarmCleanupKey,
         prompt: String,
-        text: String,
+        framed_input: String,
+        original_chars: usize,
     ) -> Result<String> {
         // Free idle GPU ASR before loading the local polishing model when VRAM is tight so
         // Qwen3-4B stays inside real GPU VRAM rather than spilling into shared RAM.
@@ -1542,13 +1550,13 @@ impl VoiceManager {
             load_result?;
         }
 
-        let max_tokens = (text.chars().count() as i32 * 3 / 2 + 96).clamp(128, 768);
+        let max_tokens = (original_chars as i32 * 3 / 2 + 96).clamp(128, 768);
         let (_guard, result) = tokio::task::spawn_blocking(move || {
             let _asset_guard = asset_guard;
             let Some(warm) = guard.as_mut() else {
                 return (guard, Err(internal("Warm voice cleanup engine missing")));
             };
-            let res = warm.engine.polish(&prompt, &text, max_tokens);
+            let res = warm.engine.polish(&prompt, &framed_input, max_tokens);
             warm.last_used = Instant::now();
             (guard, res)
         })
@@ -2378,7 +2386,7 @@ fn model_hotwords(
         return String::new();
     }
     let include_defaults = matches!(files, ModelFiles::Qwen3Asr { .. });
-    postprocess::build_vocabulary(settings, context_terms, include_defaults, 48).join(",")
+    postprocess::build_vocabulary(settings, context_terms, include_defaults, 48, None).join(",")
 }
 
 async fn request_cleanup(
@@ -3004,7 +3012,9 @@ mod tests {
             CleanupMode::Polish,
             "帮我检查一下 Verre 代码，不要发版",
         );
-        assert!(polish_zh.contains("严禁翻译成英文"));
+        assert!(polish_zh.contains("也严禁把中文翻译成英文"));
+        assert!(polish_zh.contains("绝不翻译成中文"));
+        assert!(polish_zh.contains("严禁改变人称视角"));
         assert!(polish_zh.contains("当前项目与代理上下文词汇：Verre"));
 
         assert_eq!(
@@ -3086,7 +3096,10 @@ mod tests {
         let body = seen.lock().unwrap().take().unwrap();
         assert_eq!(body["model"], "qwen3:4b");
         assert_eq!(body["temperature"], 0);
-        assert_eq!(body["messages"][1]["content"], "嗯用 clog 改一下 read me");
+        assert_eq!(
+            body["messages"][1]["content"],
+            "<transcript>\n嗯用 clog 改一下 read me\n</transcript>"
+        );
         let sys_prompt = body["messages"][0]["content"].as_str().unwrap();
         assert!(
             !sys_prompt.contains("Confidential-Client-Project"),
@@ -3799,5 +3812,125 @@ mod tests {
         }
 
         manager.unload().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "replays local voice-eval sample JSON+WAV pairs from VERRE_VOICE_AB_SAMPLES against VERRE_VOICE_TEST_ROOT"]
+    async fn replay_local_voice_eval_samples() {
+        let voice_root = PathBuf::from(
+            std::env::var("VERRE_VOICE_TEST_ROOT").expect("set VERRE_VOICE_TEST_ROOT"),
+        );
+        let samples_dir = PathBuf::from(
+            std::env::var("VERRE_VOICE_AB_SAMPLES").expect("set VERRE_VOICE_AB_SAMPLES"),
+        );
+        let mut entries: Vec<(u64, serde_json::Value)> = fs::read_dir(&samples_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+            .filter_map(|e| {
+                let val: serde_json::Value =
+                    serde_json::from_str(&fs::read_to_string(e.path()).ok()?).ok()?;
+                let num = val["number"].as_u64().unwrap_or(0);
+                Some((num, val))
+            })
+            .collect();
+        entries.sort_by_key(|(num, _)| *num);
+        assert!(!entries.is_empty(), "no sample JSON files found");
+
+        let manager = VoiceManager::default();
+        let settings = VoiceSettings {
+            model_id: Some("qwen3-asr-1.7b".into()),
+            developer_terms: true,
+            remove_fillers: false,
+            cleanup_mode: Some("clean".into()),
+            cleanup_provider: Some("local".into()),
+            ..Default::default()
+        };
+
+        let mut fallbacks = 0usize;
+        for (num, sample) in &entries {
+            let category = sample["category"].as_str().unwrap_or("");
+            let reference = sample["ref"].as_str().unwrap_or("");
+            let old_raw = sample["raw"].as_str().unwrap_or("");
+            let old_clean = sample["clean"].as_str().unwrap_or("");
+            let old_polish = sample["polish"].as_str().unwrap_or("");
+            let ctx: Vec<String> = sample["context"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let wav_file = sample["audio"][0]["file"].as_str().unwrap();
+            let wav_bytes = fs::read(samples_dir.join(wav_file)).unwrap();
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&wav_bytes);
+
+            let asr = manager
+                .transcribe(
+                    || Ok(voice_root.clone()),
+                    &settings,
+                    VoiceTranscribeParams {
+                        audio_base64: b64,
+                        language: None,
+                        context_terms: Some(ctx.clone()),
+                    },
+                )
+                .await
+                .unwrap();
+
+            let t_clean = Instant::now();
+            let clean = manager
+                .cleanup(
+                    || Ok(voice_root.clone()),
+                    &settings,
+                    VoiceCleanupParams {
+                        text: asr.text.clone(),
+                        context_terms: Some(ctx.clone()),
+                        mode: Some("clean".into()),
+                    },
+                )
+                .await
+                .unwrap();
+            let clean_ms = t_clean.elapsed().as_millis();
+
+            let t_polish = Instant::now();
+            let polish = manager
+                .cleanup(
+                    || Ok(voice_root.clone()),
+                    &settings,
+                    VoiceCleanupParams {
+                        text: asr.text.clone(),
+                        context_terms: Some(ctx.clone()),
+                        mode: Some("polish".into()),
+                    },
+                )
+                .await
+                .unwrap();
+            let polish_ms = t_polish.elapsed().as_millis();
+
+            if clean.fallback_reason.is_some() || polish.fallback_reason.is_some() {
+                fallbacks += 1;
+            }
+            eprintln!("=== #{num:02} [{category}] ===");
+            eprintln!("  REF       : {reference}");
+            eprintln!("  OLD raw   : {old_raw}");
+            eprintln!("  NEW raw   : {} ({} ms)", asr.text, asr.duration_ms);
+            eprintln!("  OLD clean : {old_clean}");
+            eprintln!(
+                "  NEW clean : {} ({clean_ms} ms, fb={:?})",
+                clean.text, clean.fallback_reason
+            );
+            eprintln!("  OLD polish: {old_polish}");
+            eprintln!(
+                "  NEW polish: {} ({polish_ms} ms, fb={:?})",
+                polish.text, polish.fallback_reason
+            );
+        }
+        manager.unload().await;
+        eprintln!(
+            "\nSummary: replayed {} samples, fallbacks={fallbacks}",
+            entries.len()
+        );
     }
 }
