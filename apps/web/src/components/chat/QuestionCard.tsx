@@ -1,5 +1,5 @@
 import { CheckIcon, ChevronDownIcon, XIcon } from "lucide-react";
-import { memo, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, memo, useEffect, useRef, useState } from "react";
 import type { ItemOf, Question } from "~/api/types";
 import { useT } from "~/i18n";
 import { cn } from "~/lib/utils";
@@ -16,6 +16,7 @@ import {
   selectQuestionChoice,
   setQuestionFreeText,
 } from "./questionForm";
+import { questionShortcutIndex } from "./questionShortcuts";
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -102,25 +103,20 @@ export const QuestionCard = memo(function QuestionCard({
     }
   };
 
-  const handleChoiceSelectRef = useRef(handleChoiceSelect);
-  handleChoiceSelectRef.current = handleChoiceSelect;
+  const handleShortcut = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!activeQuestion || collapsed || submitting) return;
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (isEditableTarget(event.target) || isOverlayTarget(event.target)) return;
 
-  useEffect(() => {
-    if (!activeQuestion || activeQuestion.choices.length === 0 || collapsed || submitting) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (event.isComposing || event.keyCode === 229) return;
-      if (isEditableTarget(event.target) || isOverlayTarget(event.target)) return;
-      if (!/^[1-9]$/.test(event.key)) return;
-      const choice = activeQuestion.choices[Number(event.key) - 1];
-      if (!choice) return;
-      event.preventDefault();
-      if (event.repeat) return;
-      handleChoiceSelectRef.current(activeQuestion, choice.label);
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [activeQuestion, collapsed, submitting]);
+    const index = questionShortcutIndex(event.nativeEvent, event.currentTarget);
+    if (index === null) return;
+    const choice = activeQuestion.choices[index];
+    if (!choice) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    handleChoiceSelect(activeQuestion, choice.label);
+  };
 
   const handleFreeTextChange = (question: Question, value: string) => {
     clearAutoAdvance();
@@ -160,6 +156,7 @@ export const QuestionCard = memo(function QuestionCard({
   return (
     <div
       data-question-card
+      onKeyDown={handleShortcut}
       className="overflow-hidden rounded-2xl border border-(--composer-outline) bg-card/90 shadow-composer backdrop-blur-[var(--glass-blur)] dark:bg-surface-raised/90 dark:shadow-[inset_0_1px_var(--composer-highlight),0_14px_32px_-18px_rgb(0_0_0/75%)]"
     >
       <div className="flex items-center gap-1 px-2 py-1.5">
