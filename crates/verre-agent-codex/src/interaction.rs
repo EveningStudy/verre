@@ -471,3 +471,60 @@ fn form_answers(schema: &Value, answers: &BTreeMap<String, Vec<String>>) -> Resu
     }
     Ok(Value::Object(result))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_form_tracks_required_fields_and_deduplicates_title() {
+        let params = json!({
+            "mode": "form",
+            "message": "Confirm release",
+            "requestedSchema": {
+                "type": "object",
+                "required": ["confirm"],
+                "properties": {
+                    "confirm": {"type": "boolean", "title": "Confirm", "description": "Proceed with release?"},
+                    "notes": {"type": "string", "title": "Release notes"}
+                }
+            }
+        });
+        let pending = Pending::new(
+            Id::Number(1.into()),
+            "mcpServer/elicitation/request",
+            &params,
+        )
+        .expect("form request");
+        let ItemKind::Request(ref request) = pending.item.kind else {
+            panic!("expected request item");
+        };
+        assert_eq!(request.detail.as_deref(), Some("Confirm release"));
+        let RequestBody::Questions { ref questions } = request.body else {
+            panic!("expected questions");
+        };
+        let confirm = questions.iter().find(|q| q.id == "confirm").unwrap();
+        assert!(confirm.required);
+        assert_eq!(confirm.header.as_deref(), Some("Confirm"));
+        assert_eq!(confirm.text, "Proceed with release?");
+        let notes = questions.iter().find(|q| q.id == "notes").unwrap();
+        assert!(!notes.required);
+        assert_eq!(notes.header, None);
+        assert_eq!(notes.text, "Release notes");
+
+        let ok = pending
+            .payload(&RequestResolution::Answered {
+                answers: BTreeMap::from([("confirm".into(), vec!["true".into()])]),
+            })
+            .unwrap();
+        assert_eq!(
+            ok,
+            json!({"action": "accept", "content": {"confirm": true}, "_meta": null})
+        );
+        assert!(pending
+            .payload(&RequestResolution::Answered {
+                answers: BTreeMap::from([("notes".into(), vec!["missing confirm".into()])]),
+            })
+            .is_err());
+    }
+}

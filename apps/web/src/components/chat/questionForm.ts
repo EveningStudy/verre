@@ -23,6 +23,9 @@ export function selectQuestionChoice(
       : [...current.selected, label];
     return { selected, freeText: current.freeText };
   }
+  if (!isQuestionRequired(question) && current.freeText.trim().length === 0 && current.selected[0] === label) {
+    return EMPTY_QUESTION_DRAFT;
+  }
   return { selected: [label], freeText: "" };
 }
 
@@ -49,7 +52,8 @@ export function resolveQuestionAnswer(
   const current = draft ?? EMPTY_QUESTION_DRAFT;
   const text = question.allowFreeText ? current.freeText.trim() : "";
   if (question.multiSelect) {
-    const combined = [...current.selected, ...(text ? [text] : [])];
+    const combined =
+      text && !current.selected.includes(text) ? [...current.selected, text] : [...current.selected];
     if (combined.length > 0) return combined;
     return isQuestionRequired(question) ? null : [];
   }
@@ -63,14 +67,6 @@ export function isQuestionSatisfied(
   draft: QuestionDraft | undefined,
 ): boolean {
   return !isQuestionRequired(question) || resolveQuestionAnswer(question, draft) !== null;
-}
-
-export function hasQuestionInput(
-  question: Question,
-  draft: QuestionDraft | undefined,
-): boolean {
-  const answer = resolveQuestionAnswer(question, draft);
-  return answer !== null && answer.length > 0;
 }
 
 export function buildQuestionAnswers(

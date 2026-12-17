@@ -134,7 +134,7 @@ when something changed.
   verification URL and one-time code. API key and externally managed token modes
   require credentials supplied by the client, so those stay in Codex's own
   sign-in flow.
-- `Question` has no secret or required-field marker and no structured JSON
+- `Question` has no secret-field marker and no structured JSON
   schema field. The adapter supports ordinary user-input questions and primitive
   MCP form fields, and rejects requests for secret input. URL elicitations surface
   the URL in the request detail. `RequestBody` has no dedicated browser action.

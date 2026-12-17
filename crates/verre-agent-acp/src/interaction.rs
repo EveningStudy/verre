@@ -98,7 +98,9 @@ impl Interaction {
                 }
                 let companion = [format!("{id}__other"), format!("{id}_other")]
                     .into_iter()
-                    .find(|candidate| plain_optional_text(candidate));
+                    .find(|candidate| {
+                        !folded.contains(candidate) && plain_optional_text(candidate)
+                    });
                 if let Some(companion) = companion {
                     folded.insert(companion.clone());
                     companions.insert(id.clone(), companion);
@@ -120,11 +122,12 @@ impl Interaction {
             if questions.iter().all(|q| question_number(&q.id).is_some()) {
                 questions.sort_by_key(|q| question_number(&q.id).unwrap_or(usize::MAX));
             }
+            let message = string(params, "message");
             (
                 Self::Form(fields),
                 string(params, "toolCallId"),
-                string(params, "message").unwrap_or_else(|| "Agent question".into()),
-                None,
+                message.clone().unwrap_or_else(|| "Agent question".into()),
+                message,
                 RequestBody::Questions { questions },
             )
         };
@@ -187,7 +190,9 @@ impl Interaction {
                         let mut extra = Vec::new();
                         for value in values {
                             if field.choices.contains_key(value) {
-                                selected.push(value.clone());
+                                if !selected.contains(value) {
+                                    selected.push(value.clone());
+                                }
                             } else if !value.trim().is_empty() {
                                 extra.push(value.as_str());
                             }
@@ -572,6 +577,22 @@ mod tests {
             combined_reply,
             json!({"action": "accept", "content": {"q2": ["1", "3"], "q2_other": "Run smoke tests too"}})
         );
+
+        let deduped_reply = protocol
+            .reply(
+                &request.body,
+                &RequestResolution::Answered {
+                    answers: BTreeMap::from([(
+                        "q2".into(),
+                        vec!["Type checking".into(), "Type checking".into()],
+                    )]),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            deduped_reply,
+            json!({"action": "accept", "content": {"q2": ["1"]}})
+        );
     }
 
     #[test]
@@ -591,6 +612,8 @@ mod tests {
         });
         let (protocol, request) =
             Interaction::parse("elicitation/create", &params, "e-2".into(), false).unwrap();
+        assert_eq!(request.title, "Confirm release");
+        assert_eq!(request.detail.as_deref(), Some("Confirm release"));
         let RequestBody::Questions { ref questions } = request.body else {
             panic!("expected questions");
         };

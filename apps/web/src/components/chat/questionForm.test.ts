@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { Question } from "~/api/types";
 import {
   buildQuestionAnswers,
-  hasQuestionInput,
   isQuestionSatisfied,
   resolveQuestionAnswer,
   selectQuestionChoice,
@@ -89,14 +88,32 @@ describe("questionForm", () => {
     expect(resolveQuestionAnswer(requiredSingle, repicked)).toEqual(["In memory"]);
   });
 
-  it("keeps choices and custom text together for multi-select questions", () => {
+  it("keeps choices and custom text together for multi-select questions and deduplicates matching text", () => {
     const one = selectQuestionChoice(requiredMulti, undefined, "/auth/*");
     const withText = setQuestionFreeText(requiredMulti, one, "/webhooks/*");
     const two = selectQuestionChoice(requiredMulti, withText, "/search");
     expect(resolveQuestionAnswer(requiredMulti, two)).toEqual(["/auth/*", "/search", "/webhooks/*"]);
 
+    const duplicateText = setQuestionFreeText(requiredMulti, two, "/search");
+    expect(resolveQuestionAnswer(requiredMulti, duplicateText)).toEqual(["/auth/*", "/search"]);
+
     const toggledOff = selectQuestionChoice(requiredMulti, two, "/auth/*");
     expect(resolveQuestionAnswer(requiredMulti, toggledOff)).toEqual(["/search", "/webhooks/*"]);
+  });
+
+  it("lets optional single-select choices be deselected while keeping required choices selected", () => {
+    const pickedRequired = selectQuestionChoice(requiredSingle, undefined, "Redis");
+    expect(selectQuestionChoice(requiredSingle, pickedRequired, "Redis")).toEqual({
+      selected: ["Redis"],
+      freeText: "",
+    });
+
+    const pickedOptional = selectQuestionChoice(optionalSingle, undefined, "staging");
+    expect(pickedOptional).toEqual({ selected: ["staging"], freeText: "" });
+    const cleared = selectQuestionChoice(optionalSingle, pickedOptional, "staging");
+    expect(cleared).toEqual({ selected: [], freeText: "" });
+    expect(resolveQuestionAnswer(optionalSingle, cleared)).toBeNull();
+    expect(buildQuestionAnswers([optionalSingle], { q1: cleared })).toEqual({});
   });
 
   it("ignores free text when allowFreeText is false", () => {
@@ -109,12 +126,10 @@ describe("questionForm", () => {
   it("allows submitting optional AGY-style questions with a choice, custom text, or skipped fields", () => {
     expect(isQuestionSatisfied(optionalSingle, undefined)).toBe(true);
     expect(isQuestionSatisfied(optionalMulti, undefined)).toBe(true);
-    expect(hasQuestionInput(optionalSingle, undefined)).toBe(false);
 
     const onlyQ1Typed = {
       q1: setQuestionFreeText(optionalSingle, undefined, "canary"),
     };
-    expect(hasQuestionInput(optionalSingle, onlyQ1Typed.q1)).toBe(true);
     expect(buildQuestionAnswers([optionalSingle, optionalMulti], onlyQ1Typed)).toEqual({
       q1: ["canary"],
     });

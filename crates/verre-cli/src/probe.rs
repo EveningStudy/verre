@@ -201,9 +201,17 @@ fn respond(request: InteractionRequest, yes: bool) -> io::Result<RequestResoluti
                 for (index, choice) in question.choices.iter().enumerate() {
                     eprintln!("  {}. {}", index + 1, choice.label);
                 }
+                let prompt = if question.required {
+                    "Answer (blank to cancel): "
+                } else {
+                    "Answer (blank to skip): "
+                };
                 let answer = loop {
-                    let answer = input("Answer (blank to cancel): ")?;
+                    let answer = input(prompt)?;
                     if answer.trim().is_empty() {
+                        if !question.required {
+                            break None;
+                        }
                         return Ok(RequestResolution::Cancelled);
                     }
                     let selections: Vec<_> = if question.multi_select {
@@ -220,13 +228,15 @@ fn respond(request: InteractionRequest, yes: bool) -> io::Result<RequestResoluti
                         })
                         .collect();
                     if let Some(choices) = choices {
-                        break choices;
+                        break Some(choices);
                     }
                     if question.allow_free_text {
-                        break vec![answer];
+                        break Some(vec![answer]);
                     }
                 };
-                answers.insert(question.id, answer);
+                if let Some(answer) = answer {
+                    answers.insert(question.id, answer);
+                }
             }
             Ok(RequestResolution::Answered { answers })
         }

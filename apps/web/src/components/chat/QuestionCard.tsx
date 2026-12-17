@@ -1,5 +1,5 @@
 import { CheckIcon, ChevronDownIcon, XIcon } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, memo, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ItemOf, Question } from "~/api/types";
 import { useT } from "~/i18n";
 import { cn } from "~/lib/utils";
@@ -44,6 +44,8 @@ export const QuestionCard = memo(function QuestionCard({
   const [collapsed, setCollapsed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const autoAdvanceTimerRef = useRef<number | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const restoreFocusRef = useRef(false);
 
   const safeIndex = questions.length === 0 ? 0 : Math.max(0, Math.min(questionIndex, questions.length - 1));
   const activeQuestion = questions[safeIndex] ?? null;
@@ -70,6 +72,28 @@ export const QuestionCard = memo(function QuestionCard({
     };
   }, [activeQuestion?.id]);
 
+  useLayoutEffect(() => {
+    if (!restoreFocusRef.current) return;
+    restoreFocusRef.current = false;
+    const card = cardRef.current;
+    if (!card || (document.activeElement && card.contains(document.activeElement))) return;
+    if (activeQuestion && activeQuestion.choices.length === 0 && activeQuestion.allowFreeText) {
+      const input = card.querySelector<HTMLInputElement>("input:not(:disabled)");
+      if (input) {
+        input.focus({ preventScroll: true });
+        return;
+      }
+    }
+    card.focus({ preventScroll: true });
+  }, [safeIndex, activeQuestion]);
+
+  const stepTo = (computeNext: (index: number) => number) => {
+    clearAutoAdvance();
+    const card = cardRef.current;
+    restoreFocusRef.current = Boolean(card && document.activeElement && card.contains(document.activeElement));
+    setQuestionIndex(computeNext);
+  };
+
   const submitAnswers = (answers: Record<string, string[]>) => {
     if (submitting) return;
     clearAutoAdvance();
@@ -91,14 +115,15 @@ export const QuestionCard = memo(function QuestionCard({
   const handleChoiceSelect = (question: Question, label: string) => {
     if (submitting) return;
     clearAutoAdvance();
+    const nextDraft = selectQuestionChoice(question, drafts[question.id], label);
     setDrafts((current) => ({
       ...current,
       [question.id]: selectQuestionChoice(question, current[question.id], label),
     }));
-    if (!question.multiSelect && !isLastQuestion) {
+    if (!question.multiSelect && !isLastQuestion && nextDraft.selected.length > 0) {
       autoAdvanceTimerRef.current = window.setTimeout(() => {
         autoAdvanceTimerRef.current = null;
-        setQuestionIndex((index) => Math.min(index + 1, questions.length - 1));
+        stepTo((index) => Math.min(index + 1, questions.length - 1));
       }, 200);
     }
   };
@@ -114,6 +139,7 @@ export const QuestionCard = memo(function QuestionCard({
     const choice = activeQuestion.choices[index];
     if (!choice) return;
     event.preventDefault();
+    event.stopPropagation();
     if (event.repeat) return;
     handleChoiceSelect(activeQuestion, choice.label);
   };
@@ -127,8 +153,7 @@ export const QuestionCard = memo(function QuestionCard({
   };
 
   const handlePrevious = () => {
-    clearAutoAdvance();
-    setQuestionIndex((index) => Math.max(0, index - 1));
+    stepTo((index) => Math.max(0, index - 1));
   };
 
   const handlePrimaryAction = () => {
@@ -136,7 +161,7 @@ export const QuestionCard = memo(function QuestionCard({
     clearAutoAdvance();
     if (!isLastQuestion) {
       if (!canAdvance) return;
-      setQuestionIndex((index) => Math.min(index + 1, questions.length - 1));
+      stepTo((index) => Math.min(index + 1, questions.length - 1));
       return;
     }
     if (resolvedAnswers === null) return;
@@ -151,13 +176,17 @@ export const QuestionCard = memo(function QuestionCard({
 
   const primaryDisabled = submitting || (isLastQuestion ? !isComplete : !canAdvance);
   const customActive = activeQuestion?.allowFreeText && !activeQuestion.multiSelect && activeDraft.freeText.trim().length > 0;
-  const showDetail = Boolean(item.detail && item.detail !== activeQuestion?.text && safeIndex === 0);
+  const showDetail = Boolean(
+    item.detail && item.detail !== headerLabel && item.detail !== activeQuestion?.text && safeIndex === 0,
+  );
 
   return (
     <div
+      ref={cardRef}
+      tabIndex={-1}
       data-question-card
       onKeyDown={handleShortcut}
-      className="overflow-hidden rounded-2xl border border-(--composer-outline) bg-card/90 shadow-composer backdrop-blur-[var(--glass-blur)] dark:bg-surface-raised/90 dark:shadow-[inset_0_1px_var(--composer-highlight),0_14px_32px_-18px_rgb(0_0_0/75%)]"
+      className="group/question-card overflow-hidden rounded-2xl border border-(--composer-outline) bg-card/90 shadow-composer outline-none backdrop-blur-[var(--glass-blur)] dark:bg-surface-raised/90 dark:shadow-[inset_0_1px_var(--composer-highlight),0_14px_32px_-18px_rgb(0_0_0/75%)]"
     >
       <div className="flex items-center gap-1 px-2 py-1.5">
         <button
@@ -204,15 +233,15 @@ export const QuestionCard = memo(function QuestionCard({
           <div className="max-h-[min(22rem,36dvh)] overflow-y-auto px-4 pt-0.5 pb-3">
             {activeQuestion ? (
               <>
+                {showDetail ? (
+                  <p className="mb-1.5 max-h-24 overflow-auto whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">
+                    {item.detail}
+                  </p>
+                ) : null}
                 <Markdown
                   text={activeQuestion.text}
-                  className="[--chat-font-size:inherit] text-sm leading-relaxed text-foreground/90"
+                  className="[--chat-font-size:0.875rem] text-sm leading-relaxed text-foreground/90"
                 />
-                {showDetail ? (
-                  <pre className="mt-2 max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border/60 bg-muted/40 px-2.5 py-1.5 font-mono text-xs text-muted-foreground">
-                    {item.detail}
-                  </pre>
-                ) : null}
                 {activeQuestion.choices.length > 0 ? (
                   <div className="-mx-1.5 mt-2 flex flex-col gap-0.5">
                     {activeQuestion.choices.map((choice, index) => {
@@ -222,6 +251,7 @@ export const QuestionCard = memo(function QuestionCard({
                           key={choice.label}
                           type="button"
                           aria-pressed={selected}
+                          aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
                           disabled={submitting}
                           onClick={() => handleChoiceSelect(activeQuestion, choice.label)}
                           className={cn(
@@ -246,7 +276,7 @@ export const QuestionCard = memo(function QuestionCard({
                             ) : null}
                           </span>
                           {index < 9 ? (
-                            <span className="flex h-5 shrink-0 items-center">
+                            <span className="hidden h-5 shrink-0 items-center group-focus-within/question-card:sm:inline-flex group-has-[input:focus]/question-card:sm:hidden">
                               <Kbd className="h-4.5 min-w-4.5 px-1 text-[11px]">{index + 1}</Kbd>
                             </span>
                           ) : null}
@@ -277,9 +307,11 @@ export const QuestionCard = memo(function QuestionCard({
                   </div>
                 ) : null}
               </>
-            ) : (
-              <div className="text-sm text-foreground/90">{item.title}</div>
-            )}
+            ) : item.detail && item.detail !== headerLabel ? (
+              <p className="max-h-24 overflow-auto whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground/90">
+                {item.detail}
+              </p>
+            ) : null}
           </div>
           <div className="flex items-center justify-between gap-2 border-t border-border/50 px-3.5 py-2">
             {activeQuestion && !isQuestionRequired(activeQuestion) ? (
