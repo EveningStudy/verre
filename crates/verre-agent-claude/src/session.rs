@@ -995,6 +995,7 @@ impl State {
                             .collect(),
                         multi_select: question["multiSelect"] == true,
                         allow_free_text: true,
+                        required: true,
                     })
                 })
                 .collect();

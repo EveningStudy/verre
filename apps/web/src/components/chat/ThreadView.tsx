@@ -191,7 +191,7 @@ function DockedRequests({ thread }: { thread: OpenThread }) {
 
   if (pending.length === 0) return null;
   return (
-    <div className="mx-auto mb-2 flex max-h-[45vh] w-full max-w-(--chat-content-max-width) flex-col gap-2 overflow-y-auto">
+    <div className="mx-auto mb-2 flex max-h-[55vh] w-full max-w-(--chat-content-max-width) flex-col gap-2 overflow-y-auto">
       {pending.map((item) => (
         <div key={item.id} data-item-id={item.id} data-docked-request>
           <RequestItem item={item} threadId={threadId} />

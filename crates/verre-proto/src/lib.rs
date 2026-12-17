@@ -519,6 +519,10 @@ pub struct QuestionChoice {
     pub description: Option<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -529,6 +533,8 @@ pub struct Question {
     pub choices: Vec<QuestionChoice>,
     pub multi_select: bool,
     pub allow_free_text: bool,
+    #[serde(default = "default_true")]
+    pub required: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
