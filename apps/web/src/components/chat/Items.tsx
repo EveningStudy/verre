@@ -27,7 +27,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { memo, useDeferredValue, useLayoutEffect, useRef, useState } from "react";
-import type { ItemOf, Question, ToolKind } from "~/api/types";
+import type { ItemOf, ToolKind } from "~/api/types";
 import { htmlLangTag, type Translate, useLang, useT } from "~/i18n";
 import { clockTime, formatDuration, formatTokens } from "~/lib/format";
 import { cn, copyText } from "~/lib/utils";
@@ -38,6 +38,7 @@ import { Tip } from "../ui/overlay";
 import { Kbd, Spinner } from "../ui/primitives";
 import { ChildOutcome, exitCodeOf } from "./ChildOutcome";
 import { Markdown } from "./Markdown";
+import { QuestionCard } from "./QuestionCard";
 import { useUnobservedBefore } from "./threadContext";
 import { useFindReveal } from "./threadFind";
 import { DiffBlock, JsonBlock, TerminalBlock, TextBlock, diffStats } from "./ToolDetails";
@@ -488,7 +489,10 @@ export const RequestItem = memo(function RequestItem({ item, threadId }: { item:
     );
   }
   const body = item.body;
-  const primary = body.type === "permission" ? body.options.findIndex((option) => option.kind === "allow_once") : -1;
+  if (body.type === "questions") {
+    return <QuestionCard item={item} questions={body.questions} threadId={threadId} />;
+  }
+  const primary = body.options.findIndex((option) => option.kind === "allow_once");
   const select = (optionId: string) => void actions.respond(threadId, item.requestId, { type: "selected", optionId });
   return (
     <div className="overflow-hidden rounded-xl border border-warning/40 bg-warning-surface/60 shadow-composer">
@@ -504,118 +508,36 @@ export const RequestItem = memo(function RequestItem({ item, threadId }: { item:
           ) : null}
         </div>
       </div>
-      {body.type === "permission" ? (
-        <div
-          className="group/options flex flex-wrap gap-2 px-3.5 pt-3 pb-3 ps-10"
-          onKeyDown={(event) => {
-            if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing || event.keyCode === 229) return;
-            if (event.metaKey || event.ctrlKey || event.altKey || !/^[1-9]$/.test(event.key)) return;
-            const option = body.options[Number(event.key) - 1];
-            if (!option) return;
-            event.preventDefault();
-            event.stopPropagation();
-            select(option.id);
-          }}
-        >
-          {body.options.map((option, index) => (
-            <Button
-              key={option.id}
-              size="sm"
-              variant={index === primary ? "default" : "outline"}
-              aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
-              onClick={() => select(option.id)}
-            >
-              {option.label}
-              {index < 9 ? (
-                <Kbd className="-me-1 hidden h-4 min-w-4 bg-current/12 px-1 text-[10px] text-current group-focus-within/options:sm:inline-flex">{index + 1}</Kbd>
-              ) : null}
-            </Button>
-          ))}
-        </div>
-      ) : (
-        <QuestionsForm item={item} questions={body.questions} threadId={threadId} />
-      )}
+      <div
+        className="group/options flex flex-wrap gap-2 px-3.5 pt-3 pb-3 ps-10"
+        onKeyDown={(event) => {
+          if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.metaKey || event.ctrlKey || event.altKey || !/^[1-9]$/.test(event.key)) return;
+          const option = body.options[Number(event.key) - 1];
+          if (!option) return;
+          event.preventDefault();
+          event.stopPropagation();
+          select(option.id);
+        }}
+      >
+        {body.options.map((option, index) => (
+          <Button
+            key={option.id}
+            size="sm"
+            variant={index === primary ? "default" : "outline"}
+            aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
+            onClick={() => select(option.id)}
+          >
+            {option.label}
+            {index < 9 ? (
+              <Kbd className="-me-1 hidden h-4 min-w-4 bg-current/12 px-1 text-[10px] text-current group-focus-within/options:sm:inline-flex">{index + 1}</Kbd>
+            ) : null}
+          </Button>
+        ))}
+      </div>
     </div>
   );
 });
-
-function QuestionsForm({ item, questions, threadId }: { item: ItemOf<"request">; questions: Question[]; threadId: string }) {
-  const t = useT();
-  const [answers, setAnswers] = useState<Record<string, string[]>>({});
-  const [free, setFree] = useState<Record<string, string>>({});
-  const complete = questions.every((q) => (answers[q.id]?.length ?? 0) > 0 || (free[q.id] ?? "").trim());
-  const toggle = (question: Question, label: string) => {
-    const current = answers[question.id] ?? [];
-    const next = question.multiSelect ? (current.includes(label) ? current.filter((l) => l !== label) : [...current, label]) : [label];
-    setAnswers({ ...answers, [question.id]: next });
-  };
-  return (
-    <form
-      className="flex flex-col gap-4 px-3.5 pt-3 pb-3 ps-10"
-      onSubmit={(event) => {
-        event.preventDefault();
-        const result: Record<string, string[]> = {};
-        for (const question of questions) {
-          const text = (free[question.id] ?? "").trim();
-          result[question.id] = [...(answers[question.id] ?? []), ...(text ? [text] : [])];
-        }
-        void actions.respond(threadId, item.requestId, { type: "answered", answers: result });
-      }}
-    >
-      {questions.map((question) => (
-        <fieldset key={question.id} className="flex flex-col gap-1.5">
-          <legend className="mb-1.5 text-sm">
-            {question.header ? <span className="me-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">{question.header}</span> : null}
-            <span className="text-foreground">{question.text}</span>
-          </legend>
-          <div className="flex flex-wrap gap-1.5">
-            {question.choices.map((choice) => {
-              const selected = answers[question.id]?.includes(choice.label) ?? false;
-              return (
-                <button
-                  key={choice.label}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => toggle(question, choice.label)}
-                  className={cn(
-                    "flex min-w-0 flex-col items-start rounded-lg border px-2.5 py-1.5 text-left text-sm transition-colors",
-                    selected ? "border-primary/60 bg-primary/8 text-foreground ring-1 ring-primary/30" : "border-input bg-background/70 hover:bg-accent",
-                  )}
-                >
-                  <span className="flex items-center gap-1.5 font-medium">
-                    {question.multiSelect ? (
-                      <span className={cn("flex size-3.5 items-center justify-center rounded-[3px] border", selected && "border-primary bg-primary text-primary-foreground")}>
-                        {selected ? <CheckIcon className="size-2.5" /> : null}
-                      </span>
-                    ) : null}
-                    {choice.label}
-                  </span>
-                  {choice.description ? <span className="text-xs text-muted-foreground">{choice.description}</span> : null}
-                </button>
-              );
-            })}
-          </div>
-          {question.allowFreeText ? (
-            <input
-              value={free[question.id] ?? ""}
-              onChange={(event) => setFree({ ...free, [question.id]: event.target.value })}
-              placeholder={t("request.otherPlaceholder")}
-              className="h-8 w-full max-w-sm rounded-md border border-input bg-background/70 px-2.5 text-sm outline-none placeholder:text-placeholder focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/24"
-            />
-          ) : null}
-        </fieldset>
-      ))}
-      <div className="flex gap-2">
-        <Button size="sm" type="submit" disabled={!complete}>
-          {t("request.submit")}
-        </Button>
-        <Button size="sm" type="button" variant="ghost-muted" onClick={() => void actions.respond(threadId, item.requestId, { type: "cancelled" })}>
-          {t("request.dismiss")}
-        </Button>
-      </div>
-    </form>
-  );
-}
 
 export const NoticeRow = memo(function NoticeRow({ item }: { item: ItemOf<"notice"> }) {
   const Icon = item.level === "error" ? CircleAlertIcon : item.level === "warning" ? TriangleAlertIcon : InfoIcon;
