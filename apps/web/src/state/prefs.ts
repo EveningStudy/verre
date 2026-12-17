@@ -832,5 +832,5 @@ export function rememberAgentOption(
   }
 
   all[agentId] = next;
-  savePrefs({ agentOptions: all });
+  savePrefs({ agentOptions: all }, true);
 }

@@ -448,9 +448,32 @@ try {
   await waitFor(() => evaluate(`!document.querySelector(${JSON.stringify(failedChat)})`), "failure reminder cleared");
   await textOnScreen("Fake reviewable failure");
   assert.equal(await evaluate("window.completionNotifications"), 1, "viewing a failure cannot send a completion notification");
+  await evaluate(`(() => {
+    const transmit = WebSocket.prototype.send;
+    window.savedChosenModel = false;
+    WebSocket.prototype.send = function (message) {
+      try {
+        const request = JSON.parse(message);
+        if (request.method === "prefs.set" && request.params?.prefs?.agentOptions?.fake?.model === "chosen") {
+          const id = request.id;
+          const onMessage = (event) => {
+            if (typeof event.data !== "string") return;
+            const reply = JSON.parse(event.data);
+            if (reply.id === id) {
+              window.savedChosenModel = true;
+              this.removeEventListener("message", onMessage);
+            }
+          };
+          this.addEventListener("message", onMessage);
+        }
+      } catch {}
+      return transmit.call(this, message);
+    };
+  })()`);
   await click('button[aria-label="Model"]');
   await click('[role="menuitemradio"]', "Chosen");
   await visiblePoint('button[aria-label="Model"]', "Chosen");
+  await waitFor(() => evaluate("window.savedChosenModel === true"), "remembered model persisted to core");
   await send("Page.navigate", { url: new URL("/new?agent=fake&lang=en", endpoint).href });
   await visiblePoint("button", "Options…");
   await visiblePoint('button[aria-label="Permissions"]', "Review");
