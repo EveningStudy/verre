@@ -1,6 +1,6 @@
 {
   "codex": {
-    "version": "codex-cli 0.177.3",
+    "version": "codex-cli 0.178.0-alpha.5",
     "ClientRequest": [
       "account/bedrock/checkGovCloudRequirements",
       "account/bedrock/discover",
@@ -21,6 +21,7 @@
       "account/voiceSettings/read",
       "account/voiceSettings/write",
       "account/workspaceMessages/read",
+      "accountSession/add",
       "accountSession/list",
       "accountSession/switch",
       "app/installed",
@@ -136,6 +137,7 @@
       "thread/goal/get",
       "thread/goal/set",
       "thread/guardianReview",
+      "thread/images/read",
       "thread/increment_elicitation",
       "thread/inject_items",
       "thread/items/list",
@@ -339,7 +341,7 @@
       "ThreadResumeParams.initialTurnsPage?=ThreadResumeInitialTurnsPageParams|null",
       "ThreadResumeParams.threadId!=string",
       "ThreadSampleParams",
-      "ThreadSampleParams.effort?=ReasoningEffort|null",
+      "ThreadSampleParams.allowInProgressTurn?=boolean",
       "ThreadSampleParams.expectedTurnId!=string",
       "ThreadSampleParams.prompt!=string",
       "ThreadSampleParams.threadId!=string",

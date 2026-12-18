@@ -73,6 +73,16 @@ Trimmed handshake and history probe from the installed server:
 - A catalog list that fails for another reason than an older Codex lacking the
   method makes `agents.options` fail instead of returning, and caching, a
   partial set of choices.
+- `thread/sample` answers side questions (`/btw`) against the thread's latest
+  turn without injecting instructions or modifying thread history; Verre sends
+  `allowInProgressTurn: true` only while a turn is active so idle side questions
+  remain compatible with older Codex builds. When the latest turn ID was not
+  hydrated on resume (such as right after `thread/fork`), Verre reads the newest
+  turn via `thread/turns/list` (`sortDirection: "desc"`, `limit: 1`).
+- `accountSession/add` (multi-account ChatGPT sign-in) is left to Codex's own
+  account flow; `thread/images/read` (on-demand history image readback) is
+  recorded in `scripts/native-surface.json` and unused while transcripts stay
+  self-contained.
 - `account/read` reported a ChatGPT account alongside the custom model catalog.
   `account/rateLimits/read` returned a snapshot. Rolling notifications can omit
   previously observed fields, so the adapter merges snapshots by limit ID.

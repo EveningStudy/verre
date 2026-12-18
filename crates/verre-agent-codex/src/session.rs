@@ -37,6 +37,7 @@ pub(crate) struct Live {
 struct State {
     closed: bool,
     active: Option<String>,
+    latest_turn: Option<String>,
     last_completed: Option<String>,
     revision: u64,
     settings_revision: u64,
@@ -122,14 +123,20 @@ impl Live {
         }
         update_access(&mut state.selected, response, "sandbox");
         if state.revision == revision {
-            let turns = response["initialTurnsPage"]["data"]
-                .as_array()
-                .map_or_else(|| array(&thread["turns"]), Vec::as_slice);
+            let page = response["initialTurnsPage"]["data"].as_array();
+            let turns = page.map_or_else(|| array(&thread["turns"]), Vec::as_slice);
             state.active = turns
                 .iter()
                 .rev()
                 .find(|turn| turn["status"] == "inProgress")
                 .and_then(|turn| string(turn, "id"));
+            let latest = page
+                .and_then(|turns| turns.first())
+                .or_else(|| array(&thread["turns"]).last())
+                .and_then(|turn| string(turn, "id"));
+            if let Some(id) = latest {
+                state.latest_turn = Some(id);
+            }
             self.emit(SessionEvent::Status(status(&state, &thread["status"])));
         }
         if let Some(title) = string(thread, "name").filter(|title| !title.is_empty()) {
@@ -185,10 +192,12 @@ impl Live {
                         if !state.closed
                             && state.active.is_none()
                             && state.last_completed.as_deref() != Some(&id)
-                            && turn["status"] == "inProgress"
                         {
-                            state.active = Some(id);
-                            live.emit(SessionEvent::Status(status(&state, &Value::Null)));
+                            state.latest_turn = Some(id.clone());
+                            if turn["status"] == "inProgress" {
+                                state.active = Some(id);
+                                live.emit(SessionEvent::Status(status(&state, &Value::Null)));
+                            }
                         }
                     }
                 }
@@ -232,13 +241,15 @@ impl Live {
             if !state.closed
                 && state.active.is_none()
                 && state.last_completed.as_deref() != Some(&id)
-                && !matches!(
+            {
+                state.latest_turn = Some(id.clone());
+                if !matches!(
                     turn["status"].as_str(),
                     Some("completed" | "failed" | "interrupted")
-                )
-            {
-                state.active = Some(id);
-                self.emit(SessionEvent::Status(status(&state, &Value::Null)));
+                ) {
+                    state.active = Some(id);
+                    self.emit(SessionEvent::Status(status(&state, &Value::Null)));
+                }
             }
         }
     }
@@ -337,7 +348,11 @@ impl Live {
                 // A review reports its reviewer's turn on the thread too; the turn that ends
                 // is the one Codex returned when the review started.
                 if state.active.is_none() {
-                    state.active = string(&params["turn"], "id");
+                    let id = string(&params["turn"], "id");
+                    if let Some(id) = &id {
+                        state.latest_turn = Some(id.clone());
+                    }
+                    state.active = id;
                 }
                 self.emit(SessionEvent::Status(status(&state, &Value::Null)));
             }
@@ -349,6 +364,9 @@ impl Live {
                 }
                 let confirmed = state.active.as_deref() == id;
                 state.last_completed = id.map(str::to_owned);
+                if state.active.is_none() || confirmed {
+                    state.latest_turn = id.map(str::to_owned);
+                }
                 let usage = (state.usage_turn.as_deref() == id)
                     .then(|| state.usage.last_turn.clone())
                     .flatten();
@@ -844,6 +862,80 @@ impl Session for Live {
             self.emit(SessionEvent::Status(status(&state, &Value::Null)));
         }
         Ok(())
+    }
+
+    async fn side_question(&self, question: &str) -> Result<String> {
+        let (mut expected_turn_id, mut in_progress) = {
+            let state = self.state.lock().unwrap();
+            check_open(&state)?;
+            match &state.active {
+                Some(id) => (Some(id.clone()), true),
+                None => (state.latest_turn.clone(), false),
+            }
+        };
+        if expected_turn_id.is_none() {
+            let response = self
+                .app
+                .call(
+                    "thread/turns/list",
+                    json!({
+                        "threadId": self.id,
+                        "itemsView": "notLoaded",
+                        "sortDirection": "desc",
+                        "limit": 1,
+                    }),
+                )
+                .await?;
+            let found = array(&response["data"])
+                .first()
+                .and_then(|turn| string(turn, "id"));
+            let mut state = self.state.lock().unwrap();
+            check_open(&state)?;
+            if state.latest_turn.is_none() {
+                state.latest_turn.clone_from(&found);
+            }
+            match &state.active {
+                Some(id) => {
+                    expected_turn_id = Some(id.clone());
+                    in_progress = true;
+                }
+                None => {
+                    expected_turn_id = state.latest_turn.clone().or(found);
+                    in_progress = false;
+                }
+            }
+        }
+        let expected_turn_id = expected_turn_id
+            .ok_or_else(|| bad_request("Start the conversation before asking a side question"))?;
+        let mut params = json!({
+            "threadId": self.id,
+            "expectedTurnId": expected_turn_id,
+            "prompt": question,
+        });
+        if in_progress {
+            params["allowInProgressTurn"] = json!(true);
+        }
+        let reply = self
+            .app
+            .call_with_timeout("thread/sample", params, crate::SIDE_QUESTION_TIMEOUT)
+            .await
+            .map_err(|error| {
+                if error.code == ErrorCode::NotResumable {
+                    bad_request(
+                        "This Codex version does not support side questions; update Codex and try again",
+                    )
+                } else {
+                    error
+                }
+            })?;
+        string(&reply, "text")
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(|| {
+                AgentError::new(
+                    ErrorCode::Internal,
+                    "Codex gave no text answer to the side question",
+                )
+            })
     }
 
     async fn detach(&self) {

@@ -144,4 +144,4 @@ Title: display verb plus the first chip (`Ran <summary>`, `Edited <file name>`),
 
 ### Item ids and turns
 
-User and system steps: `step-<idx>`; planner text `step-<idx>-text`, thinking `step-<idx>-thinking`; tool calls use the native call id (`call_...`), which is also `ToolCall.call_id`; error notices `step-<idx>-error`. Every item after a user input (or a sub-agent's opening prompt) at step `n` gets turn id `turn-<n>`; items before the first input have no turn.
+User and system steps: `step-<idx>`; planner text `step-<idx>-text`, thinking `step-<idx>-thinking`; tool calls use the native call id (`call_...`), which is also `ToolCall.call_id`; error notices `step-<idx>-error`. Every item after a user input (or a sub-agent's opening prompt) at step `n` gets turn id `turn-<n>`; items before the first input have no turn. A completed turn's `TurnEnd` uses the final planner step `step-<idx>` as its `turn_id` (`id = "step-<idx>:end"`) to match `agy acp`'s per-turn `session/fork` message ID.

@@ -23,7 +23,11 @@ the loaded session when the agent supports `close`. Loading an already attached
 session returns `Busy` to protect its live turn. `attach()` prefers
 `session/resume` and uses `session/load` where only replay-based continuation is
 advertised. Core callers can use `read()` to build the history and then attach
-without emitting that replay a second time. `shutdown()` releases the shared
+without emitting that replay a second time. `fork()` uses `session/fork`, and
+supports per-turn fork points (`fork.at_turn`) where the agent supports them:
+Kiro advertises `sessionCapabilities.fork._meta.kiro.messageId` and takes
+`_meta.kiro.messageId`, while Antigravity 1.5.28+ takes
+`_meta.jetbrains.air.fork.messageId` (step-keyed `step-<idx>`). `shutdown()` releases the shared
 process. The next agent call starts a fresh one after shutdown or a crash.
 Devin requires native browser authentication for each fresh process.
 `verre probe devin --auth` selects the first advertised method. The wire log

@@ -612,6 +612,8 @@ fn desktop_native_step_envelope_keeps_user_and_planner_content() {
     assert!(
         matches!(&answer.kind, ItemKind::AgentMessage { text, streaming: false } if text == "Peach.")
     );
+    assert_eq!(end.id, "step-2:end");
+    assert_eq!(end.turn_id.as_deref(), Some("step-2"));
     assert!(matches!(
         &end.kind,
         ItemKind::TurnEnd {

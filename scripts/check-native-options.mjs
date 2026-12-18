@@ -280,7 +280,7 @@ function contracts(definitions) {
     ThreadDeleteResponse: [],
     ThreadSetNameParams: [],
     ThreadSetNameResponse: [],
-    ThreadSampleParams: ["effort"],
+    ThreadSampleParams: ["allowInProgressTurn"],
     ThreadSampleResponse: ["text"],
     ThreadReadParams: ["includeTurns"],
     ThreadReadResponse: ["thread"],

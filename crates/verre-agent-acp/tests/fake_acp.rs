@@ -233,6 +233,26 @@ fn fake(scenario: &str) {
                         .unwrap()
                         .remove("resume");
                 }
+                if scenario == "antigravity-fork" {
+                    result["agentInfo"] =
+                        json!({"name": "Antigravity ACP Server", "version": "1.5.32"});
+                    result["agentCapabilities"]["sessionCapabilities"]["fork"] = json!({});
+                }
+                if scenario == "antigravity-old-fork" {
+                    result["agentInfo"] =
+                        json!({"name": "Antigravity ACP Server", "version": "1.5.25"});
+                    result["agentCapabilities"]["sessionCapabilities"]["fork"] = json!({});
+                }
+                if scenario == "kiro-fork" {
+                    result["agentCapabilities"]["_meta"] =
+                        json!({"kiro": {"extensionMethods": []}});
+                    result["agentCapabilities"]["sessionCapabilities"]["fork"] =
+                        json!({"_meta": {"kiro": {"messageId": true}}});
+                    result["agentCapabilities"]["sessionCapabilities"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("resume");
+                }
                 result
             }
             Some("_kiro/permissions/presets/list") if scenario == "kiro-native-options" => {
@@ -309,7 +329,7 @@ fn fake(scenario: &str) {
                         json!({"sessions":[{"sessionId":format!("stored-{pid}-p1"),"cwd":cwd,"title":"Saved 1","updatedAt":"2026-11-23T00:00:00.250Z"}],"nextCursor":"page-2"})
                     }
                 } else {
-                    let session = if scenario == "kiro-history" {
+                    let session = if matches!(scenario, "kiro-history" | "kiro-fork") {
                         "sess_fixture"
                     } else {
                         "stored"
@@ -363,7 +383,7 @@ fn fake(scenario: &str) {
                 } else {
                     assert_eq!(params.as_object().unwrap().len(), 3);
                 }
-                let session = if scenario == "kiro-history" {
+                let session = if matches!(scenario, "kiro-history" | "kiro-fork") {
                     "sess_fixture"
                 } else if scenario == "workspace-echo" {
                     params["sessionId"].as_str().unwrap()
@@ -392,6 +412,21 @@ fn fake(scenario: &str) {
                                 json!({"sessionUpdate":"fixture_future_update","content":{"text":"excluded from diagnostics"}}),
                             );
                         }
+                    } else if scenario == "antigravity-fork" {
+                        chunk(&params["sessionId"], "user_message_chunk", "first prompt");
+                        update(
+                            &params["sessionId"],
+                            json!({"sessionUpdate":"agent_thought_chunk","messageId":"step-1","content":{"type":"text","text":"thinking"}}),
+                        );
+                        update(
+                            &params["sessionId"],
+                            json!({"sessionUpdate":"agent_message_chunk","messageId":"step-4","content":{"type":"text","text":"first answer"}}),
+                        );
+                        chunk(&params["sessionId"], "user_message_chunk", "second prompt");
+                        update(
+                            &params["sessionId"],
+                            json!({"sessionUpdate":"agent_message_chunk","messageId":"step-8","content":{"type":"text","text":"second answer"}}),
+                        );
                     } else {
                         chunk(&params["sessionId"], "user_message_chunk", "old prompt");
                         if scenario == "devin" {
@@ -639,9 +674,93 @@ fn fake(scenario: &str) {
                         );
                         chunk(session, "agent_message_chunk", &reply);
                     }
+                    "agy-turn" if scenario == "antigravity-fork" => {
+                        update(
+                            session,
+                            json!({"sessionUpdate":"agent_thought_chunk","messageId":"step-1","content":{"type":"text","text":"thinking"}}),
+                        );
+                        update(
+                            session,
+                            json!({"sessionUpdate":"agent_message_chunk","messageId":"step-4","content":{"type":"text","text":"done"}}),
+                        );
+                    }
+                    "agy-tool-only" if scenario == "antigravity-fork" => {
+                        update(
+                            session,
+                            json!({"sessionUpdate":"agent_thought_chunk","messageId":"step-5","content":{"type":"text","text":"before tool"}}),
+                        );
+                        update(
+                            session,
+                            json!({"sessionUpdate":"tool_call","toolCallId":"tool-agy-1","title":"Run","status":"in_progress"}),
+                        );
+                        update(
+                            session,
+                            json!({"sessionUpdate":"tool_call_update","toolCallId":"tool-agy-1","status":"completed"}),
+                        );
+                    }
+                    "agy-cancelled" if scenario == "antigravity-fork" => {
+                        update(
+                            session,
+                            json!({"sessionUpdate":"agent_message_chunk","messageId":"step-9","content":{"type":"text","text":"partial"}}),
+                        );
+                        output(json!({"id":id,"result":{"stopReason":"cancelled"}}));
+                        continue;
+                    }
+                    "kiro-turn-end" if scenario == "kiro-fork" => {
+                        update(
+                            session,
+                            json!({
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": "done"},
+                                "_meta": {"kiro": {"messageId": "msg-say-1"}}
+                            }),
+                        );
+                        update(
+                            session,
+                            json!({
+                                "sessionUpdate": "session_info_update",
+                                "_meta": {"kiro": {"kind": "turn_end", "messageId": "turn-1-end"}}
+                            }),
+                        );
+                    }
+                    "kiro-turn-say-only" if scenario == "kiro-fork" => {
+                        update(
+                            session,
+                            json!({
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": "done"},
+                                "_meta": {"kiro": {"messageId": "msg-say-2"}}
+                            }),
+                        );
+                    }
                     other => panic!("unexpected or modified user input {other:?}"),
                 }
                 json!({"stopReason":"end_turn"})
+            }
+            Some("session/fork") => {
+                session_count += 1;
+                match scenario {
+                    "antigravity-fork" => {
+                        assert_eq!(params["sessionId"], "stored");
+                        assert_eq!(
+                            params["_meta"],
+                            json!({"jetbrains": {"air": {"fork": {"messageId": "step-4"}}}})
+                        );
+                    }
+                    "antigravity-old-fork" => {
+                        assert_eq!(params["sessionId"], "stored");
+                        assert!(params.get("_meta").is_none());
+                    }
+                    "kiro-fork" => {
+                        assert_eq!(params["sessionId"], "sess_fixture");
+                        assert_eq!(
+                            params["_meta"],
+                            json!({"kiro": {"messageId": "fixture-end"}})
+                        );
+                    }
+                    other => panic!("unexpected session/fork in {other}"),
+                }
+                json!({"sessionId": format!("fork-{session_count}"), "configOptions": config})
             }
             Some("session/cancel") => {
                 assert!(id.is_null());
@@ -788,6 +907,18 @@ async fn until_end(
             }
         }
         seen.push(event);
+    }
+}
+
+async fn until_end_item(
+    events: &mut mpsc::UnboundedReceiver<SessionEvent>,
+) -> (StopReason, verre_agent_api::ItemDraft) {
+    loop {
+        if let SessionEvent::Item(item) = events.recv().await.unwrap() {
+            if let ItemKind::TurnEnd { stop_reason, .. } = item.kind {
+                return (stop_reason, item);
+            }
+        }
     }
 }
 
@@ -1378,6 +1509,175 @@ async fn antigravity_turbo_mode() {
     agent.shutdown().await;
 }
 
+async fn acp_per_turn_fork() {
+    let cwd = env::current_dir().unwrap();
+
+    // Antigravity 1.5.32: per-turn fork via _meta.jetbrains.air.fork.messageId (live + replay).
+    let mut spec = SpawnSpec::new(env::current_exe().unwrap());
+    spec.args = vec!["--agent".into(), "antigravity-fork".into()];
+    let agy = AcpAgent::new("antigravity", "Antigravity", spec);
+    let info = agy.info().await;
+    assert!(info.capabilities.fork.whole);
+    assert!(info.capabilities.fork.at_turn);
+
+    let (sink, mut events) = mpsc::unbounded_channel();
+    let live = agy
+        .start(request(vec![text("agy-turn")]), sink)
+        .await
+        .unwrap();
+    let (reason, end) = until_end_item(&mut events).await;
+    assert_eq!(reason, StopReason::EndTurn);
+    assert_eq!(end.id, "step-4:end");
+    assert_eq!(end.turn_id.as_deref(), Some("step-4"));
+
+    // A tool call clears earlier thinking fork points, leaving turn_id None when no answer follows.
+    live.send(vec![text("agy-tool-only")]).await.unwrap();
+    let (reason, end) = until_end_item(&mut events).await;
+    assert_eq!(reason, StopReason::EndTurn);
+    assert_eq!(end.turn_id, None);
+
+    // Cancelled turns must also leave turn_id None so the UI does not offer a broken per-turn fork.
+    live.send(vec![text("agy-cancelled")]).await.unwrap();
+    let (reason, end) = until_end_item(&mut events).await;
+    assert_eq!(reason, StopReason::Cancelled);
+    assert_eq!(end.turn_id, None);
+    live.detach().await;
+
+    let replay = agy.read("stored", Some(&cwd)).await.unwrap();
+    let replay_end = replay
+        .items
+        .iter()
+        .find(|item| matches!(item.kind, ItemKind::TurnEnd { .. }))
+        .expect("replay turn end");
+    assert_eq!(replay_end.id, "step-4:end");
+    assert_eq!(replay_end.turn_id.as_deref(), Some("step-4"));
+
+    let (sink, _) = mpsc::unbounded_channel();
+    assert_eq!(
+        agy.fork("stored", Some(&cwd), Some("acp:1:turn:1"), sink.clone())
+            .await
+            .err()
+            .expect("synthetic turn id should be rejected")
+            .code,
+        ErrorCode::BadRequest
+    );
+    let forked = agy
+        .fork("stored", Some(&cwd), Some("step-4"), sink)
+        .await
+        .unwrap();
+    assert!(forked.native_id().starts_with("fork-"));
+    forked.detach().await;
+    agy.shutdown().await;
+
+    // Antigravity 1.5.25: whole-session fork only (pre-1.5.28).
+    let mut old_spec = SpawnSpec::new(env::current_exe().unwrap());
+    old_spec.args = vec!["--agent".into(), "antigravity-old-fork".into()];
+    let old_agy = AcpAgent::new("antigravity", "Antigravity", old_spec);
+    let old_info = old_agy.info().await;
+    assert!(old_info.capabilities.fork.whole);
+    assert!(!old_info.capabilities.fork.at_turn);
+    let (sink, _) = mpsc::unbounded_channel();
+    assert_eq!(
+        old_agy
+            .fork("stored", Some(&cwd), Some("step-4"), sink.clone())
+            .await
+            .err()
+            .expect("old Antigravity should reject per-turn fork")
+            .code,
+        ErrorCode::BadRequest
+    );
+    let whole = old_agy
+        .fork("stored", Some(&cwd), None, sink)
+        .await
+        .unwrap();
+    whole.detach().await;
+    old_agy.shutdown().await;
+
+    // Kiro 3.11+: per-turn fork via _meta.kiro.messageId (live turn_end, say fallback, enriched replay).
+    let temp = tempfile::tempdir().unwrap();
+    let session_dir = temp.path().join(".kiro/sessions/project/sess_fixture");
+    std::fs::create_dir_all(&session_dir).unwrap();
+    std::fs::write(
+        session_dir.join("session.json"),
+        include_str!("fixtures/kiro_session.json"),
+    )
+    .unwrap();
+    std::fs::write(
+        session_dir.join("messages.jsonl"),
+        include_str!("fixtures/kiro_messages.jsonl"),
+    )
+    .unwrap();
+    let mut kiro_spec = SpawnSpec::new(env::current_exe().unwrap());
+    kiro_spec.args = vec!["--agent".into(), "kiro-fork".into()];
+    kiro_spec.env.insert(
+        if cfg!(windows) { "USERPROFILE" } else { "HOME" }.into(),
+        temp.path().as_os_str().to_owned(),
+    );
+    let kiro = AcpAgent::new("kiro", "Kiro", kiro_spec);
+    let kiro_info = kiro.info().await;
+    assert!(kiro_info.capabilities.fork.whole);
+    assert!(kiro_info.capabilities.fork.at_turn);
+
+    let (sink, mut events) = mpsc::unbounded_channel();
+    let live = kiro
+        .start(request(vec![text("kiro-turn-end")]), sink)
+        .await
+        .unwrap();
+    let (reason, end) = until_end_item(&mut events).await;
+    assert_eq!(reason, StopReason::EndTurn);
+    assert_eq!(end.id, "turn-1-end:end");
+    assert_eq!(end.turn_id.as_deref(), Some("turn-1-end"));
+
+    live.send(vec![text("kiro-turn-say-only")]).await.unwrap();
+    let (reason, end) = until_end_item(&mut events).await;
+    assert_eq!(reason, StopReason::EndTurn);
+    assert_eq!(end.id, "msg-say-2:end");
+    assert_eq!(end.turn_id.as_deref(), Some("msg-say-2"));
+    live.detach().await;
+
+    let transcript = kiro.read("sess_fixture", Some(&cwd)).await.unwrap();
+    let end = transcript
+        .items
+        .iter()
+        .find(|item| matches!(item.kind, ItemKind::TurnEnd { .. }))
+        .expect("kiro enriched turn_end");
+    assert_eq!(end.id, "fixture-end:end");
+    assert_eq!(end.turn_id.as_deref(), Some("fixture-end"));
+
+    // A cancelled turn in messages.jsonl must also yield turn_id: None on Kiro 3.11+.
+    let cancelled_log =
+        include_str!("fixtures/kiro_messages.jsonl").replace("\"end_turn\"", "\"cancelled\"");
+    std::fs::write(session_dir.join("messages.jsonl"), cancelled_log).unwrap();
+    let cancelled = kiro.read("sess_fixture", Some(&cwd)).await.unwrap();
+    let cancelled_end = cancelled
+        .items
+        .iter()
+        .find(|item| matches!(item.kind, ItemKind::TurnEnd { .. }))
+        .expect("kiro cancelled turn_end");
+    assert!(matches!(
+        cancelled_end.kind,
+        ItemKind::TurnEnd {
+            stop_reason: StopReason::Cancelled,
+            ..
+        }
+    ));
+    assert_eq!(cancelled_end.turn_id, None);
+    std::fs::write(
+        session_dir.join("messages.jsonl"),
+        include_str!("fixtures/kiro_messages.jsonl"),
+    )
+    .unwrap();
+
+    let (sink, _) = mpsc::unbounded_channel();
+    let forked = kiro
+        .fork("sess_fixture", Some(&cwd), Some("fixture-end"), sink)
+        .await
+        .unwrap();
+    assert!(forked.native_id().starts_with("fork-"));
+    forked.detach().await;
+    kiro.shutdown().await;
+}
+
 /// A preset's quota command reports limits in the agent info and again after each turn; an agent
 /// without one reports none.
 async fn native_quota_command() {
@@ -1440,6 +1740,7 @@ async fn suites() {
     kiro_native_history_metadata().await;
     kiro_native_options_and_steering().await;
     antigravity_turbo_mode().await;
+    acp_per_turn_fork().await;
     native_quota_command().await;
     a_session_the_agent_cannot_find_becomes_read_only().await;
     let silent = agent("cancel-timeout");

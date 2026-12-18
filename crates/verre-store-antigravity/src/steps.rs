@@ -414,7 +414,7 @@ impl Builder {
                     && answer.is_some_and(|text| !text.trim().is_empty())
                     && m.msgs(7).next().is_none()
             })
-            .map(|turn| {
+            .map(|_| {
                 let ended_at = meta.msg(26).and_then(|history| {
                     history
                         .msgs(1)
@@ -426,7 +426,13 @@ impl Builder {
                     .zip(self.started_at)
                     .and_then(|(end, start)| end.checked_sub(start))
                     .and_then(|duration| u64::try_from(duration).ok());
-                ItemDraft::turn_end(turn, StopReason::EndTurn, ended_at, duration, None)
+                ItemDraft::turn_end(
+                    &format!("step-{idx}"),
+                    StopReason::EndTurn,
+                    ended_at,
+                    duration,
+                    None,
+                )
             });
         if let Some(text) = m.text(3) {
             self.push(
@@ -775,7 +781,8 @@ mod tests {
             panic!("expected one completed answer and an active tail");
         };
         assert_eq!(end.ts, Some(13_000));
-        assert_eq!(end.turn_id.as_deref(), Some("turn-1"));
+        assert_eq!(end.id, "step-2:end");
+        assert_eq!(end.turn_id.as_deref(), Some("step-2"));
         assert_eq!(partial.turn_id.as_deref(), Some("turn-3"));
         assert!(matches!(
             end.kind,

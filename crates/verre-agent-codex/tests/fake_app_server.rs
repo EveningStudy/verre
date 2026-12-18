@@ -12,8 +12,8 @@ use tokio::sync::mpsc;
 use verre_agent_api::{process::SpawnSpec, Agent, SessionEvent, StartRequest};
 use verre_agent_codex::CodexAgent;
 use verre_proto::{
-    AuthState, ContentBlock, ItemKind, RateLimit, RequestBody, RequestResolution, StopReason,
-    ThreadSource, ThreadStatus, ToolContent, ToolKind, ToolStatus,
+    rpc::ErrorCode, AuthState, ContentBlock, ItemKind, RateLimit, RequestBody, RequestResolution,
+    StopReason, ThreadSource, ThreadStatus, ToolContent, ToolKind, ToolStatus,
 };
 
 fn main() {
@@ -324,7 +324,15 @@ fn app_server() {
             }
             "thread/turns/list" => {
                 assert_eq!(params["itemsView"], "notLoaded");
-                json!({"data": [{"id": "history-turn", "status": "completed"}]})
+                if params["threadId"] == "saved-fork" {
+                    assert_eq!(params["sortDirection"], "desc");
+                    assert_eq!(params["limit"], 1);
+                }
+                if params["threadId"] == "empty-thread" {
+                    json!({"data": []})
+                } else {
+                    json!({"data": [{"id": "history-turn", "status": "completed"}]})
+                }
             }
             "thread/items/list" => {
                 assert_eq!(params["turnId"], "history-turn");
@@ -344,11 +352,60 @@ fn app_server() {
                 }
             }
             "thread/resume" => {
-                assert_eq!(params["threadId"], "saved");
                 assert_eq!(params["excludeTurns"], true);
                 assert_eq!(params["initialTurnsPage"]["limit"], 1);
-                json!({"thread": {"id": "saved", "name": "Renamed", "status": {"type": "idle"}}})
+                if params["threadId"] == "empty-thread" {
+                    json!({
+                        "thread": {"id": "empty-thread", "status": {"type": "idle"}},
+                        "initialTurnsPage": {"data": []}
+                    })
+                } else {
+                    assert_eq!(params["threadId"], "saved");
+                    json!({
+                        "thread": {"id": "saved", "name": "Renamed", "status": {"type": "idle"}},
+                        "initialTurnsPage": {"data": [{"id": "history-turn", "status": "completed"}]}
+                    })
+                }
             }
+            "thread/sample" => match params["prompt"].as_str() {
+                Some("What is running?") => {
+                    assert_eq!(params["threadId"], "thread-1");
+                    assert_eq!(params["expectedTurnId"], "turn-1");
+                    assert_eq!(params["allowInProgressTurn"], true);
+                    json!({"responseId": "resp-1", "sourceTurnId": "turn-1", "text": "Waiting for approval."})
+                }
+                Some("After stop?") => {
+                    assert_eq!(params["threadId"], "thread-1");
+                    assert_eq!(params["expectedTurnId"], "turn-1");
+                    assert!(params.get("allowInProgressTurn").is_none());
+                    json!({"responseId": "resp-2", "sourceTurnId": "turn-1", "text": "The turn was interrupted."})
+                }
+                Some("From fork?") => {
+                    assert_eq!(params["threadId"], "saved-fork");
+                    assert_eq!(params["expectedTurnId"], "history-turn");
+                    assert!(params.get("allowInProgressTurn").is_none());
+                    json!({"responseId": "resp-3", "sourceTurnId": "history-turn", "text": "Branched cleanly."})
+                }
+                Some("From resume?") => {
+                    assert_eq!(params["threadId"], "saved");
+                    assert_eq!(params["expectedTurnId"], "history-turn");
+                    assert!(params.get("allowInProgressTurn").is_none());
+                    json!({"responseId": "resp-4", "sourceTurnId": "history-turn", "text": "Resumed cleanly."})
+                }
+                Some("Tool attempt?") => {
+                    json!({"responseId": "resp-5", "sourceTurnId": "history-turn", "text": null})
+                }
+                Some("Blank answer?") => {
+                    json!({"responseId": "resp-6", "sourceTurnId": "history-turn", "text": "   \n "})
+                }
+                Some("Unsupported method?") => {
+                    send(
+                        json!({"id": message["id"], "error": {"code": -32601, "message": "Method not found"}}),
+                    );
+                    continue;
+                }
+                other => panic!("unexpected thread/sample prompt: {other:?}"),
+            },
             "thread/fork" => {
                 assert_eq!(params["threadId"], "saved");
                 assert_eq!(params["lastTurnId"], "history-turn");
@@ -455,6 +512,7 @@ async fn test_adapter() {
     let agent = CodexAgent::new(Some(env::current_exe().unwrap()));
     let info = agent.info().await;
     assert_eq!(info.version.as_deref(), Some("0.169.0"));
+    assert!(info.capabilities.side_question);
     assert_eq!(info.auth.state, AuthState::Ok);
     assert_eq!(info.auth.account.as_deref(), Some("ChatGPT Pro"));
     assert_eq!(info.auth.provider.as_deref(), Some("magpie"));
@@ -697,6 +755,10 @@ async fn test_adapter() {
     assert!(options
         .iter()
         .any(|option| option.id == "effort" && option.current_value == "high"));
+    assert_eq!(
+        first.side_question("What is running?").await.unwrap(),
+        "Waiting for approval."
+    );
     first.send(vec![text("steer exactly")]).await.unwrap();
     first.interrupt().await.unwrap();
     let mut merged_usage = false;
@@ -723,6 +785,10 @@ async fn test_adapter() {
         }
     }
     assert!(merged_usage);
+    assert_eq!(
+        first.side_question("After stop?").await.unwrap(),
+        "The turn was interrupted."
+    );
     let first_page = agent.list(None).await.unwrap();
     assert_eq!(first_page.sessions.len(), 1);
     assert_eq!(first_page.sessions[0].source, ThreadSource::Desktop);
@@ -755,11 +821,58 @@ async fn test_adapter() {
         .iter()
         .any(|option| option.id == "approvalPolicy" && option.current_value == "never"));
     while recv(&mut forked_events).await != SessionEvent::Title("Forked".into()) {}
+    assert_eq!(
+        forked.side_question("From fork?").await.unwrap(),
+        "Branched cleanly."
+    );
     forked.detach().await;
+    assert_eq!(
+        forked.side_question("Closed?").await.unwrap_err().code,
+        ErrorCode::AgentUnavailable
+    );
+    let (sink, _empty_events) = mpsc::unbounded_channel();
+    let empty_thread = agent.attach("empty-thread", None, sink).await.unwrap();
+    assert_eq!(
+        empty_thread
+            .side_question("No turns yet?")
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::BadRequest
+    );
+    empty_thread.detach().await;
     let (sink, mut resumed_events) = mpsc::unbounded_channel();
     let resumed = agent.attach("saved", None, sink).await.unwrap();
     assert_eq!(resumed.native_id(), "saved");
     while recv(&mut resumed_events).await != SessionEvent::Title("Renamed".into()) {}
+    assert_eq!(
+        resumed.side_question("From resume?").await.unwrap(),
+        "Resumed cleanly."
+    );
+    assert_eq!(
+        resumed
+            .side_question("Tool attempt?")
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Internal
+    );
+    assert_eq!(
+        resumed
+            .side_question("Blank answer?")
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Internal
+    );
+    assert_eq!(
+        resumed
+            .side_question("Unsupported method?")
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::BadRequest
+    );
     resumed.detach().await;
     loop {
         if let SessionEvent::Closed { error } = recv(&mut other_events).await {

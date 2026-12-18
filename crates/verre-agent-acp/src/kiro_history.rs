@@ -106,7 +106,12 @@ fn session_metadata(root: PathBuf, ids: Vec<String>) -> HashMap<String, SessionM
         .collect()
 }
 
-pub(crate) async fn enrich_replay(spec: &SpawnSpec, id: &str, transcript: &mut Transcript) {
+pub(crate) async fn enrich_replay(
+    spec: &SpawnSpec,
+    id: &str,
+    transcript: &mut Transcript,
+    native_fork_point: bool,
+) {
     let Some(root) = sessions_root(spec).filter(|_| session_id(id)) else {
         return;
     };
@@ -124,7 +129,7 @@ pub(crate) async fn enrich_replay(spec: &SpawnSpec, id: &str, transcript: &mut T
     .ok()
     .flatten();
     if let Some(turns) = turns {
-        reconcile_turns(transcript, &turns);
+        reconcile_turns(transcript, &turns, native_fork_point);
     }
 }
 
@@ -132,6 +137,7 @@ struct NativeTurn {
     prompt: String,
     started_at: Option<i64>,
     ended: Option<(StopReason, Option<i64>)>,
+    end_message_id: Option<String>,
     duration_ms: Option<u64>,
 }
 
@@ -169,6 +175,7 @@ fn read_turns(reader: impl BufRead) -> Option<Vec<NativeTurn>> {
                     prompt,
                     started_at: mapping::timestamp(&event["timestamp"]),
                     ended: None,
+                    end_message_id: None,
                     duration_ms: None,
                 });
             }
@@ -192,6 +199,10 @@ fn read_turns(reader: impl BufRead) -> Option<Vec<NativeTurn>> {
                         }
                     };
                     turn.ended = Some((reason, mapping::timestamp(&event["timestamp"])));
+                    turn.end_message_id = event["id"]
+                        .as_str()
+                        .filter(|id| !id.trim().is_empty())
+                        .map(str::to_owned);
                 }
             }
             _ => {}
@@ -200,7 +211,7 @@ fn read_turns(reader: impl BufRead) -> Option<Vec<NativeTurn>> {
     Some(turns)
 }
 
-fn reconcile_turns(transcript: &mut Transcript, turns: &[NativeTurn]) {
+fn reconcile_turns(transcript: &mut Transcript, turns: &[NativeTurn], native_fork_point: bool) {
     let replay_turns = transcript.items.iter().filter_map(|item| match &item.kind {
         ItemKind::UserMessage { content } => Some((
             item.turn_id.as_deref(),
@@ -227,15 +238,55 @@ fn reconcile_turns(transcript: &mut Transcript, turns: &[NativeTurn]) {
         return;
     }
 
+    let mut replay_native_ends = vec![None::<String>; turns.len()];
+    let mut turn_index: Option<usize> = None;
+    for item in &transcript.items {
+        match &item.kind {
+            ItemKind::UserMessage { .. } => {
+                turn_index = Some(turn_index.map_or(0, |index| index + 1));
+            }
+            ItemKind::TurnEnd { .. } => {
+                if let (Some(index), Some(tid)) = (turn_index, item.turn_id.as_deref()) {
+                    if !tid.starts_with("replay:") && !tid.starts_with("acp:") {
+                        if let Some(slot) = replay_native_ends.get_mut(index) {
+                            *slot = Some(tid.to_owned());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     let mut native_ends = turns
         .iter()
         .zip(replay_turns)
-        .map(|(turn, (id, _))| {
+        .zip(replay_native_ends)
+        .map(|((turn, (id, _)), existing_end)| {
             let (reason, ts) = turn.ended?;
             let duration = turn
                 .duration_ms
                 .or_else(|| u64::try_from(ts?.checked_sub(turn.started_at?)?).ok());
-            Some(ItemDraft::turn_end(id?, reason, ts, duration, None))
+            if native_fork_point {
+                let fork_id = (!matches!(reason, StopReason::Cancelled | StopReason::Error))
+                    .then_some(turn.end_message_id.as_deref().or(existing_end.as_deref()))
+                    .flatten();
+                match fork_id {
+                    Some(fork_id) => Some(ItemDraft::turn_end(fork_id, reason, ts, duration, None)),
+                    None => Some(ItemDraft {
+                        id: format!("{}:end", id?),
+                        ts,
+                        turn_id: None,
+                        kind: ItemKind::TurnEnd {
+                            stop_reason: reason,
+                            duration_ms: duration,
+                            usage: None,
+                        },
+                    }),
+                }
+            } else {
+                Some(ItemDraft::turn_end(id?, reason, ts, duration, None))
+            }
         })
         .collect::<Vec<_>>()
         .into_iter();

@@ -102,6 +102,16 @@ const KIRO_DEFAULT_PERMISSIONS: &str = "native-default";
 const KIRO_ALLOW_ALL: &str = "allow-all";
 const KIRO_LIST_PRESETS: &str = "_kiro/permissions/presets/list";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ForkPointProtocol {
+    /// Antigravity 1.5.28+ (and any ACP server advertising JetBrains Air fork metadata):
+    /// `_meta.jetbrains.air.fork.messageId`.
+    JetBrainsAir,
+    /// Kiro 3.11+ (advertised via `sessionCapabilities.fork._meta.kiro.messageId`):
+    /// `_meta.kiro.messageId`.
+    Kiro,
+}
+
 #[derive(Default)]
 pub(crate) struct Capabilities {
     image: bool,
@@ -114,6 +124,7 @@ pub(crate) struct Capabilities {
     close: bool,
     delete: bool,
     fork: bool,
+    fork_point: Option<ForkPointProtocol>,
     quota: Option<(Arc<quota::QuotaReader>, SpawnSpec)>,
 }
 
@@ -301,6 +312,22 @@ impl AcpAgent {
         let kiro_presets = kiro_steering
             && array(&agent["_meta"]["kiro"]["extensionMethods"])
                 .any(|method| method.as_str() == Some(KIRO_LIST_PRESETS));
+        let fork = supports("fork");
+        let fork_point = if !fork {
+            None
+        } else if session["fork"]["_meta"]["kiro"]["messageId"].as_bool() == Some(true) {
+            Some(ForkPointProtocol::Kiro)
+        } else if session["fork"]["_meta"]["jetbrains"]["air"]["fork"].is_object()
+            || session["fork"]["_meta"]["jetbrains"]["air"]["fork"].as_bool() == Some(true)
+            || (self.id == "antigravity"
+                && initial["agentInfo"]["version"]
+                    .as_str()
+                    .is_some_and(|version| semver_at_least(version, (1, 5, 28))))
+        {
+            Some(ForkPointProtocol::JetBrainsAir)
+        } else {
+            None
+        };
         let runtime = Arc::new(Runtime {
             connection,
             prepared: Mutex::new(None),
@@ -326,7 +353,8 @@ impl AcpAgent {
                 list: supports("list"),
                 close: supports("close"),
                 delete: supports("delete"),
-                fork: supports("fork"),
+                fork,
+                fork_point,
                 quota: self.quota.clone().zip(self.resolved_spec().ok()),
             },
             methods: array(&initial["authMethods"])
@@ -547,7 +575,11 @@ impl AcpAgent {
         Ok(sessions)
     }
 
-    async fn read_replay(&self, native_id: &str, cwd: Option<&Path>) -> Result<Transcript> {
+    async fn read_replay(
+        &self,
+        native_id: &str,
+        cwd: Option<&Path>,
+    ) -> Result<(Transcript, Option<ForkPointProtocol>)> {
         let (runtime, cwd) = self
             .runtime_for_session(native_id, cwd, |caps| {
                 if caps.load {
@@ -560,6 +592,7 @@ impl AcpAgent {
                 }
             })
             .await?;
+        let fork_point = runtime.capabilities.fork_point;
         let _lifecycle = runtime.connection.lifecycle.lock().await;
         let session = AcpSession::new(
             Arc::clone(&runtime.connection),
@@ -599,7 +632,7 @@ impl AcpAgent {
         self.refused.lock().unwrap().remove(native_id);
         runtime.close_session(native_id).await;
         let result = transcript.lock().unwrap().take().unwrap_or_default();
-        Ok(result)
+        Ok((result, fork_point))
     }
 
     async fn new_session(
@@ -852,7 +885,7 @@ impl Agent for AcpAgent {
                     list_sessions: caps.list,
                     fork: verre_proto::ForkCapabilities {
                         whole: caps.fork,
-                        at_turn: false,
+                        at_turn: caps.fork_point.is_some(),
                     },
                     history_edit: self.history_edit_capabilities(),
                     side_question: false,
@@ -1145,17 +1178,24 @@ impl Agent for AcpAgent {
         if let Ok(Some(transcript)) = snapshot {
             return Ok(transcript);
         }
-        let mut transcript = self.read_replay(native_id, cwd).await.map_err(|error| {
-            if let Err(snapshot_error) = snapshot {
-                return AgentError::new(
-                    error.code,
-                    format!("{}; local history: {snapshot_error}", error.message),
-                );
-            }
-            error
-        })?;
+        let (mut transcript, fork_point) =
+            self.read_replay(native_id, cwd).await.map_err(|error| {
+                if let Err(snapshot_error) = snapshot {
+                    return AgentError::new(
+                        error.code,
+                        format!("{}; local history: {snapshot_error}", error.message),
+                    );
+                }
+                error
+            })?;
         if self.id == "kiro" {
-            kiro_history::enrich_replay(&self.spec, native_id, &mut transcript).await;
+            kiro_history::enrich_replay(
+                &self.spec,
+                native_id,
+                &mut transcript,
+                fork_point == Some(ForkPointProtocol::Kiro),
+            )
+            .await;
         }
         Ok(transcript)
     }
@@ -1326,29 +1366,55 @@ impl Agent for AcpAgent {
         turn_id: Option<&str>,
         sink: EventSink,
     ) -> Result<Arc<dyn Session>> {
-        if turn_id.is_some() {
-            return Err(AgentError::new(
-                ErrorCode::BadRequest,
-                "This ACP agent only supports forking the whole session",
-            ));
+        if let Some(target) = turn_id {
+            if target.trim().is_empty()
+                || target.starts_with("acp:")
+                || target.starts_with("replay:")
+            {
+                return Err(AgentError::new(
+                    ErrorCode::BadRequest,
+                    "This turn has no native fork point",
+                ));
+            }
         }
         let (runtime, cwd) = self
             .runtime_for_session(native_id, cwd, |caps| {
-                if caps.fork {
-                    Ok(())
-                } else {
+                if !caps.fork {
                     Err(AgentError::new(
                         ErrorCode::NotResumable,
                         "ACP agent does not support native session forking",
                     ))
+                } else if turn_id.is_some() && caps.fork_point.is_none() {
+                    Err(AgentError::new(
+                        ErrorCode::BadRequest,
+                        "This ACP agent only supports forking the whole session",
+                    ))
+                } else {
+                    Ok(())
                 }
             })
             .await?;
+        let mut params = session_params(native_id, &cwd);
+        if let Some(target) = turn_id {
+            let meta = match runtime.capabilities.fork_point {
+                Some(ForkPointProtocol::JetBrainsAir) => json!({
+                    "jetbrains": { "air": { "fork": { "messageId": target } } }
+                }),
+                Some(ForkPointProtocol::Kiro) => json!({
+                    "kiro": { "messageId": target }
+                }),
+                None => {
+                    return Err(AgentError::new(
+                        ErrorCode::BadRequest,
+                        "This ACP agent only supports forking the whole session",
+                    ));
+                }
+            };
+            params["_meta"] = meta;
+        }
         let _lifecycle = runtime.connection.lifecycle.lock().await;
         let _capture = runtime.connection.capture_new();
-        let result = runtime
-            .call("session/fork", session_params(native_id, &cwd))
-            .await?;
+        let result = runtime.call("session/fork", params).await?;
         let id = string(&result, "sessionId").ok_or_else(|| {
             AgentError::new(ErrorCode::Internal, "ACP session/fork omitted sessionId")
         })?;
@@ -1724,9 +1790,51 @@ fn parse_devin_auth_status(output: &str) -> (AuthState, Option<String>) {
     (AuthState::Unknown, None)
 }
 
+fn semver_at_least(version: &str, min: (u64, u64, u64)) -> bool {
+    let trimmed = version.trim().trim_start_matches(['v', 'V']);
+    let core = trimmed.split(['+', ' ']).next().unwrap_or_default();
+    let (numeric, prerelease) = match core.split_once('-') {
+        Some((numeric, pre)) if !pre.is_empty() => (numeric, true),
+        _ => (core, false),
+    };
+    let mut parts = numeric.split('.');
+    let Some(major) = parts.next().and_then(|part| part.parse::<u64>().ok()) else {
+        return false;
+    };
+    let Some(minor) = parts.next().and_then(|part| part.parse::<u64>().ok()) else {
+        return false;
+    };
+    let patch = match parts.next() {
+        Some(part) => match part.parse::<u64>() {
+            Ok(patch) => patch,
+            Err(_) => return false,
+        },
+        None => 0,
+    };
+    if parts.next().is_some() {
+        return false;
+    }
+    let parsed = (major, minor, patch);
+    parsed > min || (parsed == min && !prerelease)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn semver_comparison_handles_antigravity_fork_threshold() {
+        assert!(!semver_at_least("1.5.27", (1, 5, 28)));
+        assert!(!semver_at_least("1.5.28-alpha.1", (1, 5, 28)));
+        assert!(semver_at_least("1.5.28", (1, 5, 28)));
+        assert!(semver_at_least("1.5.32", (1, 5, 28)));
+        assert!(semver_at_least("v1.6.0-rc.1", (1, 5, 28)));
+        assert!(semver_at_least("2.0", (1, 5, 28)));
+        assert!(!semver_at_least("1.6.bad", (1, 5, 28)));
+        assert!(!semver_at_least("1.5.28.1", (1, 5, 28)));
+        assert!(!semver_at_least("", (1, 5, 28)));
+        assert!(!semver_at_least("dev", (1, 5, 28)));
+    }
 
     #[test]
     fn devin_status_parses_login_and_optional_tier() {

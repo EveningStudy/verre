@@ -27,6 +27,7 @@ use crate::{
     interaction::{cancelled, Interaction},
     mapping::{self, array, string},
     wire::{agent_error, Connection, Reply},
+    ForkPointProtocol,
 };
 
 static NEXT_LIVE_INSTANCE: AtomicU64 = AtomicU64::new(1);
@@ -81,6 +82,7 @@ struct State {
     config: mapping::Config,
     antigravity: bool,
     turbo: bool,
+    fork_point: Option<ForkPointProtocol>,
     permission_preset: Option<ConfigOption>,
     commands: Vec<SlashCommand>,
     title: Option<String>,
@@ -103,6 +105,7 @@ struct Turn {
     active_tools: HashSet<String>,
     user: Option<Vec<ContentBlock>>,
     user_item_id: Option<String>,
+    fork_point: Option<String>,
     usage: Option<TokenUsage>,
     steering: Steering,
 }
@@ -117,6 +120,8 @@ struct Steering {
 struct Replay {
     transcript: Transcript,
     index: HashMap<String, usize>,
+    current_user_id: Option<String>,
+    fork_points: HashMap<String, String>,
 }
 
 struct PendingInteraction {
@@ -181,6 +186,7 @@ impl AcpSession {
                 sink,
                 replay: capture_replay.then(Replay::default),
                 antigravity,
+                fork_point: capabilities.fork_point,
                 instance: if capture_replay {
                     0
                 } else {
@@ -300,11 +306,13 @@ impl AcpSession {
     pub fn take_replay(&self) -> Transcript {
         let mut state = self.state.lock().unwrap();
         state.end_message();
+        let require_native = state.fork_point.is_some();
         state
             .replay
             .take()
             .map(|mut replay| {
-                replay.transcript.items = replay_turns(replay.transcript.items);
+                replay.transcript.items =
+                    replay_turns(replay.transcript.items, &replay.fork_points, require_native);
                 replay.transcript
             })
             .unwrap_or_default()
@@ -415,17 +423,27 @@ impl AcpSession {
                     }
                 }
                 Some("session_info_update") => {
-                    if self.kiro_steering {
+                    if self.kiro_steering || state.fork_point == Some(ForkPointProtocol::Kiro) {
                         let update = &value["_meta"]["kiro"];
                         match update["kind"].as_str() {
-                            Some("steering_injected") => {
+                            Some("steering_injected") if self.kiro_steering => {
                                 if let Some(id) = update["messageId"].as_str() {
                                     state.steering_receipt(id, true);
                                 }
                             }
-                            Some("steering_cleared") => {
+                            Some("steering_cleared") if self.kiro_steering => {
                                 for id in array(&update["messageIds"]).filter_map(Value::as_str) {
                                     state.steering_receipt(id, false);
+                                }
+                            }
+                            Some("turn_end")
+                                if state.fork_point == Some(ForkPointProtocol::Kiro) =>
+                            {
+                                if let Some(id) = update["messageId"]
+                                    .as_str()
+                                    .filter(|id| !id.trim().is_empty())
+                                {
+                                    state.record_fork_point(id.to_owned());
                                 }
                             }
                             _ => {}
@@ -639,15 +657,26 @@ impl AcpSession {
         state.end_message();
         state.clear_steering();
         let turn = state.turn.as_ref().unwrap();
-        let end_item_id = format!("{}:end", turn.id);
-        let draft = state.draft(
-            end_item_id.clone(),
-            ItemKind::TurnEnd {
-                stop_reason: reason,
-                usage: turn.usage.clone(),
-                duration_ms: u64::try_from(turn.since.elapsed().as_millis()).ok(),
+        let duration_ms = u64::try_from(turn.since.elapsed().as_millis()).ok();
+        let usage = turn.usage.clone();
+        let native_fork = (!matches!(reason, StopReason::Cancelled | StopReason::Error))
+            .then_some(turn.fork_point.as_deref())
+            .flatten();
+        let draft = match (state.fork_point, native_fork) {
+            (Some(_), Some(id)) => ItemDraft::turn_end(id, reason, None, duration_ms, usage),
+            (Some(_), None) => ItemDraft {
+                id: format!("{}:end", turn.id),
+                ts: None,
+                turn_id: None,
+                kind: ItemKind::TurnEnd {
+                    stop_reason: reason,
+                    duration_ms,
+                    usage,
+                },
             },
-        );
+            (None, _) => ItemDraft::turn_end(&turn.id, reason, None, duration_ms, usage),
+        };
+        let end_item_id = draft.id.clone();
         state.upsert(draft);
         state.turn = None;
         state.ended_messages.clear();
@@ -855,6 +884,7 @@ impl Session for AcpSession {
                     turn.pending += 1;
                     turn.user = Some(content);
                     turn.user_item_id = None;
+                    turn.fork_point = None;
                 } else {
                     state.turn = Some(Turn {
                         id: state.id("turn"),
@@ -866,6 +896,7 @@ impl Session for AcpSession {
                         active_tools: HashSet::new(),
                         user: Some(content),
                         user_item_id: None,
+                        fork_point: None,
                         usage: None,
                         steering: Steering::default(),
                     });
@@ -1154,6 +1185,7 @@ impl State {
             active_tools: HashSet::new(),
             user: None,
             user_item_id: None,
+            fork_point: None,
             usage: None,
             steering: Steering::default(),
         });
@@ -1250,6 +1282,7 @@ impl State {
         if let Some(content) = turn.steering.queued.remove(id) {
             if injected {
                 self.end_message();
+                self.clear_fork_point();
                 let draft =
                     self.draft(Role::User.message_id(id), ItemKind::UserMessage { content });
                 self.upsert(draft);
@@ -1357,6 +1390,26 @@ impl State {
         self.emit(SessionEvent::Status(status));
     }
 
+    fn record_fork_point(&mut self, id: String) {
+        if let Some(turn) = &mut self.turn {
+            turn.fork_point = Some(id);
+        } else if let Some(replay) = &mut self.replay {
+            if let Some(user_id) = replay.current_user_id.clone() {
+                replay.fork_points.insert(user_id, id);
+            }
+        }
+    }
+
+    fn clear_fork_point(&mut self) {
+        if let Some(turn) = &mut self.turn {
+            turn.fork_point = None;
+        } else if let Some(replay) = &mut self.replay {
+            if let Some(user_id) = replay.current_user_id.as_deref() {
+                replay.fork_points.remove(user_id);
+            }
+        }
+    }
+
     fn flush_user(&mut self) {
         if let Some(content) = self.turn.as_mut().and_then(|turn| turn.user.take()) {
             self.end_message();
@@ -1378,6 +1431,21 @@ impl State {
             );
             return;
         };
+        let native_id = string(value, "messageId");
+        if matches!(role, Role::Agent | Role::Thought) {
+            let fork_id = match self.fork_point {
+                Some(ForkPointProtocol::JetBrainsAir) => {
+                    native_id.as_deref().filter(|id| !id.trim().is_empty())
+                }
+                Some(ForkPointProtocol::Kiro) => value["_meta"]["kiro"]["messageId"]
+                    .as_str()
+                    .filter(|id| !id.trim().is_empty()),
+                None => None,
+            };
+            if let Some(id) = fork_id {
+                self.record_fork_point(id.to_owned());
+            }
+        }
         if role == Role::User {
             if let Some(turn) = &mut self.turn {
                 turn.user = None;
@@ -1402,7 +1470,6 @@ impl State {
                 return;
             }
         }
-        let native_id = string(value, "messageId");
         let is_same_message = self
             .open
             .as_ref()
@@ -1420,9 +1487,13 @@ impl State {
                     .map(|id| role.message_id(id))
                     .unwrap_or_else(|| self.id("message"))
             });
-            if role == Role::User && self.replay.is_some() && !self.ended_messages.contains_key(&id)
-            {
-                self.replay_turn += 1;
+            if role == Role::User {
+                if let Some(replay) = &mut self.replay {
+                    if !self.ended_messages.contains_key(&id) {
+                        self.replay_turn += 1;
+                    }
+                    replay.current_user_id = Some(id.clone());
+                }
             }
             let kind = match role {
                 Role::User => ItemKind::UserMessage {
@@ -1515,6 +1586,7 @@ impl State {
         if announced || previous.is_none() {
             self.end_message();
         }
+        self.clear_fork_point();
         let mut draft = previous.unwrap_or_else(|| {
             self.draft(id.clone(), ItemKind::ToolCall(mapping::new_tool(call_id)))
         });
@@ -1554,24 +1626,46 @@ impl State {
     }
 }
 
-fn replay_turns(items: Vec<ItemDraft>) -> Vec<ItemDraft> {
+fn replay_turns(
+    items: Vec<ItemDraft>,
+    fork_points: &HashMap<String, String>,
+    require_native_fork_point: bool,
+) -> Vec<ItemDraft> {
     let mut replay = Vec::with_capacity(items.len());
     let mut turn = None::<String>;
+    let mut turn_user = None::<String>;
     let mut answered = false;
     let mut pending = false;
     for mut item in items {
         match &item.kind {
             ItemKind::UserMessage { .. } => {
                 if let Some(previous) = turn.filter(|_| answered && !pending) {
-                    replay.push(ItemDraft::turn_end(
-                        &previous,
-                        StopReason::EndTurn,
-                        None,
-                        None,
-                        None,
-                    ));
+                    let native_id = turn_user
+                        .as_deref()
+                        .and_then(|user_id| fork_points.get(user_id))
+                        .map(String::as_str);
+                    let end = match (require_native_fork_point, native_id) {
+                        (true, Some(id)) => {
+                            ItemDraft::turn_end(id, StopReason::EndTurn, None, None, None)
+                        }
+                        (true, None) => ItemDraft {
+                            id: format!("{previous}:end"),
+                            ts: None,
+                            turn_id: None,
+                            kind: ItemKind::TurnEnd {
+                                stop_reason: StopReason::EndTurn,
+                                duration_ms: None,
+                                usage: None,
+                            },
+                        },
+                        (false, _) => {
+                            ItemDraft::turn_end(&previous, StopReason::EndTurn, None, None, None)
+                        }
+                    };
+                    replay.push(end);
                 }
                 turn = Some(format!("replay:{}", item.id));
+                turn_user = Some(item.id.clone());
                 answered = false;
                 pending = false;
             }

@@ -555,7 +555,7 @@ impl Core {
         params: ThreadForkParams,
     ) -> Result<(ThreadSummary, Arc<Thread>)> {
         let source = self.thread(&params.thread_id).await?;
-        let (source_summary, source_items, source_commands) = {
+        let (source_summary, source_items, source_commands, source_session_items) = {
             let state = source.state.lock().unwrap();
             if state.active() || !state.pending.is_empty() {
                 return Err(AgentError::new(
@@ -567,6 +567,7 @@ impl Core {
                 state.summary.clone(),
                 state.items.clone(),
                 state.commands.clone(),
+                state.session_items,
             )
         };
         if !source_summary.resumable {
@@ -625,6 +626,7 @@ impl Core {
                 state.item(draft);
             }
         } else {
+            state.session_items = source_session_items;
             let cut = params.turn_id.as_deref();
             for item in source_items {
                 let stop = cut.is_some_and(|target| {
@@ -1115,7 +1117,9 @@ impl Thread {
                     }
                 ) {
                     state.cancel_pending(&core, |item| {
-                        item.turn_id.is_none() || item.turn_id == draft.turn_id
+                        item.turn_id.is_none()
+                            || draft.turn_id.is_none()
+                            || item.turn_id == draft.turn_id
                     });
                 }
                 Some(state.item(draft))
@@ -2531,14 +2535,95 @@ impl Timeline {
                 turns.insert(stored_turn.clone(), live_turn);
             }
         }
-        let endings: HashMap<_, _> = self
-            .items
-            .iter()
-            .filter(|item| matches!(item.kind, ItemKind::TurnEnd { .. }))
-            .filter_map(|item| Some((item.turn_id.as_ref()?, item)))
-            .collect();
-        let mut represented_endings = HashSet::new();
+        let mut endings: HashMap<&String, &Item> = HashMap::new();
+        let mut last_live_turn: Option<&String> = None;
+        for item in &self.items {
+            match &item.kind {
+                ItemKind::UserMessage { .. } => {
+                    last_live_turn = item.turn_id.as_ref();
+                }
+                ItemKind::TurnEnd { .. } => {
+                    if let Some(turn_id) = item.turn_id.as_ref() {
+                        endings.insert(turn_id, item);
+                    }
+                    if let Some(prev) = last_live_turn.take() {
+                        endings.entry(prev).or_insert(item);
+                    }
+                }
+                _ => {
+                    if let Some(turn_id) = item.turn_id.as_ref() {
+                        last_live_turn = Some(turn_id);
+                    }
+                }
+            }
+        }
+        // Pass 1: map each TurnEnd in `drafts` to its live turn (when any) and pick one winner
+        // per live turn. When mid-turn steering caused replay to split one live turn into
+        // multiple turns, ignore any intermediate TurnEnd followed by more items of the same
+        // live turn; otherwise prefer the TurnEnd that matches the live ending's turn_id, or
+        // keep the last TurnEnd of that live turn.
+        let mut end_live_turns: Vec<Option<&String>> = vec![None; drafts.len()];
+        let mut end_indices: Vec<(usize, &String)> = Vec::new();
+        let mut last_item_for_live_turn: HashMap<&String, usize> = HashMap::new();
+        let mut last_stored_turn: Option<&str> = None;
+        for (index, draft) in drafts.iter().enumerate() {
+            match &draft.kind {
+                ItemKind::UserMessage { .. } => {
+                    last_stored_turn = draft.turn_id.as_deref();
+                    if let Some(live_turn) = last_stored_turn.and_then(|id| turns.get(id)).copied()
+                    {
+                        last_item_for_live_turn.insert(live_turn, index);
+                    }
+                }
+                ItemKind::TurnEnd { .. } => {
+                    let preceding = last_stored_turn.take();
+                    let mapped = draft
+                        .turn_id
+                        .as_deref()
+                        .and_then(|id| turns.get(id))
+                        .or_else(|| preceding.and_then(|id| turns.get(id)))
+                        .copied();
+                    if let Some(live_turn) = mapped {
+                        end_live_turns[index] = Some(live_turn);
+                        end_indices.push((index, live_turn));
+                    }
+                }
+                _ => {
+                    if let Some(id) = draft.turn_id.as_deref() {
+                        last_stored_turn = Some(id);
+                        if let Some(live_turn) = turns.get(id).copied() {
+                            last_item_for_live_turn.insert(live_turn, index);
+                        }
+                    }
+                }
+            }
+        }
+        let mut winner_for_turn: HashMap<&String, (usize, bool)> = HashMap::new();
+        for &(index, live_turn) in &end_indices {
+            if last_item_for_live_turn
+                .get(live_turn)
+                .is_some_and(|&last| index < last)
+            {
+                continue;
+            }
+            let exact = drafts[index].turn_id.as_deref().is_some_and(|id| {
+                endings
+                    .get(live_turn)
+                    .and_then(|live| live.turn_id.as_deref())
+                    == Some(id)
+            });
+            match winner_for_turn.get(live_turn).copied() {
+                Some((_, true)) if !exact => {}
+                _ => {
+                    winner_for_turn.insert(live_turn, (index, exact));
+                }
+            }
+        }
+        // Pass 2: rewrite IDs/turns in place and drop duplicate intermediate TurnEnds.
+        let mut index = 0usize;
         drafts.retain_mut(|draft| {
+            let current = index;
+            index += 1;
             if let Some(live) = messages.get(&draft.id) {
                 draft.id.clone_from(&live.id);
                 draft.ts = draft.ts.or(live.ts);
@@ -2546,13 +2631,39 @@ impl Timeline {
                     draft.kind = live.kind.clone();
                 }
             }
-            if let Some(turn) = draft.turn_id.as_ref().and_then(|id| turns.get(id)) {
-                draft.turn_id = Some((*turn).clone());
-                if matches!(draft.kind, ItemKind::TurnEnd { .. }) {
-                    if !represented_endings.insert(*turn) {
+            if matches!(draft.kind, ItemKind::TurnEnd { .. }) {
+                if let Some(live_turn) = end_live_turns[current] {
+                    if winner_for_turn
+                        .get(live_turn)
+                        .is_none_or(|&(winner, _)| winner != current)
+                    {
                         return false;
                     }
-                    if let Some(live) = endings.get(turn) {
+                    let live = draft
+                        .turn_id
+                        .as_ref()
+                        .and_then(|id| endings.get(id))
+                        .or_else(|| endings.get(live_turn))
+                        .copied();
+                    let draft_is_native = draft
+                        .turn_id
+                        .as_deref()
+                        .is_some_and(|id| !id.starts_with("replay:") && !id.starts_with("acp:"));
+                    if !draft_is_native {
+                        let live_native = live
+                            .and_then(|item| item.turn_id.as_ref())
+                            .filter(|id| !id.starts_with("acp:") && !id.starts_with("replay:"));
+                        if let Some(native) = live_native {
+                            draft.turn_id = Some(native.clone());
+                        } else if draft
+                            .turn_id
+                            .as_deref()
+                            .is_some_and(|id| id.starts_with("replay:"))
+                        {
+                            draft.turn_id = Some(live_turn.clone());
+                        }
+                    }
+                    if let Some(live) = live {
                         draft.id.clone_from(&live.id);
                         if let (
                             ItemKind::TurnEnd {
@@ -2570,10 +2681,17 @@ impl Timeline {
                             *usage = usage.take().or_else(|| old_usage.clone());
                             *duration_ms = duration_ms.or(*old_duration);
                             *stop_reason = *old_reason;
+                            if live.turn_id.is_none()
+                                && matches!(old_reason, StopReason::Cancelled | StopReason::Error)
+                            {
+                                draft.turn_id = None;
+                            }
                         }
                         draft.ts = draft.ts.or(live.ts);
                     }
                 }
+            } else if let Some(live_turn) = draft.turn_id.as_deref().and_then(|id| turns.get(id)) {
+                draft.turn_id = Some((*live_turn).clone());
             }
             true
         });
@@ -3222,10 +3340,11 @@ mod tests {
                 .enumerate()
                 .flat_map(|(index, prompt)| {
                     let turn_id = format!("turn-{index}");
+                    let step_id = format!("step-{index}");
                     [
-                        user(&format!("step-{index}"), Some(&turn_id), prompt),
-                        assistant(&format!("step-{index}-text"), Some(&turn_id), "answer"),
-                        ItemDraft::turn_end(&turn_id, StopReason::EndTurn, None, None, None),
+                        user(&step_id, Some(&turn_id), prompt),
+                        assistant(&format!("{step_id}-text"), Some(&turn_id), "answer"),
+                        ItemDraft::turn_end(&step_id, StopReason::EndTurn, None, None, None),
                     ]
                 })
                 .collect(),
@@ -3264,10 +3383,10 @@ mod tests {
             [
                 "step-0",
                 "step-0-text",
-                "turn-0:end",
+                "step-0:end",
                 "step-1",
                 "step-1-text",
-                "turn-1:end"
+                "step-1:end"
             ]
         );
         assert_eq!(user_count(&state), 2);
@@ -4174,5 +4293,389 @@ mod tests {
             .unwrap();
         assert_eq!(result2.options, newer);
         assert_eq!(thread2.state.lock().unwrap().options, newer);
+    }
+
+    #[test]
+    fn acp_replay_alignment_preserves_native_fork_point_and_avoids_duplicate_turn_ends() {
+        let mut timeline = Timeline::new(new_summary("kiro", "sess_1", "Kiro".into(), None));
+        timeline.item(ItemDraft {
+            id: "acp:1:user:1".into(),
+            ts: Some(100),
+            turn_id: Some("acp:1:turn:1".into()),
+            kind: ItemKind::UserMessage {
+                content: vec![ContentBlock::Text {
+                    text: "hello".into(),
+                }],
+            },
+        });
+        timeline.item(ItemDraft {
+            id: "acp:1:message:2".into(),
+            ts: Some(150),
+            turn_id: Some("acp:1:turn:1".into()),
+            kind: ItemKind::AgentMessage {
+                text: "hi".into(),
+                streaming: false,
+            },
+        });
+        // Live turn fell back to the agent message ID, while enriched replay supplies the canonical turn-end ID.
+        timeline.item(ItemDraft {
+            id: "msg-say-1:end".into(),
+            ts: Some(200),
+            turn_id: Some("msg-say-1".into()),
+            kind: ItemKind::TurnEnd {
+                stop_reason: StopReason::EndTurn,
+                usage: None,
+                duration_ms: Some(100),
+            },
+        });
+
+        let drafts = vec![
+            ItemDraft {
+                id: "acp:0:message:1".into(),
+                ts: Some(100),
+                turn_id: Some("replay:acp:0:message:1".into()),
+                kind: ItemKind::UserMessage {
+                    content: vec![ContentBlock::Text {
+                        text: "hello".into(),
+                    }],
+                },
+            },
+            ItemDraft {
+                id: "acp:0:message:2".into(),
+                ts: Some(150),
+                turn_id: Some("replay:acp:0:message:1".into()),
+                kind: ItemKind::AgentMessage {
+                    text: "hi".into(),
+                    streaming: false,
+                },
+            },
+            ItemDraft::turn_end(
+                "turn-1-end",
+                StopReason::EndTurn,
+                Some(200),
+                Some(100),
+                None,
+            ),
+        ];
+        timeline.merge_history(drafts);
+
+        let endings: Vec<_> = timeline
+            .items
+            .iter()
+            .filter(|item| matches!(item.kind, ItemKind::TurnEnd { .. }))
+            .collect();
+        assert_eq!(endings.len(), 1);
+        assert_eq!(endings[0].turn_id.as_deref(), Some("turn-1-end"));
+
+        // P0-1: A fallback replay with only a synthetic replay: TurnEnd must not overwrite an
+        // existing live native fork point with the synthetic acp: turn ID.
+        let synthetic_replay = vec![
+            ItemDraft {
+                id: "acp:0:message:1".into(),
+                ts: Some(100),
+                turn_id: Some("replay:acp:0:message:1".into()),
+                kind: ItemKind::UserMessage {
+                    content: vec![ContentBlock::Text {
+                        text: "hello".into(),
+                    }],
+                },
+            },
+            ItemDraft {
+                id: "acp:0:message:2".into(),
+                ts: Some(150),
+                turn_id: Some("replay:acp:0:message:1".into()),
+                kind: ItemKind::AgentMessage {
+                    text: "hi".into(),
+                    streaming: false,
+                },
+            },
+            ItemDraft::turn_end(
+                "replay:acp:0:message:1",
+                StopReason::EndTurn,
+                Some(200),
+                Some(100),
+                None,
+            ),
+        ];
+        timeline.merge_history(synthetic_replay);
+        let endings: Vec<_> = timeline
+            .items
+            .iter()
+            .filter(|item| matches!(item.kind, ItemKind::TurnEnd { .. }))
+            .collect();
+        assert_eq!(endings.len(), 1);
+        assert_eq!(endings[0].turn_id.as_deref(), Some("turn-1-end"));
+    }
+
+    #[test]
+    fn acp_replay_alignment_keeps_final_steered_turn_end_and_preserves_trailing_autonomous_end() {
+        let mut timeline = Timeline::new(new_summary("antigravity", "c1", "AGY".into(), None));
+        timeline.item(ItemDraft {
+            id: "acp:1:user:1".into(),
+            ts: Some(100),
+            turn_id: Some("acp:1:turn:1".into()),
+            kind: ItemKind::UserMessage {
+                content: vec![ContentBlock::Text {
+                    text: "first".into(),
+                }],
+            },
+        });
+        timeline.item(ItemDraft {
+            id: "message:agent:step-1".into(),
+            ts: Some(120),
+            turn_id: Some("acp:1:turn:1".into()),
+            kind: ItemKind::AgentMessage {
+                text: "working".into(),
+                streaming: false,
+            },
+        });
+        timeline.item(ItemDraft {
+            id: "acp:1:user:2".into(),
+            ts: Some(140),
+            turn_id: Some("acp:1:turn:1".into()),
+            kind: ItemKind::UserMessage {
+                content: vec![ContentBlock::Text {
+                    text: "steer".into(),
+                }],
+            },
+        });
+        timeline.item(ItemDraft {
+            id: "message:agent:step-4".into(),
+            ts: Some(160),
+            turn_id: Some("acp:1:turn:1".into()),
+            kind: ItemKind::AgentMessage {
+                text: "final".into(),
+                streaming: false,
+            },
+        });
+        timeline.item(ItemDraft::turn_end(
+            "step-4",
+            StopReason::EndTurn,
+            Some(180),
+            Some(80),
+            None,
+        ));
+
+        // Replay split the steered live turn into two replay turns, plus a trailing autonomous TurnEnd.
+        let drafts = vec![
+            ItemDraft {
+                id: "acp:0:message:1".into(),
+                ts: Some(100),
+                turn_id: Some("replay:acp:0:message:1".into()),
+                kind: ItemKind::UserMessage {
+                    content: vec![ContentBlock::Text {
+                        text: "first".into(),
+                    }],
+                },
+            },
+            ItemDraft {
+                id: "message:agent:step-1".into(),
+                ts: Some(120),
+                turn_id: Some("replay:acp:0:message:1".into()),
+                kind: ItemKind::AgentMessage {
+                    text: "working".into(),
+                    streaming: false,
+                },
+            },
+            ItemDraft::turn_end("step-1", StopReason::EndTurn, None, None, None),
+            ItemDraft {
+                id: "acp:0:message:2".into(),
+                ts: Some(140),
+                turn_id: Some("replay:acp:0:message:2".into()),
+                kind: ItemKind::UserMessage {
+                    content: vec![ContentBlock::Text {
+                        text: "steer".into(),
+                    }],
+                },
+            },
+            ItemDraft {
+                id: "message:agent:step-4".into(),
+                ts: Some(160),
+                turn_id: Some("replay:acp:0:message:2".into()),
+                kind: ItemKind::AgentMessage {
+                    text: "final".into(),
+                    streaming: false,
+                },
+            },
+            ItemDraft::turn_end("step-4", StopReason::EndTurn, Some(180), Some(80), None),
+            ItemDraft::turn_end("step-9", StopReason::EndTurn, Some(300), None, None),
+        ];
+        timeline.merge_history(drafts);
+
+        let endings: Vec<_> = timeline
+            .items
+            .iter()
+            .filter(|item| matches!(item.kind, ItemKind::TurnEnd { .. }))
+            .map(|item| item.turn_id.as_deref())
+            .collect();
+        assert_eq!(endings, [Some("step-4"), Some("step-9")]);
+    }
+
+    #[test]
+    fn acp_replay_alignment_drops_intermediate_steered_turn_end_without_trailing_end_and_keeps_cancelled_none(
+    ) {
+        // Final steered turn in live Kiro session: replay emits an intermediate TurnEnd before
+        // the steering message, and omits the final trailing TurnEnd.
+        let mut timeline = Timeline::new(new_summary("kiro", "k1", "Kiro".into(), None));
+        timeline.item(ItemDraft {
+            id: "acp:1:user:1".into(),
+            ts: Some(100),
+            turn_id: Some("acp:1:turn:1".into()),
+            kind: ItemKind::UserMessage {
+                content: vec![ContentBlock::Text {
+                    text: "first".into(),
+                }],
+            },
+        });
+        timeline.item(ItemDraft {
+            id: "message:agent:msg-1".into(),
+            ts: Some(120),
+            turn_id: Some("acp:1:turn:1".into()),
+            kind: ItemKind::AgentMessage {
+                text: "working".into(),
+                streaming: false,
+            },
+        });
+        timeline.item(ItemDraft {
+            id: "acp:1:user:2".into(),
+            ts: Some(140),
+            turn_id: Some("acp:1:turn:1".into()),
+            kind: ItemKind::UserMessage {
+                content: vec![ContentBlock::Text {
+                    text: "steer".into(),
+                }],
+            },
+        });
+        timeline.item(ItemDraft {
+            id: "message:agent:msg-2".into(),
+            ts: Some(160),
+            turn_id: Some("acp:1:turn:1".into()),
+            kind: ItemKind::AgentMessage {
+                text: "final".into(),
+                streaming: false,
+            },
+        });
+        timeline.item(ItemDraft::turn_end(
+            "turn-1-end",
+            StopReason::EndTurn,
+            Some(180),
+            Some(80),
+            None,
+        ));
+
+        let replay_without_trailing_end = vec![
+            ItemDraft {
+                id: "acp:0:message:1".into(),
+                ts: Some(100),
+                turn_id: Some("replay:acp:0:message:1".into()),
+                kind: ItemKind::UserMessage {
+                    content: vec![ContentBlock::Text {
+                        text: "first".into(),
+                    }],
+                },
+            },
+            ItemDraft {
+                id: "message:agent:msg-1".into(),
+                ts: Some(120),
+                turn_id: Some("replay:acp:0:message:1".into()),
+                kind: ItemKind::AgentMessage {
+                    text: "working".into(),
+                    streaming: false,
+                },
+            },
+            ItemDraft::turn_end("msg-1", StopReason::EndTurn, None, None, None),
+            ItemDraft {
+                id: "acp:0:message:2".into(),
+                ts: Some(140),
+                turn_id: Some("replay:acp:0:message:2".into()),
+                kind: ItemKind::UserMessage {
+                    content: vec![ContentBlock::Text {
+                        text: "steer".into(),
+                    }],
+                },
+            },
+            ItemDraft {
+                id: "message:agent:msg-2".into(),
+                ts: Some(160),
+                turn_id: Some("replay:acp:0:message:2".into()),
+                kind: ItemKind::AgentMessage {
+                    text: "final".into(),
+                    streaming: false,
+                },
+            },
+        ];
+        timeline.merge_history(replay_without_trailing_end);
+
+        let endings: Vec<_> = timeline
+            .items
+            .iter()
+            .filter(|item| matches!(item.kind, ItemKind::TurnEnd { .. }))
+            .map(|item| item.turn_id.as_deref())
+            .collect();
+        assert_eq!(endings, [Some("turn-1-end")]);
+
+        // Cancelled live turn with turn_id: None must stay turn_id: None even if replay
+        // emits a native fork point (since replay has no stop_reason on non-final turns).
+        let mut cancelled = Timeline::new(new_summary("antigravity", "a1", "AGY".into(), None));
+        cancelled.item(ItemDraft {
+            id: "acp:1:user:1".into(),
+            ts: Some(100),
+            turn_id: Some("acp:1:turn:1".into()),
+            kind: ItemKind::UserMessage {
+                content: vec![ContentBlock::Text { text: "go".into() }],
+            },
+        });
+        cancelled.item(ItemDraft {
+            id: "message:agent:step-2".into(),
+            ts: Some(120),
+            turn_id: Some("acp:1:turn:1".into()),
+            kind: ItemKind::AgentMessage {
+                text: "partial".into(),
+                streaming: false,
+            },
+        });
+        cancelled.item(ItemDraft {
+            id: "acp:1:turn:1:end".into(),
+            ts: Some(130),
+            turn_id: None,
+            kind: ItemKind::TurnEnd {
+                stop_reason: StopReason::Cancelled,
+                usage: None,
+                duration_ms: Some(30),
+            },
+        });
+        cancelled.merge_history(vec![
+            ItemDraft {
+                id: "acp:0:message:1".into(),
+                ts: Some(100),
+                turn_id: Some("replay:acp:0:message:1".into()),
+                kind: ItemKind::UserMessage {
+                    content: vec![ContentBlock::Text { text: "go".into() }],
+                },
+            },
+            ItemDraft {
+                id: "message:agent:step-2".into(),
+                ts: Some(120),
+                turn_id: Some("replay:acp:0:message:1".into()),
+                kind: ItemKind::AgentMessage {
+                    text: "partial".into(),
+                    streaming: false,
+                },
+            },
+            ItemDraft::turn_end("step-2", StopReason::EndTurn, None, None, None),
+        ]);
+        let end = cancelled
+            .items
+            .iter()
+            .find(|item| matches!(item.kind, ItemKind::TurnEnd { .. }))
+            .expect("cancelled turn end");
+        assert_eq!(end.turn_id, None);
+        assert!(matches!(
+            end.kind,
+            ItemKind::TurnEnd {
+                stop_reason: StopReason::Cancelled,
+                ..
+            }
+        ));
     }
 }

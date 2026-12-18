@@ -46,6 +46,7 @@ const SOURCE_KINDS: &[&str] = &[
     "unknown",
 ];
 const TIMEOUT: Duration = Duration::from_secs(60);
+const SIDE_QUESTION_TIMEOUT: Duration = Duration::from_secs(12 * 60);
 const TITLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 pub struct CodexAgent {
@@ -137,7 +138,7 @@ impl Agent for CodexAgent {
                     at_turn: true,
                 },
                 history_edit: self.history_edit_capabilities(),
-                side_question: false,
+                side_question: true,
                 mention_targets: true,
                 session_management: verre_proto::SessionManagement {
                     rename: true,
@@ -902,7 +903,16 @@ impl App {
     }
 
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
-        call(&self.peer, method, params).await
+        self.call_with_timeout(method, params, TIMEOUT).await
+    }
+
+    async fn call_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
+        call_with_timeout(&self.peer, method, params, timeout).await
     }
 
     async fn resume(&self, thread_id: &str) -> Result<Value> {
@@ -1103,8 +1113,13 @@ impl App {
     }
 }
 
-async fn call(peer: &Peer, method: &str, params: Value) -> Result<Value> {
-    tokio::time::timeout(TIMEOUT, peer.request(method, Some(params)))
+async fn call_with_timeout(
+    peer: &Peer,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value> {
+    tokio::time::timeout(timeout, peer.request(method, Some(params)))
         .await
         .map_err(|_| unavailable(format!("Codex {method} timed out")))?
         .map_err(transport_error)

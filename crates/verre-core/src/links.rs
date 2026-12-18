@@ -136,8 +136,10 @@ impl Projection {
                         input["completedAtMs"].as_i64().or_else(|| {
                             (!matches!(tool.status, ToolStatus::Pending | ToolStatus::InProgress))
                                 .then(|| {
-                                    next.filter(|(next_turn, _)| *next_turn == turn)
-                                        .map_or(summary.updated_at, |(_, ts)| ts)
+                                    next.filter(|(next_turn, is_turn_end, _)| {
+                                        *is_turn_end || *next_turn == turn
+                                    })
+                                    .map_or(summary.updated_at, |(_, _, ts)| ts)
                                 })
                         })
                     };
@@ -184,8 +186,12 @@ impl Projection {
                 }
                 _ => {}
             }
-            if let Some(timestamp) = timestamp {
-                next = Some((turn, timestamp));
+            if matches!(kind, ItemKind::UserMessage { .. }) {
+                next = turn
+                    .zip(timestamp)
+                    .map(|(turn, ts)| (Some(turn), false, ts));
+            } else if let Some(timestamp) = timestamp {
+                next = Some((turn, matches!(kind, ItemKind::TurnEnd { .. }), timestamp));
             }
         }
         let mut launches = HashMap::new();
@@ -1451,5 +1457,126 @@ session_id={}",
             matcher.consider("acp:parent".into(), call);
             assert!(matcher.finish().is_none(), "{call:?} {candidate:?}");
         }
+    }
+
+    #[test]
+    fn projection_uses_turn_end_timestamp_across_native_fork_point_turn_ids() {
+        use serde_json::json;
+        use verre_proto::{StopReason, ThreadStatus};
+
+        let summary = ThreadSummary {
+            id: "antigravity:parent".into(),
+            agent_id: "antigravity".into(),
+            native_id: "parent".into(),
+            title: "Parent".into(),
+            preview: None,
+            cwd: Some("D:\\work".into()),
+            model: None,
+            created_at: Some(1_000),
+            updated_at: 99_000,
+            status: ThreadStatus::Idle,
+            source: ThreadSource::Cli,
+            origin: None,
+            live: false,
+            resumable: true,
+            parent: None,
+            child_count: 0,
+            internal: false,
+            archived: false,
+            pinned: false,
+            unseen_failure_id: None,
+        };
+        let items = [
+            (
+                "step-0",
+                ItemKind::UserMessage {
+                    content: vec![ContentBlock::Text { text: "t1".into() }],
+                },
+                Some(1_000),
+                Some("turn-0"),
+            ),
+            (
+                "call-1",
+                ItemKind::ToolCall(ToolCall {
+                    call_id: "call-1".into(),
+                    kind: ToolKind::Execute,
+                    title: "Run".into(),
+                    status: ToolStatus::Completed,
+                    name: Some("run_command".into()),
+                    input: Some(json!({"CommandLine": "codex exec hi"})),
+                    output: None,
+                    content: Vec::new(),
+                    locations: Vec::new(),
+                    child_thread_ids: Vec::new(),
+                }),
+                Some(2_000),
+                Some("turn-0"),
+            ),
+            (
+                "step-2:end",
+                ItemKind::TurnEnd {
+                    stop_reason: StopReason::EndTurn,
+                    usage: None,
+                    duration_ms: Some(4_000),
+                },
+                Some(5_000),
+                Some("step-2"),
+            ),
+            (
+                "step-3",
+                ItemKind::UserMessage {
+                    content: vec![ContentBlock::Text { text: "t2".into() }],
+                },
+                Some(20_000),
+                Some("turn-3"),
+            ),
+            (
+                "call-2",
+                ItemKind::ToolCall(ToolCall {
+                    call_id: "call-2".into(),
+                    kind: ToolKind::Execute,
+                    title: "Run".into(),
+                    status: ToolStatus::Completed,
+                    name: Some("run_command".into()),
+                    input: Some(json!({"CommandLine": "codex exec second"})),
+                    output: None,
+                    content: Vec::new(),
+                    locations: Vec::new(),
+                    child_thread_ids: Vec::new(),
+                }),
+                Some(21_000),
+                Some("turn-3"),
+            ),
+            (
+                "step-5",
+                ItemKind::UserMessage {
+                    content: vec![ContentBlock::Text { text: "t3".into() }],
+                },
+                Some(40_000),
+                Some("turn-5"),
+            ),
+            (
+                "step-6:end",
+                ItemKind::TurnEnd {
+                    stop_reason: StopReason::EndTurn,
+                    usage: None,
+                    duration_ms: Some(1_000),
+                },
+                Some(41_000),
+                Some("step-6"),
+            ),
+        ];
+        let projection = Projection::from_items(
+            &summary,
+            items
+                .iter()
+                .map(|(id, kind, ts, turn)| (*id, kind, *ts, *turn)),
+            None,
+        );
+        let call1 = projection.calls.iter().find(|c| c.id == "call-1").unwrap();
+        let call2 = projection.calls.iter().find(|c| c.id == "call-2").unwrap();
+        assert_eq!(call1.end, Some(5_000));
+        // Turn 2 had no TurnEnd before Turn 3's UserMessage, so Turn 3's TurnEnd must not bleed into Turn 2.
+        assert_eq!(call2.end, Some(99_000));
     }
 }
