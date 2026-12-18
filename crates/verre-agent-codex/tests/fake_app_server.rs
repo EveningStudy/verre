@@ -157,6 +157,10 @@ fn app_server() {
             }
             "model/list" if params["cursor"] == "next-model" => {
                 let mut model = fake_model("alternative", false, "high");
+                model["supportedReasoningEfforts"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"reasoningEffort": "xhigh"}));
                 model["serviceTiers"] =
                     json!([{"id": "priority", "name": "Fast", "description": "2x speed"}]);
                 json!({"data": [model]})
@@ -167,6 +171,9 @@ fn app_server() {
             "collaborationMode/list" => {
                 json!({"data": [{"mode": "plan", "name": "Plan", "model": "preset", "reasoning_effort": "low"}, {"mode": "default", "name": "Default"}]})
             }
+            "config/read" if params["cwd"] == "configured" => json!({"config": {
+                "model": "alternative", "model_reasoning_effort": "xhigh"
+            }}),
             "config/read" => json!({"config": {
                 "sandbox_mode": "read-only",
                 "approval_policy": "on-request",
@@ -522,6 +529,19 @@ async fn test_adapter() {
     assert_eq!(auth.code.as_deref(), Some("fake-code"));
     assert_eq!(auth.url.as_deref(), Some("https://example.test/device"));
     let options = agent.options(None, &BTreeMap::new()).await.unwrap().options;
+    let project = PathBuf::from("configured");
+    let configured = agent
+        .options(Some(&project), &BTreeMap::new())
+        .await
+        .unwrap();
+    assert!(configured
+        .options
+        .iter()
+        .any(|o| o.id == "model" && o.current_value == "alternative"));
+    assert!(configured
+        .options
+        .iter()
+        .any(|o| o.id == "effort" && o.current_value == "xhigh"));
     let choices = BTreeMap::from([("model".into(), "alternative".into())]);
     let preview = agent.options(None, &choices).await.unwrap();
     let effort = preview

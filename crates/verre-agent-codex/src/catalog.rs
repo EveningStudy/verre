@@ -22,6 +22,8 @@ pub(crate) struct Catalog {
     permissions: Vec<Value>,
     approvals: Option<Vec<Value>>,
     sandboxes: Option<Vec<Value>>,
+    configured_model: Option<String>,
+    configured_effort: Option<String>,
     default_permissions: Option<String>,
     default_approval: Option<String>,
     default_sandbox: Option<String>,
@@ -65,6 +67,8 @@ impl Catalog {
         }
         if let Ok(response) = config {
             let config = &response["config"];
+            catalog.configured_model = string(config, "model");
+            catalog.configured_effort = string(config, "model_reasoning_effort");
             catalog.default_approval = choice_id(&config["approval_policy"]);
             catalog.default_sandbox = string(config, "sandbox_mode");
             catalog.default_service_tier = string(config, "service_tier");
@@ -100,13 +104,14 @@ impl Catalog {
     }
 
     fn model(&self, selected: &BTreeMap<String, String>) -> Option<&Value> {
-        match selected.get("model") {
-            Some(model) => self
-                .models
-                .iter()
-                .find(|entry| model_id(entry) == Some(model)),
-            None => self.models.iter().find(|entry| entry["isDefault"] == true),
+        let lookup = |id: &str| self.models.iter().find(|entry| model_id(entry) == Some(id));
+        if let Some(id) = selected.get("model") {
+            return lookup(id);
         }
+        self.configured_model
+            .as_deref()
+            .and_then(lookup)
+            .or_else(|| self.models.iter().find(|entry| entry["isDefault"] == true))
     }
 
     pub(crate) fn mcp_servers(&self) -> &[String] {
@@ -167,13 +172,19 @@ impl Catalog {
                 string(model, "description"),
             ))
         });
-        let efforts = model
+        let efforts: Vec<_> = model
             .into_iter()
             .flat_map(|entry| array(&entry["supportedReasoningEfforts"]))
             .filter_map(|entry| {
                 let id = entry["reasoningEffort"].as_str()?;
                 Some(choice(id, id, string(entry, "description")))
-            });
+            })
+            .collect();
+        let effort = self
+            .configured_effort
+            .as_deref()
+            .filter(|id| efforts.iter().any(|choice| choice.value == *id))
+            .or_else(|| model?.get("defaultReasoningEffort")?.as_str());
         let speeds = self.speeds(model);
         let modes = self.modes.iter().filter_map(|entry| {
             let id = entry["mode"].as_str()?;
@@ -251,8 +262,8 @@ impl Catalog {
                 "Reasoning effort",
                 ConfigCategory::ThoughtLevel,
                 selected,
-                model.and_then(|model| model["defaultReasoningEffort"].as_str()),
-                efforts,
+                effort,
+                efforts.into_iter(),
             ),
             option(
                 "serviceTier",
@@ -556,6 +567,50 @@ fn lowest_effort_for_model(entry: &Value) -> Option<String> {
         }
     }
     supported.first().map(|effort| (*effort).to_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn preview_resolves_native_defaults_without_setting_turn_overrides() {
+    let mut catalog = Catalog {
+        models: vec![
+            json!({"id": "first", "isDefault": true, "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [{"reasoningEffort": "medium"}]}),
+            json!({"id": "second", "defaultReasoningEffort": "low",
+                "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}]}),
+        ],
+        configured_model: Some("second".into()),
+        configured_effort: Some("high".into()),
+        ..Catalog::default()
+    };
+    let preview = |catalog: &Catalog, selected: &BTreeMap<String, String>| {
+        catalog
+            .options(selected)
+            .into_iter()
+            .filter(|o| matches!(o.id.as_str(), "model" | "effort"))
+            .map(|o| o.current_value)
+            .collect::<Vec<_>>()
+    };
+    let empty = BTreeMap::new();
+    let cwd = Path::new("project");
+    assert_eq!(preview(&catalog, &empty), ["second", "high"]);
+    assert_eq!(
+        catalog.start_params(cwd, &empty).unwrap(),
+        (json!({"cwd": cwd}), json!({}))
+    );
+    let low = BTreeMap::from([("effort".into(), "low".into())]);
+    assert_eq!(preview(&catalog, &low), ["second", "low"]);
+    assert_eq!(
+        catalog.start_params(cwd, &low).unwrap(),
+        (json!({"cwd": cwd}), json!({"effort": "low"}))
+    );
+    let switch = BTreeMap::from([("model".into(), "first".into())]);
+    assert_eq!(preview(&catalog, &switch), ["first", "medium"]);
+    assert!(catalog.validate("effort", "high", &switch).is_err());
+    catalog.configured_effort = None;
+    assert_eq!(preview(&catalog, &empty), ["second", "low"]);
+    catalog.configured_model = Some("removed".into());
+    assert_eq!(preview(&catalog, &empty), ["first", "medium"]);
 }
 
 #[cfg(test)]
