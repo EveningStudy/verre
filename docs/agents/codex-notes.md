@@ -105,6 +105,12 @@ live run.
 What a Codex user can choose, and where it is in Verre. Verre passes a choice to Codex only
 after the user changes it.
 
+The new-thread preview reads `model` and `model_reasoning_effort` from the working
+directory's `config/read` response. An explicit choice takes precedence. If the
+configured model is unavailable or the chosen model lacks the configured effort,
+the preview falls back to the corresponding default from `model/list`. Previewing
+these defaults does not add overrides to `thread/start` or `turn/start`.
+
 | Setting | Codex field | In Verre |
 |---|---|---|
 | Model | `model` | Composer model picker |
@@ -138,9 +144,6 @@ when something changed.
   schema field. The adapter supports ordinary user-input questions and primitive
   MCP form fields, and rejects requests for secret input. URL elicitations surface
   the URL in the request detail. `RequestBody` has no dedicated browser action.
-- `Agent::options` has no provisional model argument. The initial effort list
-  follows the default model. An attached session refreshes the effort choices
-  when the model changes.
 - The shared transport logs complete wire envelopes in memory and has no
   per-method redaction. The adapter starts the native browser flow and does not
   submit credentials. The wire excerpts here omit account details, local paths,
