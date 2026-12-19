@@ -373,6 +373,9 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
   const [deleting, setDeleting] = useState(false);
   const drag = useWindowDragProps();
   const integrated = useIntegratedTitleBar();
+  const drawerOpen = useStore((s) => Boolean(s.rightDrawer));
+  // Keeps part of the bar draggable beside a long title; an open drawer's header does that itself.
+  const grip = integrated && !drawerOpen;
   const chromeClass = useHeaderChromeClass("main");
   const cwd = summary.cwd?.trim() ? summary.cwd : null;
   const quickChat = isQuickChatFolder(cwd, projects, app);
@@ -453,11 +456,11 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
           {summary.pinned && !editing ? <PinIcon className="size-3 shrink-0 text-muted-foreground/70" aria-label={t("thread.pinned")} /> : null}
         </div>
       </div>
-      {integrated ? <div aria-hidden className="w-16 shrink-0 self-stretch" /> : null}
+      {grip ? <div aria-hidden className="w-16 min-w-0 shrink self-stretch" /> : null}
       <div className="flex shrink-0 items-center gap-1">
         {!summary.resumable ? (
           <Tip label={t("thread.readOnlyHint", { agent: agent?.name ?? summary.agentId })}>
-            <Badge variant="warning">
+            <Badge variant="warning" data-no-drag>
               <LockIcon />
               <span className="max-sm:hidden">{t("thread.readOnly")}</span>
             </Badge>
