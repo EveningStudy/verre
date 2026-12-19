@@ -45,6 +45,10 @@ const UPSTREAM_MAP = {
   },
   codebuddy: { registryId: "codebuddy-code", expectedPackage: "@tencent-ai/codebuddy-code" },
   pi: { registryId: "pi-acp", expectedPackage: "pi-acp" },
+  rovo: {
+    // The standalone Rovo CLI (`rovo acp`) has no upstream ACP Registry entry.
+    registryId: null,
+  },
 };
 
 function parseStringArray(raw) {
