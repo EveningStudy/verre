@@ -57,7 +57,7 @@ export function RightDrawer({ threadId }: { threadId: string }) {
 
   return (
     <>
-      <div className="fixed inset-0 z-40 bg-black/40 md:hidden" aria-hidden onClick={actions.closeDrawer} />
+      <div className="fixed inset-0 z-40 bg-black/40 md:hidden" aria-hidden data-no-drag onClick={actions.closeDrawer} />
       <aside
         data-right-drawer={drawer.kind}
         style={desktop ? { width } : undefined}
@@ -67,6 +67,19 @@ export function RightDrawer({ threadId }: { threadId: string }) {
           dragWidth !== null && "select-none",
         )}
       >
+        {drawer.kind === "raw" ? (
+          <RawLogPanel threadId={threadId} />
+        ) : drawer.kind === "changes" ? (
+          <ChangesPanel threadId={threadId} />
+        ) : drawer.kind === "children" ? (
+          <ChildSessionsList key={drawer.parentId} parentId={drawer.parentId} />
+        ) : drawer.kind === "preview" ? (
+          <PreviewPanel key={`${drawer.cwd}\n${drawer.path}`} cwd={drawer.cwd} path={drawer.path} line={drawer.line} />
+        ) : drawer.kind === "side" ? (
+          <SidePanel key={threadId} threadId={threadId} />
+        ) : (
+          <ChildSessionPeek key={drawer.threadId} threadId={drawer.threadId} fromParentId={drawer.fromParentId} />
+        )}
         <div
           role="separator"
           aria-orientation="vertical"
@@ -81,19 +94,6 @@ export function RightDrawer({ threadId }: { threadId: string }) {
             dragWidth !== null && "bg-ring/50",
           )}
         />
-        {drawer.kind === "raw" ? (
-          <RawLogPanel threadId={threadId} />
-        ) : drawer.kind === "changes" ? (
-          <ChangesPanel threadId={threadId} />
-        ) : drawer.kind === "children" ? (
-          <ChildSessionsList key={drawer.parentId} parentId={drawer.parentId} />
-        ) : drawer.kind === "preview" ? (
-          <PreviewPanel key={`${drawer.cwd}\n${drawer.path}`} cwd={drawer.cwd} path={drawer.path} line={drawer.line} />
-        ) : drawer.kind === "side" ? (
-          <SidePanel key={threadId} threadId={threadId} />
-        ) : (
-          <ChildSessionPeek key={drawer.threadId} threadId={drawer.threadId} fromParentId={drawer.fromParentId} />
-        )}
       </aside>
     </>
   );

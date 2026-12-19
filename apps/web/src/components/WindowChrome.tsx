@@ -66,6 +66,9 @@ type DragProps = Pick<React.HTMLAttributes<HTMLElement>, "onMouseDown" | "onDoub
 /** Lets empty parts of a top bar move the window (and double-click maximise it) on desktop shells
  * that draw their own title bar. Clicks on controls inside the bar are left alone.
  *
+ * On Windows the WebView drags the marked region natively (see `app-region` in index.css) and these
+ * handlers never see the press; they serve macOS and WebView2 runtimes without that support.
+ *
  * Deliberately not `data-tauri-drag-region`: Tauri's built-in drag script would handle the same
  * mouse events, and a second toggle_maximize on double-click undoes the first. */
 export function useWindowDragProps(): DragProps {

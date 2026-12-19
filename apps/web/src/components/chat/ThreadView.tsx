@@ -43,7 +43,7 @@ import { ThreadDeleteMenuItem, ThreadResumeMenuItem, toggleThreadArchive } from 
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, Tip } from "../ui/overlay";
 import { Badge, Spinner } from "../ui/primitives";
-import { useHeaderChromeClass, useWindowDragProps } from "../WindowChrome";
+import { useHeaderChromeClass, useIntegratedTitleBar, useWindowDragProps } from "../WindowChrome";
 import { RpcFailure } from "~/api/protocol";
 import { Composer } from "./Composer";
 import { RequestItem } from "./Items";
@@ -372,6 +372,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const drag = useWindowDragProps();
+  const integrated = useIntegratedTitleBar();
   const chromeClass = useHeaderChromeClass("main");
   const cwd = summary.cwd?.trim() ? summary.cwd : null;
   const quickChat = isQuickChatFolder(cwd, projects, app);
@@ -416,7 +417,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
   );
 
   return (
-    <header {...drag} className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-(--workspace-gutter)", chromeClass)}>
+    <header {...(editing ? undefined : drag)} className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-(--workspace-gutter)", chromeClass)}>
       <MobileSidebarButton />
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
         <Tip label={where}>
@@ -452,6 +453,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
           {summary.pinned && !editing ? <PinIcon className="size-3 shrink-0 text-muted-foreground/70" aria-label={t("thread.pinned")} /> : null}
         </div>
       </div>
+      {integrated ? <div aria-hidden className="w-16 shrink-0 self-stretch" /> : null}
       <div className="flex shrink-0 items-center gap-1">
         {!summary.resumable ? (
           <Tip label={t("thread.readOnlyHint", { agent: agent?.name ?? summary.agentId })}>
