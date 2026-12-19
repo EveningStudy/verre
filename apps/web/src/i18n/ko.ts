@@ -148,6 +148,7 @@ export const ko: Record<MessageKey, string> = {
   "item.exitCode": "종료 코드 {code}",
   "item.failed": "실패",
   "item.pending": "대기 중",
+  "item.subagent": "하위 에이전트",
   "item.delegatedTo": "{agent}에게 위임됨",
   "item.launchFailed": "시작한 명령이 실패했습니다",
   "item.inspect": "살펴보기 →",

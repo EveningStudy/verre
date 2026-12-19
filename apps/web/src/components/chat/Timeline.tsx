@@ -44,6 +44,7 @@ import {
   useTurnStepper,
 } from "./TurnRail";
 import { WorkLogRow } from "./WorkLog";
+import { subagentItems } from "./subagent";
 
 /** The window counts rendered rows, not items: a long run of tool calls folds into one row. */
 const INITIAL_ROWS = 60;
@@ -156,7 +157,7 @@ function isFoldable(item: Item, preambles: Set<string>) {
     case "reasoning":
       return true;
     case "tool_call":
-      return item.childThreadIds.length === 0;
+      return item.childThreadIds.length === 0 && !subagentItems(item);
     case "notice":
       return item.level === "info" || (item.level === "warning" && isStartupConfigNotice(item.text));
     case "request":

@@ -148,6 +148,7 @@ export const zhHant: Record<MessageKey, string> = {
   "item.exitCode": "結束代碼 {code}",
   "item.failed": "失敗",
   "item.pending": "等待中",
+  "item.subagent": "子代理",
   "item.delegatedTo": "委派給 {agent}",
   "item.launchFailed": "啟動它的命令失敗了",
   "item.inspect": "檢視 →",

@@ -148,6 +148,7 @@ export const ja: Record<MessageKey, string> = {
   "item.exitCode": "終了コード {code}",
   "item.failed": "失敗",
   "item.pending": "待機中",
+  "item.subagent": "サブエージェント",
   "item.delegatedTo": "{agent} に委任",
   "item.launchFailed": "起動したコマンドが失敗しました",
   "item.inspect": "詳細 →",

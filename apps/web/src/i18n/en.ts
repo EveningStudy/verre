@@ -146,6 +146,7 @@ export const en = {
   "item.exitCode": "exit {code}",
   "item.failed": "Failed",
   "item.pending": "Waiting",
+  "item.subagent": "Subagent",
   "item.delegatedTo": "Delegated to {agent}",
   "item.launchFailed": "The command that started it failed",
   "item.inspect": "Inspect →",

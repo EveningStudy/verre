@@ -148,6 +148,7 @@ export const de: Record<MessageKey, string> = {
   "item.exitCode": "Exit {code}",
   "item.failed": "Fehlgeschlagen",
   "item.pending": "Wartet",
+  "item.subagent": "Subagent",
   "item.delegatedTo": "Delegiert an {agent}",
   "item.launchFailed": "Der startende Befehl ist fehlgeschlagen",
   "item.inspect": "Prüfen →",
