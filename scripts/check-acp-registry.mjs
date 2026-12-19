@@ -45,6 +45,10 @@ const UPSTREAM_MAP = {
   },
   codebuddy: { registryId: "codebuddy-code", expectedPackage: "@tencent-ai/codebuddy-code" },
   pi: { registryId: "pi-acp", expectedPackage: "pi-acp" },
+  trae: {
+    // TRAE CLI (`traecli acp serve`) has no upstream ACP Registry entry.
+    registryId: null,
+  },
   rovo: {
     // The standalone Rovo CLI (`rovo acp`) has no upstream ACP Registry entry.
     registryId: null,
