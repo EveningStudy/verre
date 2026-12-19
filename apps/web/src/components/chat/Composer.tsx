@@ -150,6 +150,23 @@ export function insertComposerBlock(draftKey: string, block: string) {
   }));
 }
 
+const PENDING_FOCUS_TTL_MS = 5_000;
+let pendingFocus: { key: string; expiresAt: number } | null = null;
+
+/** Focuses the composer for `draftKey` once mounted, placing the caret at the end. */
+export function focusComposer(draftKey: string) {
+  pendingFocus = { key: draftKey, expiresAt: Date.now() + PENDING_FOCUS_TTL_MS };
+  requestAnimationFrame(() => {
+    if (!pendingFocus || pendingFocus.key !== draftKey || Date.now() > pendingFocus.expiresAt) return;
+    const area = document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${CSS.escape(draftKey)}"]`);
+    if (area && !area.disabled) {
+      pendingFocus = null;
+      area.focus();
+      area.setSelectionRange(area.value.length, area.value.length);
+    }
+  });
+}
+
 /** Appends a `@path` file mention to a thread composer and focuses it. */
 export function mentionComposerPath(draftKey: string, path: string) {
   actions.updateDraft(draftKey, (current) => {
@@ -160,13 +177,7 @@ export function mentionComposerPath(draftKey: string, path: string) {
       mentioned: current.mentioned.includes(path) ? current.mentioned : [...current.mentioned, path],
     };
   });
-  requestAnimationFrame(() => {
-    const area = document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${CSS.escape(draftKey)}"]`);
-    if (area && !area.disabled) {
-      area.focus();
-      area.setSelectionRange(area.value.length, area.value.length);
-    }
-  });
+  focusComposer(draftKey);
 }
 
 export interface ComposerProps {
@@ -308,9 +319,26 @@ export function Composer(props: ComposerProps) {
   }, [draft]);
 
   useEffect(() => {
+    if (pendingFocus?.key === props.draftKey && !props.readOnly) {
+      if (Date.now() > pendingFocus.expiresAt) {
+        pendingFocus = null;
+      } else {
+        const key = props.draftKey;
+        const frame = requestAnimationFrame(() => {
+          if (!pendingFocus || pendingFocus.key !== key || Date.now() > pendingFocus.expiresAt) return;
+          const area = textareaRef.current;
+          if (area && !area.disabled) {
+            pendingFocus = null;
+            area.focus();
+            area.setSelectionRange(area.value.length, area.value.length);
+          }
+        });
+        return () => cancelAnimationFrame(frame);
+      }
+    }
     const idle = !document.activeElement || document.activeElement === document.body;
     if (props.autoFocus && idle && matchMedia("(pointer: fine)").matches) textareaRef.current?.focus();
-  }, [props.autoFocus, props.draftKey]);
+  }, [props.autoFocus, props.draftKey, props.readOnly]);
 
   useEffect(() => {
     if (trigger?.kind !== "mention" || !props.cwd) return;

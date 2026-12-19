@@ -118,14 +118,17 @@ function CollapsibleUserText({ itemId, text }: { itemId: string; text: string })
 export const UserMessage = memo(function UserMessage({
   item,
   onEdit,
+  editLabel,
   onRewindFiles,
 }: {
   item: ItemOf<"user_message">;
   onEdit?: () => void;
+  editLabel?: string;
   onRewindFiles?: () => void;
 }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
+  const editText = editLabel ?? t("history.rollback");
   const text = item.content.map((block) => (block.type === "text" ? block.text : "")).join("\n");
   const images = item.content.filter((block) => block.type === "image");
   const files = item.content.filter((block) => block.type === "file");
@@ -193,8 +196,8 @@ export const UserMessage = memo(function UserMessage({
           </Tip>
         ) : null}
         {onEdit ? (
-          <Tip label={t("history.rollback")}>
-            <Button size="icon-xs" variant="ghost-muted" className="size-5" aria-label={t("history.rollback")} onClick={onEdit}>
+          <Tip label={editText}>
+            <Button size="icon-xs" variant="ghost-muted" className="size-5" aria-label={editText} onClick={onEdit}>
               <PencilIcon className="size-3" />
             </Button>
           </Tip>

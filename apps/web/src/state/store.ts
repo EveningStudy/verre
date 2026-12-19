@@ -1825,13 +1825,20 @@ export const actions = {
     );
   },
 
-  async forkThread(threadId: string, turnId?: string) {
+  async forkThread(
+    threadId: string,
+    turnId?: string,
+    draft?: ContentBlock[],
+  ): Promise<{ thread: ThreadSummary; restoredImages: boolean } | null> {
     try {
       const result = await client().request("threads.fork", { threadId, ...(turnId ? { turnId } : {}) });
       set({ threads: { ...get().threads, [result.thread.id]: result.thread } });
+      const restoredImages = draft ? actions.restoreDraft(result.thread.id, draft) : true;
       actions.navigate({ view: "thread", threadId: result.thread.id });
+      return { thread: result.thread, restoredImages };
     } catch (error) {
       toast.error(errorMessage(error));
+      return null;
     }
   },
 

@@ -3,14 +3,17 @@ import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useM
 import type { ThreadTurn } from "~/api/bindings/ThreadTurn";
 import type { ContentBlock, Item, ItemOf, RewindFilesResult } from "~/api/types";
 import { type MessageKey, type Translate, useT } from "~/i18n";
-import { formatDuration } from "~/lib/format";
+import { formatDuration, samePath } from "~/lib/format";
 import { cn } from "~/lib/utils";
-import { actions, isCatalogStub, timelineThread, useStore } from "~/state/store";
+import { actions, isCatalogStub, newDraftKey, timelineThread, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { useNow } from "../hooks";
+import { isQuickChatFolder } from "../sidebar/Sidebar";
 import { Button } from "../ui/button";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
+import { focusComposer } from "./Composer";
+import { isNativeForkTurnId, resolveMessageEditActions } from "./historyEdit";
 import { ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
 import { AnswerFooter, AgentMessage, NoticeRow, PlanCard, Reasoning, RequestItem, ToolCallRow, TurnEnd, UserMessage } from "./Items";
 import { SelectionActions } from "./SelectionActions";
@@ -304,6 +307,7 @@ function ItemView({
   onFork,
   forkLabel,
   onEdit,
+  editLabel,
   onRewindFiles,
 }: {
   item: Item;
@@ -313,11 +317,12 @@ function ItemView({
   onFork?: () => void;
   forkLabel?: string;
   onEdit?: () => void;
+  editLabel?: string;
   onRewindFiles?: () => void;
 }) {
   switch (item.type) {
     case "user_message":
-      return <UserMessage item={item} onEdit={onEdit} onRewindFiles={onRewindFiles} />;
+      return <UserMessage item={item} onEdit={onEdit} editLabel={editLabel} onRewindFiles={onRewindFiles} />;
     case "agent_message":
       return <AgentMessage item={item} />;
     case "reasoning":
@@ -495,34 +500,52 @@ function WorkingRow({ threadId, turnKey, seedTs }: { threadId: string; turnKey: 
   );
 }
 
-function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model: RowModel; items: Item[]; threadId: string }) {
+function TimelineRows({ rows, model, items, threadId, isPrimary }: { rows: Segment[]; model: RowModel; items: Item[]; threadId: string; isPrimary: boolean }) {
   const t = useT();
   const cwd = useStore((s) => s.open[threadId]?.summary.cwd ?? null);
   const threadStatus = useStore((s) => s.open[threadId]?.summary.status);
   const running = threadStatus === "running" || threadStatus === "awaiting_input";
   const working = threadStatus === "running";
-  const forkCaps = useStore((s) => {
+  const threadActionCaps = useStore((s) => {
     const summary = s.threads[threadId] ?? s.open[threadId]?.summary;
-    if (!summary?.resumable || summary.status === "running" || summary.status === "awaiting_input") return 0;
-    const fork = s.agents.find((agent) => agent.id === summary.agentId)?.capabilities.fork;
-    return (fork?.atTurn ? 1 : 0) | (fork?.whole ? 2 : 0);
+    const queued = s.open[threadId]?.queue.length ?? 0;
+    if (!summary?.resumable || summary.status === "running" || summary.status === "awaiting_input" || queued > 0) return 0;
+    if (s.settings?.agents[summary.agentId]?.enabled === false) return 0;
+    const agent = s.agents.find((entry) => entry.id === summary.agentId);
+    if (!agent?.installed || agent.error) return 0;
+    const { fork, historyEdit } = agent.capabilities;
+    return (
+      (fork.atTurn ? 1 : 0) |
+      (fork.whole ? 2 : 0) |
+      (historyEdit.rollbackConversation ? 4 : 0) |
+      (historyEdit.rewindFiles ? 8 : 0) |
+      (historyEdit.previewRewindFiles ? 16 : 0)
+    );
   });
-  const canForkAtTurn = (forkCaps & 1) !== 0;
-  const canForkWhole = (forkCaps & 2) !== 0;
-  const historyCaps = useStore((s) => {
-    const summary = s.threads[threadId] ?? s.open[threadId]?.summary;
-    if (!summary?.resumable || summary.status === "running" || summary.status === "awaiting_input") return 0;
-    const edit = s.agents.find((agent) => agent.id === summary.agentId)?.capabilities.historyEdit;
-    return (edit?.rollbackConversation ? 1 : 0) | (edit?.rewindFiles ? 2 : 0) | (edit?.previewRewindFiles ? 4 : 0);
-  });
-  const canEdit = (historyCaps & 1) !== 0;
-  const canRewind = (historyCaps & 2) !== 0;
-  const canPreviewRewind = (historyCaps & 4) !== 0;
+  const canForkAtTurn = (threadActionCaps & 1) !== 0;
+  const canForkWhole = (threadActionCaps & 2) !== 0;
+  const canRollback = (threadActionCaps & 4) !== 0;
+  const canBranchEdit = isPrimary && !canRollback && canForkAtTurn;
+  const canRewind = (threadActionCaps & 8) !== 0;
+  const canPreviewRewind = (threadActionCaps & 16) !== 0;
   const [historyEdit, setHistoryEdit] = useState<HistoryEditTarget | null>(null);
-  const loaded = useStore((s) => s.open[threadId]?.items) ?? items;
-  const hasMore = useStore((s) => !!s.open[threadId]?.hasMore);
-  const editable = useMemo(() => (canEdit ? turnOpeners(loaded, hasMore) : new Set<string>()), [canEdit, loaded, hasMore]);
-  const lastUserMessageId = loaded.findLast((item) => item.type === "user_message")?.id;
+  const liveItems = useStore((s) => s.open[threadId]?.items) ?? items;
+  const viewHasMore = useStore((s) => !!timelineThread(s.open[threadId])?.hasMore);
+  const lastUserMessageId = useMemo(
+    () => (canRollback ? liveItems.findLast((item) => item.type === "user_message")?.id : undefined),
+    [canRollback, liveItems],
+  );
+  const editActions = useMemo(
+    () =>
+      resolveMessageEditActions({
+        items,
+        hasMore: viewHasMore,
+        canRollback,
+        canForkAtTurn: canBranchEdit,
+        lastUserMessageId,
+      }),
+    [items, viewHasMore, canRollback, canBranchEdit, lastUserMessageId],
+  );
   const observed = useStore((s) => !!(s.threads[threadId] ?? s.open[threadId]?.summary)?.live) || running;
   const { answers, lastTurnEndId } = model;
   const segments = rows;
@@ -530,7 +553,7 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
   const forkFor = (item: Item, isLastTurn: boolean): { onFork?: () => void; forkLabel?: string } => {
     if (item.type !== "turn_end") return {};
     const turnId = item.turnId;
-    if (canForkAtTurn && turnId) return { onFork: () => void actions.forkThread(threadId, turnId), forkLabel: t("item.forkFromHere") };
+    if (canForkAtTurn && isNativeForkTurnId(turnId)) return { onFork: () => void actions.forkThread(threadId, turnId), forkLabel: t("item.forkFromHere") };
     if (canForkWhole && isLastTurn) return { onFork: () => void actions.forkThread(threadId), forkLabel: t("thread.fork") };
     return {};
   };
@@ -578,8 +601,28 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
           const isLastTurn = current.item.type === "turn_end" && current.item.id === lastTurnEndId;
           const fork = forkFor(current.item, isLastTurn);
           const item = current.item;
-          const { turnId } = item;
           const isUser = item.type === "user_message";
+          const editAction = isUser ? editActions.get(item.id) : undefined;
+          const editLabel = editAction
+            ? editAction.kind === "fork"
+              ? t("history.editInBranch")
+              : editAction.kind === "new_thread"
+                ? t("history.editInNewChat")
+                : t("history.rollback")
+            : undefined;
+          const onEdit =
+            isUser && editAction
+              ? () => {
+                  if (editAction.kind === "rollback") {
+                    if (!lastUserMessageId) return;
+                    setHistoryEdit({ kind: "rollback", turnId: editAction.turnId, lastUserMessageId, content: item.content });
+                  } else if (editAction.kind === "fork") {
+                    setHistoryEdit({ kind: "fork", turnId: editAction.turnId, content: item.content });
+                  } else {
+                    setHistoryEdit({ kind: "new_thread", content: item.content });
+                  }
+                }
+              : undefined;
           return (
             <div key={item.id} data-item-id={item.id} data-row-id={item.id} className={spacing(segments[index - 1], current)}>
               <ItemView
@@ -589,9 +632,8 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
                 isLastTurn={isLastTurn}
                 onFork={fork.onFork}
                 forkLabel={fork.forkLabel}
-                onEdit={isUser && turnId && lastUserMessageId && editable.has(item.id)
-                  ? () => setHistoryEdit({ kind: "edit", turnId, lastUserMessageId, content: item.content })
-                  : undefined}
+                onEdit={onEdit}
+                editLabel={editLabel}
                 onRewindFiles={isUser && canRewind ? () => setHistoryEdit({ kind: "rewind", userMessageId: item.id }) : undefined}
               />
               {item.type === "agent_message" && answers.fallbacks.has(item.id) ? (
@@ -604,7 +646,7 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
         })}
       </UnobservedCallsContext>
       {showWorkingRow ? <WorkingRow key={`${threadId}:${turnKey}`} threadId={threadId} turnKey={turnKey} seedTs={seedTs} /> : null}
-      {historyEdit?.kind === "edit" ? (
+      {historyEdit && historyEdit.kind !== "rewind" ? (
         <EditDialog threadId={threadId} edit={historyEdit} onClose={() => setHistoryEdit(null)} />
       ) : historyEdit?.kind === "rewind" ? (
         <RewindFilesDialog
@@ -618,54 +660,111 @@ function TimelineRows({ rows, model, items, threadId }: { rows: Segment[]; model
   );
 }
 
-type EditTarget = { kind: "edit"; turnId: string; lastUserMessageId: string; content: ContentBlock[] };
+type EditTarget =
+  | { kind: "rollback"; turnId: string; lastUserMessageId: string; content: ContentBlock[] }
+  | { kind: "fork"; turnId: string; content: ContentBlock[] }
+  | { kind: "new_thread"; content: ContentBlock[] };
 type HistoryEditTarget = EditTarget | { kind: "rewind"; userMessageId: string };
-
-/** A message that joined a running turn cannot be taken back alone, so only the one that opened the
- * turn can be edited. The oldest loaded turn may open on a page that is not loaded yet. */
-function turnOpeners(items: Item[], hasMore: boolean) {
-  const opened = new Set<string>();
-  if (hasMore && items[0]?.turnId) opened.add(items[0].turnId);
-  const openers = new Set<string>();
-  for (const item of items) {
-    if (item.type !== "user_message" || !item.turnId || opened.has(item.turnId)) continue;
-    opened.add(item.turnId);
-    openers.add(item.id);
-  }
-  return openers;
-}
 
 function EditDialog({ threadId, edit, onClose }: { threadId: string; edit: EditTarget; onClose: () => void }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const [background, setBackground] = useState(false);
+  const submittingRef = useRef(false);
+
   const confirm = () => {
-    setBusy(true);
-    void actions.rollbackThread(threadId, edit.turnId, edit.lastUserMessageId, edit.content, background).then((result) => {
-      setBusy(false);
-      setBackground(!!result.background);
-      if (!result.keepDraft) return;
-      if (!result.restoredImages) toast.info(t("history.imagesNotRestored"));
+    if (submittingRef.current) return;
+    if (edit.kind === "rollback") {
+      submittingRef.current = true;
+      setBusy(true);
+      void actions.rollbackThread(threadId, edit.turnId, edit.lastUserMessageId, edit.content, background).then((result) => {
+        submittingRef.current = false;
+        setBusy(false);
+        setBackground(!!result.background);
+        if (!result.keepDraft) return;
+        if (!result.restoredImages) toast.info(t("history.imagesNotRestored"));
+        onClose();
+        focusComposer(threadId);
+      });
+      return;
+    }
+
+    if (edit.kind === "fork") {
+      submittingRef.current = true;
+      setBusy(true);
+      void actions.forkThread(threadId, edit.turnId, edit.content).then((result) => {
+        submittingRef.current = false;
+        setBusy(false);
+        if (!result) return;
+        if (!result.restoredImages) toast.info(t("history.imagesNotRestored"));
+        onClose();
+        focusComposer(result.thread.id);
+      });
+      return;
+    }
+
+    submittingRef.current = true;
+
+    const state = useStore.getState();
+    const summary = state.threads[threadId] ?? state.open[threadId]?.summary;
+    if (!summary) {
       onClose();
-      requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${CSS.escape(threadId)}"]`)?.focus());
-    });
+      return;
+    }
+    const cwd = summary.cwd?.trim() ? summary.cwd : null;
+    const quickChat = !cwd || isQuickChatFolder(cwd, state.projects, state.app);
+    const matched = quickChat ? undefined : state.projects.find((project) => samePath(project.path, cwd));
+    const projectPath = quickChat ? null : (matched?.path ?? cwd);
+    const draftKey = newDraftKey(projectPath);
+    const restoredImages = actions.restoreDraft(draftKey, edit.content);
+    if (!restoredImages) toast.info(t("history.imagesNotRestored"));
+    onClose();
+    actions.navigate({ view: "new", projectPath, agentId: summary.agentId });
+    focusComposer(draftKey);
   };
+
+  const title =
+    edit.kind === "rollback"
+      ? t(background ? "thread.detachBackgroundTitle" : "history.rollbackTitle")
+      : edit.kind === "fork"
+        ? t("history.editInBranchTitle")
+        : t("history.editInNewChatTitle");
+  const body =
+    edit.kind === "rollback"
+      ? t("history.rollbackBody")
+      : edit.kind === "fork"
+        ? t("history.editInBranchBody")
+        : t("history.editInNewChatBody");
+  const confirmLabel =
+    edit.kind === "rollback"
+      ? t(background ? "history.releaseAndEdit" : "history.rollbackConfirm")
+      : edit.kind === "fork"
+        ? t("history.editInBranchConfirm")
+        : t("history.editInNewChatConfirm");
+
   return (
     <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
       <DialogPopup className="max-w-md" showClose={!busy}>
         <div className="flex flex-col gap-4 p-5">
           <div className="flex flex-col gap-1.5 pe-8">
-            <DialogTitle>{t(background ? "thread.detachBackgroundTitle" : "history.rollbackTitle")}</DialogTitle>
-            {background ? <p role="alert" className="text-sm text-warning-foreground">{t("thread.detachBackgroundBody")}</p> : null}
-            <DialogDescription>{t("history.rollbackBody")}</DialogDescription>
+            <DialogTitle>{title}</DialogTitle>
+            {edit.kind === "rollback" && background ? (
+              <p role="alert" className="text-sm text-warning-foreground">{t("thread.detachBackgroundBody")}</p>
+            ) : null}
+            <DialogDescription>{body}</DialogDescription>
           </div>
           <div className="flex justify-end gap-2">
             <Button variant="ghost" disabled={busy} onClick={onClose}>
               {t("common.cancel")}
             </Button>
-            <Button key={background ? "release" : "edit"} variant={background ? "destructive" : "default"} disabled={busy} onClick={confirm}>
+            <Button
+              key={edit.kind === "rollback" && background ? "release" : edit.kind}
+              variant={edit.kind === "rollback" && background ? "destructive" : "default"}
+              disabled={busy}
+              onClick={confirm}
+            >
               {busy ? <Spinner className="size-3.5" /> : null}
-              {t(background ? "history.releaseAndEdit" : "history.rollbackConfirm")}
+              {confirmLabel}
             </Button>
           </div>
         </div>
@@ -1750,7 +1849,7 @@ function ScrollingTimeline({
           ) : (
             <Fragment>
               <FindRevealContext value={revealContext}>
-                <TimelineRows rows={rows} model={model} items={items} threadId={threadId} />
+                <TimelineRows rows={rows} model={model} items={items} threadId={threadId} isPrimary={isPrimary} />
               </FindRevealContext>
             </Fragment>
           )}
