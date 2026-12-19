@@ -843,8 +843,8 @@ try {
   await click('button[aria-label="New thread"]');
   await click(dictate);
   await waitFor(() => evaluate(`testMicrophone.length === 2`), "second microphone request");
-  await evaluate(`document.querySelector(${JSON.stringify(dictate)})?.click()`);
-  assert.equal(await evaluate(`testMicrophone.length`), 2, "An unsettled permission request must only start one recording");
+  assert(!await evaluate(`[...document.querySelectorAll(${JSON.stringify(dictate)})].some((button) => button.getClientRects().length)`),
+    "An unsettled permission request offers Cancel, not a second recording");
   await evaluate(`testMicrophone[1].allow()`);
   const finish = 'button[aria-label="Stop & transcribe"]';
   await visiblePoint(finish);
@@ -958,10 +958,17 @@ try {
       resume() { return new Promise(() => {}); }
     };
   })()`);
-  await tap(dictate);
+  {
+    const point = await visiblePoint(dictate);
+    for (const clickCount of [1, 2]) {
+      await send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount, ...point });
+      await send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount, ...point });
+    }
+  }
   await waitFor(() => evaluate(`testMicrophone.length === 13`), "microphone request before a stalled audio engine");
   await evaluate(`testMicrophone[12].allow()`);
   await waitFor(() => evaluate(`!!testMicrophone[12].tracks`), "microphone granted to a stalled audio engine");
+  await delay(350);
   await tap('button[aria-label="Cancel"]:has(svg)');
   await waitFor(() => evaluate(`testMicrophone[12].tracks[0].readyState === "ended"`), "a tap cancels a stalled start");
   assert(await evaluate(`window.lostReleases >= 4`), "Touch releases were withheld from the page");

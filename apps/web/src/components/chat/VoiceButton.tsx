@@ -84,6 +84,7 @@ export function VoiceButton({
   const sessionRawRef = useRef("");
   const sessionSpanRef = useRef<TranscriptSpan | null>(null);
   const skipCleanupRef = useRef<(() => void) | null>(null);
+  const pressedAtRef = useRef(0);
   const holdRef = useRef<{ startedAt: number; pointerId: number | null; shortcut: string } | null>(null);
   const contextTermsRef = useRef(contextTerms);
   contextTermsRef.current = contextTerms;
@@ -349,11 +350,13 @@ export function VoiceButton({
       return;
     }
     if (phase === "starting") {
-      if (!held) cancel();
+      // The second press of a double click must not undo the first.
+      if (!held && performance.now() - pressedAtRef.current >= HOLD_MS) cancel();
       return;
     }
     if (phase !== "idle" || requestRef.current || disabled || !voice?.ready) return;
-    holdRef.current = { startedAt: performance.now(), pointerId, shortcut: binding("voiceHold") };
+    pressedAtRef.current = performance.now();
+    holdRef.current = { startedAt: pressedAtRef.current, pointerId, shortcut: binding("voiceHold") };
     void begin();
   };
   const release = (interrupted = false) => {
