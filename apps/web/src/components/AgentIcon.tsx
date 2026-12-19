@@ -198,6 +198,15 @@ function PiMark({ className, ...props }: IconProps) {
   );
 }
 
+function TraeMark({ className, ...props }: IconProps) {
+  return (
+    <svg {...props} viewBox="0 0 24 24" className={cn("fill-none stroke-[#ef4444] dark:stroke-[#f87171]", className)} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="4" y="4" width="16" height="16" rx="4" />
+      <path d="M8.5 9h7M12 9v6.5" />
+    </svg>
+  );
+}
+
 function RovoMark({ className, ...props }: IconProps) {
   return (
     <svg {...props} viewBox="0 0 24 24" className={cn("fill-none stroke-current", className)} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -229,6 +238,7 @@ const marks: Record<string, (props: IconProps) => React.ReactElement> = {
   deepseek: DeepSeekMark,
   codebuddy: CodeBuddyMark,
   pi: PiMark,
+  trae: TraeMark,
   rovo: RovoMark,
 };
 

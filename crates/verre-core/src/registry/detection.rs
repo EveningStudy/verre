@@ -127,6 +127,7 @@ pub(super) fn acp(command: &str) -> Option<PathBuf> {
         }
         "cursor-agent" => on_path(command).or_else(cursor_install),
         "codebuddy" => on_path(command).or_else(codebuddy_install),
+        "traecli" => on_path(command).or_else(trae_install),
         _ => on_path(command),
     }
 }
@@ -170,6 +171,23 @@ fn codebuddy_install() -> Option<PathBuf> {
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let path = env::home_dir()?.join(".local/bin/codebuddy");
+        usable(&path).then_some(path)
+    }
+}
+
+#[cfg(feature = "acp")]
+fn trae_install() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let root = PathBuf::from(env::var_os("LOCALAPPDATA")?).join("trae-cli/bin");
+        ["traecli.exe", "traecli.cmd"]
+            .into_iter()
+            .map(|name| root.join(name))
+            .find(|path| usable(path))
+    }
+    #[cfg(not(windows))]
+    {
+        let path = env::home_dir()?.join(".local/bin/traecli");
         usable(&path).then_some(path)
     }
 }

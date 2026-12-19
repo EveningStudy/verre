@@ -30,7 +30,7 @@
   <img src="../images/zh/hero.webp" width="100%" alt="T3 Chat 深色主题下的 Verre，展示 Codex 会话与工具日志">
 </p>
 
-**Verre**（法语“玻璃”，读作 vair）是一个轻量原生界面，默认支持 **23 个内置编程代理**——覆盖 **Claude Code**、**Codex**、**Cursor**、**Antigravity**、**Gemini CLI**、**DeepSeek Harness**、**Grok**、**GitHub Copilot**、**OpenCode**、**Cline**、**CodeBuddy / WorkBuddy**、**Kiro**、**Devin**、**Rovo CLI**、**Pi** 等主流工具，以及任意 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）代理，界面参照 [T3 Code](https://github.com/pingdotgg/t3code) 打造。
+**Verre**（法语“玻璃”，读作 vair）是一个轻量原生界面，默认支持 **24 个内置编程代理**——覆盖 **Claude Code**、**Codex**、**Cursor**、**Antigravity**、**Gemini CLI**、**DeepSeek Harness**、**Grok**、**GitHub Copilot**、**OpenCode**、**Cline**、**CodeBuddy / WorkBuddy**、**Kiro**、**Devin**、**Pi**、**TRAE CLI**、**Rovo CLI** 等主流工具，以及任意 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）代理，界面参照 [T3 Code](https://github.com/pingdotgg/t3code) 打造。
 
 ## 为什么叫「玻璃」
 
@@ -71,7 +71,7 @@ Verre 直接按各家官方协议拉起代理，并完整保留你本机的配�
 |---|---|---|
 | **Claude Code** | `claude -p`（双向 `stream-json`） | `CLAUDE.md`、hooks、skills、插件、MCP、登录态 |
 | **Codex** | `codex app-server` | `~/.codex/config.toml`、ChatGPT / API 登录、自定义网关、MCP |
-| **21 个内置 ACP 代理**<br>Cursor、Antigravity、Gemini CLI、GitHub Copilot、DeepSeek Harness、Grok、OpenCode、Cline、CodeBuddy / WorkBuddy、Qwen Code、Kimi Code、Kiro、Devin、Pi、Rovo CLI、Goose、Factory Droid、Amp、Auggie、Mistral Vibe、Kilo | 官方 ACP（`acp` / `--acp` / `--profile acp`）与社区 ACP 桥接器（`amp-acp`、`pi-acp`） | 各代理自身的工具、设置与认证状态 |
+| **22 个内置 ACP 代理**<br>Cursor、Antigravity、Gemini CLI、GitHub Copilot、DeepSeek Harness、Grok、OpenCode、Cline、CodeBuddy / WorkBuddy、Qwen Code、Kimi Code、Kiro、Devin、Pi、TRAE CLI、Rovo CLI、Goose、Factory Droid、Amp、Auggie、Mistral Vibe、Kilo | 官方 ACP（`acp` / `--acp` / `acp serve` / `--profile acp`）与社区 ACP 桥接器（`amp-acp`、`pi-acp`） | 各代理自身的工具、设置与认证状态 |
 | **自定义 ACP** | 任意 stdio ACP 命令 | 在**设置 → 代理**中自行添加 |
 
 ## 安装
