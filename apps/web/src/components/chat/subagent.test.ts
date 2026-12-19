@@ -18,9 +18,16 @@ describe("subagentItems", () => {
         { id: "b", ts: 3, turnId: null, kind: { type: "turn_end", stopReason: "end_turn", usage: null, durationMs: null } },
       ],
     }))!;
-    expect(steps).toHaveLength(2);
+    expect(steps).toHaveLength(1);
     expect(steps[0]).toMatchObject({ id: "a", ordinal: 7, type: "agent_message", text: "Looking\nmore" });
     expect(subagentActivity(steps)).toBe("Looking");
+  });
+
+  it("settles open steps once the call has ended and drops malformed ones", () => {
+    const open = { id: "a", ts: 2, turnId: null, kind: { type: "tool_call", status: "in_progress", title: "Run" } };
+    const stopped = { ...call({ subagentItems: [null, {}, { id: "x", kind: null }, open] }), status: "cancelled" as const };
+    expect(subagentItems(stopped)).toMatchObject([{ id: "a", ordinal: -1 }]);
+    expect(subagentItems(call({ subagentItems: [{ id: "p", kind: { type: "user_message", content: [] } }] }))).toEqual([]);
   });
 
   it("ignores calls without nested steps", () => {

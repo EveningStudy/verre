@@ -361,7 +361,8 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
       >
         {open ? (
           <WorkLogDetails>
-            {steps ? <SubagentSteps steps={steps} /> : item.content.map((block, index) => {
+            {steps?.length ? <SubagentSteps steps={steps} /> : null}
+            {(steps?.length && !failed ? [] : item.content).map((block, index) => {
               switch (block.type) {
                 case "terminal":
                   return <TerminalBlock key={index} command={block.command && unwrapShell(block.command)} output={block.output} exitCode={block.exitCode} running={running} />;
@@ -407,7 +408,8 @@ export const ToolCallRow = memo(function ToolCallRow({ item }: { item: ItemOf<"t
   );
 });
 
-function SubagentSteps({ steps }: { steps: Item[] }) {
+function SubagentSteps({ steps: latest }: { steps: Item[] }) {
+  const steps = useDeferredValue(latest);
   const ref = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   useLayoutEffect(() => {
@@ -425,13 +427,13 @@ function SubagentSteps({ steps }: { steps: Item[] }) {
       {steps.map((step) => {
         switch (step.type) {
           case "agent_message":
-            return step.text.trim() ? (
+            return (
               <div key={step.id} className="px-0.5 py-1 text-sm">
                 <Markdown text={step.text} />
               </div>
-            ) : null;
+            );
           case "reasoning":
-            return step.text.trim() ? <Reasoning key={step.id} item={step} /> : null;
+            return <Reasoning key={step.id} item={step} />;
           case "tool_call":
             return <ToolCallRow key={step.id} item={step} />;
           case "notice":
