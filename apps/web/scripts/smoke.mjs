@@ -799,6 +799,11 @@ try {
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
     const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     const requests = window.testMicrophone = [];
+    window.addEventListener("pointerup", (event) => {
+      if (window.lostReleases === undefined) return;
+      window.lostReleases += 1;
+      event.stopImmediatePropagation();
+    }, true);
     navigator.mediaDevices.getUserMedia = async (constraints) => {
       const request = {};
       requests.push(request);
@@ -930,12 +935,51 @@ try {
   await visiblePoint(finish);
   await press("Escape", 27);
   await waitFor(() => evaluate(`testMicrophone[8].tracks[0].readyState === "ended"`), "cancelled tap recording released");
+
+  await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await evaluate(`window.lostReleases = 0`);
+  for (const index of [9, 10, 11]) {
+    await visiblePoint(dictate);
+    await evaluate(`void (window.micButton = document.querySelector(${JSON.stringify(dictate)}))`);
+    await tap(dictate);
+    await waitFor(() => evaluate(`testMicrophone.length === ${index + 1}`), `touch recording ${index - 8}`);
+    await evaluate(`testMicrophone[${index}].allow()`);
+    await visiblePoint(finish);
+    assert(await evaluate(`window.micButton.isConnected`), "The pressed button must outlive the start of recording");
+    await delay(800);
+    await tap(finish);
+    await waitFor(() => evaluate(`testMicrophone[${index}].tracks[0].readyState === "ended"`), "touch recording released");
+    await waitFor(() => recordings.length === index - 5, "touch recording transcribed");
+  }
+  await evaluate(`(() => {
+    window.RealAudioContext = window.AudioContext;
+    window.AudioContext = class extends RealAudioContext {
+      get state() { return "suspended"; }
+      resume() { return new Promise(() => {}); }
+    };
+  })()`);
+  await tap(dictate);
+  await waitFor(() => evaluate(`testMicrophone.length === 13`), "microphone request before a stalled audio engine");
+  await evaluate(`testMicrophone[12].allow()`);
+  await waitFor(() => evaluate(`!!testMicrophone[12].tracks`), "microphone granted to a stalled audio engine");
+  await tap('button[aria-label="Cancel"]:has(svg)');
+  await waitFor(() => evaluate(`testMicrophone[12].tracks[0].readyState === "ended"`), "a tap cancels a stalled start");
+  assert(await evaluate(`window.lostReleases >= 4`), "Touch releases were withheld from the page");
+  await evaluate(`window.lostReleases = undefined`);
+  await tap(dictate);
+  await waitFor(() => evaluate(`testMicrophone.length === 14`), "microphone request before the start times out");
+  await evaluate(`testMicrophone[13].allow()`);
+  await textOnScreen("The microphone sent no sound");
+  assert.equal(await evaluate(`testMicrophone[13].tracks[0].readyState`), "ended", "A start that times out must release the microphone");
+  assert.equal(recordings.length, 6, "A stalled start must never submit audio");
+  await send("Emulation.setTouchEmulationEnabled", { enabled: false });
+
   await evaluate(`window.AudioContext = class { constructor() { throw new Error("Audio engine unavailable"); } }`);
   await click(dictate);
-  await waitFor(() => evaluate(`testMicrophone.length === 10`), "microphone request before audio setup failure");
-  await evaluate(`testMicrophone[9].allow()`);
+  await waitFor(() => evaluate(`testMicrophone.length === 15`), "microphone request before audio setup failure");
+  await evaluate(`testMicrophone[14].allow()`);
   await textOnScreen("Audio engine unavailable");
-  assert.equal(await evaluate(`testMicrophone[9].tracks[0].readyState`), "ended", "Audio setup failure must release the microphone");
+  assert.equal(await evaluate(`testMicrophone[14].tracks[0].readyState`), "ended", "Audio setup failure must release the microphone");
   console.log("Production browser smoke passed: options, attachments, draft switching, streaming, approval, queue, stop, copy, release/resume, search, settings, reload, active filters, mobile layout, and voice recording");
 
   if (remoteProxy) {

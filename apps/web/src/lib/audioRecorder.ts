@@ -45,6 +45,10 @@ export interface EmittedSegment {
   overlapped: boolean;
 }
 
+/** How long the audio engine may take to start once the microphone is granted. iOS can leave
+ * `AudioContext.resume()` pending forever. */
+const START_TIMEOUT_MS = 6000;
+
 /** Captures microphone audio as 16 kHz mono 16-bit PCM WAV. Normal utterances up to ~18–28 s stay
  * whole for maximum ASR context; longer dictations split cleanly on natural pauses (~0.85 s) or
  * carry 600 ms of overlap when forced to cut nonstop speech. */
@@ -67,22 +71,28 @@ export async function startRecording(
 
   const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   let ctx: AudioContext | undefined;
-  const release = () => {
-    for (const track of stream.getTracks()) track.stop();
-    void ctx?.close().catch(() => undefined);
-  };
-  signal.addEventListener("abort", release, { once: true });
-  try {
+  const start = async () => {
     if (signal.aborted) throw new DOMException("Recording cancelled", "AbortError");
     ctx = new AudioCtx();
-    if (ctx.state === "suspended") await ctx.resume();
-    if (signal.aborted) throw new DOMException("Recording cancelled", "AbortError");
-    return await connectRecorder(stream, ctx, onLevel, onSegment);
+    if (ctx.state !== "running") await ctx.resume();
+    return connectRecorder(stream, ctx, onLevel, onSegment);
+  };
+  let interrupt = () => undefined as void;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const interrupted = new Promise<never>((_, reject) => {
+    interrupt = () => reject(new DOMException("Recording cancelled", "AbortError"));
+    timer = setTimeout(() => reject(new DOMException("The microphone did not start", "TimeoutError")), START_TIMEOUT_MS);
+  });
+  signal.addEventListener("abort", interrupt, { once: true });
+  try {
+    return await Promise.race([start(), interrupted]);
   } catch (error) {
-    release();
+    for (const track of stream.getTracks()) track.stop();
+    void ctx?.close().catch(() => undefined);
     throw error;
   } finally {
-    signal.removeEventListener("abort", release);
+    clearTimeout(timer);
+    signal.removeEventListener("abort", interrupt);
   }
 }
 
