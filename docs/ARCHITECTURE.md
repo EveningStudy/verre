@@ -13,7 +13,7 @@ The core owns its data directory exclusively. The on-disk SQLite index uses a WA
                 +----------- verre-core --------+        one Rust process
                 |  server      (axum, embedded UI, auth, pairing)
                 |  sessions    (live threads, event log, subscriptions, idle release)
-                |  adapters    claude | codex | acp (21 built-in presets + custom ACP)
+                |  adapters    claude | codex | acp (22 built-in presets + custom ACP)
                 |  history     read-only readers of each agent's own store
                 |  links       parent/child sessions across agents
                 |  index       ~/.verre/index.db (SQLite + FTS5)
@@ -87,7 +87,7 @@ This is the protocol the official Claude Agent SDK uses under the hood. One proc
 
 ### ACP agents: built-in presets & custom commands
 
-One generic ACP v1 client (`agent-client-protocol` crate or a small hand-written JSON-RPC layer; pick whichever is lighter and more tolerant). Covers 21 built-in presets (`antigravity`, `devin`, `kiro`, `gemini`, `opencode`, `cursor`, `copilot`, `goose`, `cline`, `kimi`, `qwen-code`, `droid`, `amp`, `auggie`, `vibe`, `kilo`, `grok`, `deepseek`, `codebuddy`, `pi`, `trae`) and any user-configured stdio ACP command. By default one shared process serves all sessions of an agent (`RuntimeScope::Shared`); presets whose CLI binds process-level `cwd` to a single workspace (such as `codebuddy --acp`) use `RuntimeScope::PerWorkspace` so each workspace directory runs in its own isolated child process launched with that directory as its OS `cwd`. Probe processes started without a workspace default to a neutral directory rather than inheriting Verre's install directory.
+One generic ACP v1 client (`agent-client-protocol` crate or a small hand-written JSON-RPC layer; pick whichever is lighter and more tolerant). Covers 22 built-in presets (`antigravity`, `devin`, `kiro`, `gemini`, `opencode`, `cursor`, `copilot`, `goose`, `cline`, `kimi`, `qwen-code`, `droid`, `amp`, `auggie`, `vibe`, `kilo`, `grok`, `deepseek`, `codebuddy`, `pi`, `trae`, `rovo`) and any user-configured stdio ACP command. By default one shared process serves all sessions of an agent (`RuntimeScope::Shared`); presets whose CLI binds process-level `cwd` to a single workspace (such as `codebuddy --acp`) use `RuntimeScope::PerWorkspace` so each workspace directory runs in its own isolated child process launched with that directory as its OS `cwd`. Probe processes started without a workspace default to a neutral directory rather than inheriting Verre's install directory.
 
 - `initialize` with `clientCapabilities { fs: { readTextFile: false, writeTextFile: false }, terminal: false }` so the agent uses its own tools and Verre adds nothing.
 - `session/new` with `cwd` and `mcpServers: []`. Prompts are forwarded as typed: text, images, resource links for mentioned files.
@@ -98,6 +98,7 @@ One generic ACP v1 client (`agent-client-protocol` crate or a small hand-written
 - Auth: when the agent answers `auth_required`, the UI offers the agent's own `authMethods`; `authenticate` runs the agent's flow. Verre never sees a credential.
 - Antigravity is launched exactly as Google documents for ACP clients: the unmodified `agy` binary with the single argument `acp`, signed in with its own cached login (or any other method the agent offers, such as a Gemini API key from the environment). See `docs/agents/antigravity.md` for the policy background.
 - Devin is launched as `devin acp --process-model in-process`.
+- Rovo CLI uses the standalone `rovo acp` command. Sign in with `rovo login` before connecting.
 
 ## Sessions
 

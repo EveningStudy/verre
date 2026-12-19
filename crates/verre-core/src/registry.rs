@@ -565,6 +565,17 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         delete: None,
         resume: None,
     },
+    AcpBuiltin {
+        id: "rovo",
+        name: "Rovo CLI",
+        commands: &["rovo"],
+        default_args: &["acp"],
+        default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
+        quota: None,
+        delete: None,
+        resume: None,
+    },
 ];
 
 fn built_ins(_settings: &Settings) -> Vec<Arc<dyn Agent>> {
@@ -866,6 +877,37 @@ fn builtin_acp_presets_construct_idempotent_args_and_unique_ids() {
     trae_flag.args = vec!["--acp".into(), "--profile".into(), "work".into()];
     acp_defaults(find_builtin("trae"), &mut trae_flag);
     assert_eq!(trae_flag.args, ["--acp", "--profile", "work"]);
+}
+
+#[cfg(all(test, feature = "acp"))]
+#[test]
+fn rovo_uses_native_acp_and_keeps_existing_custom_commands() {
+    use verre_agent_api::process::SpawnSpec;
+    use verre_proto::rpc::CustomAcpAgent;
+
+    let builtin = find_builtin("rovo");
+    assert_eq!(builtin.commands, ["rovo"]);
+    let mut spec = SpawnSpec::new(builtin.commands[0]);
+    acp_defaults(builtin, &mut spec);
+    assert_eq!(spec.args, ["acp"]);
+    assert!(spec.env.is_empty());
+
+    let command = std::env::current_exe()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let mut settings = Settings::default();
+    settings.custom_acp_agents.push(CustomAcpAgent {
+        id: "rovo".into(),
+        name: "Custom Rovo".into(),
+        command: command.clone(),
+        args: Vec::new(),
+        env: BTreeMap::new(),
+    });
+    let registry = Registry::from_settings(&settings).unwrap();
+    let info = registry.get("rovo").unwrap().snapshot().unwrap();
+    assert_eq!(info.name, "Rovo CLI");
+    assert_eq!(info.path, Some(command));
 }
 
 #[cfg(all(test, feature = "acp"))]

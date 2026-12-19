@@ -207,6 +207,14 @@ function TraeMark({ className, ...props }: IconProps) {
   );
 }
 
+function RovoMark({ className, ...props }: IconProps) {
+  return (
+    <svg {...props} viewBox="0 0 24 24" className={cn("fill-none stroke-current", className)} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6 20V4h7a4.5 4.5 0 0 1 0 9H6m6 0 6 7" />
+    </svg>
+  );
+}
+
 const marks: Record<string, (props: IconProps) => React.ReactElement> = {
   codex: OpenAIMark,
   claude: ClaudeMark,
@@ -231,6 +239,7 @@ const marks: Record<string, (props: IconProps) => React.ReactElement> = {
   codebuddy: CodeBuddyMark,
   pi: PiMark,
   trae: TraeMark,
+  rovo: RovoMark,
 };
 
 export function AgentIcon({ agentId, className }: { agentId: string; className?: string }) {
