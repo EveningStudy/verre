@@ -554,6 +554,17 @@ pub(crate) const ACP_BUILTINS: &[AcpBuiltin] = &[
         delete: None,
         resume: None,
     },
+    AcpBuiltin {
+        id: "trae",
+        name: "TRAE CLI",
+        commands: &["traecli"],
+        default_args: &["acp", "serve"],
+        default_env: &[],
+        runtime_scope: verre_agent_acp::RuntimeScope::Shared,
+        quota: None,
+        delete: None,
+        resume: None,
+    },
 ];
 
 fn built_ins(_settings: &Settings) -> Vec<Arc<dyn Agent>> {
@@ -696,6 +707,8 @@ fn acp_defaults(builtin: &AcpBuiltin, spec: &mut verre_agent_api::process::Spawn
         if !has_profile {
             spec.args.splice(..0, ["--profile".into(), "acp".into()]);
         }
+    } else if builtin.id == "trae" && leading_options(&spec.args).iter().any(|arg| arg == "--acp") {
+        // `--acp` is traecli's root-level alias for `acp serve`.
     } else if !builtin.default_args.is_empty() {
         let defaults: Vec<std::ffi::OsString> =
             builtin.default_args.iter().map(Into::into).collect();
@@ -834,6 +847,25 @@ fn builtin_acp_presets_construct_idempotent_args_and_unique_ids() {
     codebuddy_after_sep.args = vec!["--".into(), "--acp".into()];
     acp_defaults(find_builtin("codebuddy"), &mut codebuddy_after_sep);
     assert_eq!(codebuddy_after_sep.args, ["--acp", "--", "--acp"]);
+
+    let mut trae = SpawnSpec::new("traecli");
+    acp_defaults(find_builtin("trae"), &mut trae);
+    assert_eq!(trae.args, ["acp", "serve"]);
+
+    let mut trae_profile = SpawnSpec::new("traecli");
+    trae_profile.args = vec![
+        "--profile".into(),
+        "work".into(),
+        "acp".into(),
+        "serve".into(),
+    ];
+    acp_defaults(find_builtin("trae"), &mut trae_profile);
+    assert_eq!(trae_profile.args, ["--profile", "work", "acp", "serve"]);
+
+    let mut trae_flag = SpawnSpec::new("traecli");
+    trae_flag.args = vec!["--acp".into(), "--profile".into(), "work".into()];
+    acp_defaults(find_builtin("trae"), &mut trae_flag);
+    assert_eq!(trae_flag.args, ["--acp", "--profile", "work"]);
 }
 
 #[cfg(all(test, feature = "acp"))]

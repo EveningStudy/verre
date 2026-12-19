@@ -30,7 +30,7 @@
   <img src="../images/fr/hero.webp" width="100%" alt="Verre avec le thème sombre T3 Chat affichant un fil Codex">
 </p>
 
-**Verre** est une interface native légère pour **22 agents de code intégrés** — dont **Claude Code**, **Codex**, **Cursor**, **Antigravity**, **Gemini CLI**, **DeepSeek Harness**, **Grok**, **GitHub Copilot**, **OpenCode**, **Cline**, **CodeBuddy / WorkBuddy**, **Kiro**, **Devin** et **Pi** — ainsi que tout outil compatible avec le [Agent Client Protocol](https://agentclientprotocol.com) (ACP), dans une interface inspirée de [T3 Code](https://github.com/pingdotgg/t3code).
+**Verre** est une interface native légère pour **23 agents de code intégrés** — dont **Claude Code**, **Codex**, **Cursor**, **Antigravity**, **Gemini CLI**, **DeepSeek Harness**, **Grok**, **GitHub Copilot**, **OpenCode**, **Cline**, **CodeBuddy / WorkBuddy**, **Kiro**, **Devin**, **Pi** et **TRAE CLI** — ainsi que tout outil compatible avec le [Agent Client Protocol](https://agentclientprotocol.com) (ACP), dans une interface inspirée de [T3 Code](https://github.com/pingdotgg/t3code).
 
 ## Pourquoi « Verre »
 
@@ -71,7 +71,7 @@ Verre lance directement l’interface CLI officielle de chaque agent tout en con
 |---|---|---|
 | **Claude Code** | `claude -p` (`stream-json`) | `CLAUDE.md`, hooks, skills, extensions, MCP, connexion |
 | **Codex** | `codex app-server` | `~/.codex/config.toml`, compte ChatGPT / API, fournisseurs personnalisés, MCP |
-| **20 agents ACP intégrés**<br>Cursor, Antigravity, Gemini CLI, GitHub Copilot, DeepSeek Harness, Grok, OpenCode, Cline, CodeBuddy / WorkBuddy, Qwen Code, Kimi Code, Kiro, Devin, Pi, Goose, Factory Droid, Amp, Auggie, Mistral Vibe, Kilo | ACP officiel (`acp` / `--acp` / `--profile acp`) et adaptateurs ACP communautaires (`amp-acp`, `pi-acp`) | Outils, réglages et authentification propres à chaque agent |
+| **21 agents ACP intégrés**<br>Cursor, Antigravity, Gemini CLI, GitHub Copilot, DeepSeek Harness, Grok, OpenCode, Cline, CodeBuddy / WorkBuddy, Qwen Code, Kimi Code, Kiro, Devin, Pi, TRAE CLI, Goose, Factory Droid, Amp, Auggie, Mistral Vibe, Kilo | ACP officiel (`acp` / `--acp` / `acp serve` / `--profile acp`) et adaptateurs ACP communautaires (`amp-acp`, `pi-acp`) | Outils, réglages et authentification propres à chaque agent |
 | **ACP personnalisé** | Toute commande ACP stdio | Ajoutée dans **Paramètres → Agents** |
 
 ## Installation
