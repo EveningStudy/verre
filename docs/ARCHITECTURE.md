@@ -58,7 +58,7 @@ See [SECURITY.md](../SECURITY.md) for the full local data boundary, redaction ru
 
 Adapters implement `verre_agent_api::Agent` and emit `SessionEvent`s. The core assigns item ordinals and produces the UI's `verre_proto::ThreadEvent`s. A multiplexed session's raw log contains the process launch, handshake, and wire traffic for that session.
 
-Detection: a binary is looked up in `Settings.agents[id].binaryPath`, then `PATH`, then well-known install locations (npm global shims are resolved to the real executable; the Claude desktop app's bundled `claude` and Devin Desktop's bundled `devin` are fallbacks). Launchers other apps put on `PATH` to start or install an agent, such as VS Code's `bin/copilot-shim/copilot`, are skipped. Detection never installs or downloads anything.
+Detection: a binary is looked up in `Settings.agents[id].binaryPath`, then `PATH`, then well-known install locations (npm global shims are resolved to the real executable; the Claude desktop app's bundled `claude` and Devin Desktop's bundled `devin` are fallbacks). Launchers other apps put on `PATH` to start or install an agent, such as VS Code's `bin/copilot-shim/copilot`, are skipped. An enabled agent that was not found, for example because it was being updated while Verre started, is looked for again every minute while a client is on screen. Detection never installs or downloads anything.
 
 The Linux AppImage uses bundled paths for its WebView. Agent processes and the workspace's Git, system file opener, editor, and terminal commands inherit the host environment with AppImage mount paths removed. Paths outside the bundle and configured agent environment overrides remain available.
 

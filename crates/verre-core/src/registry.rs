@@ -1,7 +1,7 @@
 #[cfg(feature = "acp")]
 use std::ffi::OsStr;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -136,13 +136,17 @@ impl Registry {
         Ok((next, retired))
     }
 
-    pub(crate) fn refresh_missing(&self, settings: &Settings) -> Result<Option<(Self, Self)>> {
+    /// Looks again for agents whose binary was not found, leaving those with a `live` thread alone.
+    pub(crate) fn refresh_missing(
+        &self,
+        settings: &Settings,
+        live: &BTreeSet<String>,
+    ) -> Result<Option<(Self, Self)>> {
         let missing: Vec<String> = self
             .agents
             .iter()
-            .filter(|(_, entry)| {
-                !entry.activity.lock().unwrap().in_use
-                    && entry.agent.snapshot().is_some_and(|info| !info.installed)
+            .filter(|(id, entry)| {
+                !live.contains(*id) && entry.agent.snapshot().is_some_and(|info| !info.installed)
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -194,6 +198,10 @@ impl Registry {
 
     pub fn all(&self) -> impl Iterator<Item = &Arc<dyn Agent>> {
         self.agents.values().map(|entry| &entry.agent)
+    }
+
+    pub(crate) fn ids(&self) -> impl Iterator<Item = &String> {
+        self.agents.keys()
     }
 
     pub(crate) fn retire(&self) {

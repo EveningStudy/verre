@@ -120,7 +120,6 @@ impl Presence {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn any_visible(&self) -> bool {
         self.inner.lock().unwrap().any_on_screen(Instant::now())
     }
