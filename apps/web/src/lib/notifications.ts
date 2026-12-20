@@ -27,11 +27,21 @@ export function hasSound(mode: NotificationMode): boolean {
 
 export type NotificationKind = "complete" | "input" | "error";
 
-const CHIME_NOTES: Record<NotificationKind, readonly [number, number]> = {
-  complete: [523.25, 659.25],
-  input: [587.33, 783.99],
-  error: [392.0, 311.13],
+/** Two taps on a glass: rising when done, level when waiting for you, falling and lower on failure. */
+const CHIME_TAPS: Record<NotificationKind, readonly [number, number]> = {
+  complete: [830.61, 1108.73],
+  input: [1108.73, 1108.73],
+  error: [554.37, 415.3],
 };
+
+/** Vibration modes of a wine glass, as [frequency ratio, level, seconds to fade by 80 dB]. */
+const GLASS_MODES = [
+  [1, 0.24, 1.1],
+  [2.32, 0.05, 0.5],
+  [4.25, 0.018, 0.2],
+] as const;
+
+const TAP_GAP = 0.11;
 
 let audioCtx: AudioContext | null = null;
 const lastPlayedAt: Partial<Record<NotificationKind, number>> = {};
@@ -68,22 +78,23 @@ export async function playNotificationChime(kind: NotificationKind): Promise<voi
   lastPlayedAt[kind] = nowMs;
   try {
     if (ctx.state === "suspended") await ctx.resume();
-    if (ctx.state !== "running") return;
-    const [first, second] = CHIME_NOTES[kind];
-    const start = ctx.currentTime;
-    for (const [index, freq] of [first, second].entries()) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      const t0 = start + index * 0.095;
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(freq, t0);
-      gain.gain.setValueAtTime(0.0001, t0);
-      gain.gain.exponentialRampToValueAtTime(0.075, t0 + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.2);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(t0);
-      osc.stop(t0 + 0.21);
+    // Without a click on the page yet, resuming waits for one; by then the alert is stale.
+    if (ctx.state !== "running" || Date.now() - nowMs > 1000) return;
+    const start = ctx.currentTime + 0.01;
+    for (const [index, freq] of CHIME_TAPS[kind].entries()) {
+      const t0 = start + index * TAP_GAP;
+      for (const [ratio, level, fade] of GLASS_MODES) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.frequency.value = freq * ratio;
+        gain.gain.setValueAtTime(0, t0);
+        gain.gain.linearRampToValueAtTime(level, t0 + 0.003);
+        gain.gain.exponentialRampToValueAtTime(level / 10_000, t0 + fade);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t0);
+        osc.stop(t0 + fade);
+      }
     }
   } catch {
     // Audio playback is best-effort.
