@@ -917,11 +917,24 @@ pub struct NotifyParams {
     pub thread_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum BadgeTone {
+    /// Completed or informational attention.
+    #[default]
+    Attention,
+    /// At least one thread is waiting for user approval or answers.
+    Input,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct BadgeParams {
     pub count: u32,
+    #[serde(default)]
+    pub tone: BadgeTone,
 }
 
 /// Whether this connection's page is on screen.
@@ -1358,7 +1371,7 @@ impl Default for Settings {
         Self {
             agents: BTreeMap::new(),
             custom_acp_agents: Vec::new(),
-            idle_release_minutes: 30,
+            idle_release_minutes: 60,
             close_to_tray: false,
             port: 0,
             remote_resume: false,

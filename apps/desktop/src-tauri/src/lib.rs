@@ -1,4 +1,6 @@
 mod autostart;
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
+mod badge;
 mod core;
 mod files;
 mod fonts;
@@ -27,6 +29,7 @@ use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::broadcast::error::RecvError;
 use verre_core::{Core, WindowTheme};
+use verre_proto::rpc::BadgeParams;
 
 use crate::core::{CoreHandle, ShutdownHandle};
 
@@ -335,11 +338,15 @@ fn core_window(
         });
     }
     if let Some(mut badge) = handle.badge_rx {
+        let initial = *badge.borrow_and_update();
+        let current_badge = Arc::new(Mutex::new(initial));
+        app.manage(CurrentBadge(Arc::clone(&current_badge)));
         let window = window.clone();
         tauri::async_runtime::spawn(async move {
             while badge.changed().await.is_ok() {
-                let count = *badge.borrow_and_update();
-                update_window_badge(&window, count);
+                let state = *badge.borrow_and_update();
+                *current_badge.lock().unwrap() = state;
+                update_window_badge(&window, state);
             }
         });
     }
@@ -793,106 +800,120 @@ fn tray_labels(lang: &str, tag: Option<&str>) -> (String, String) {
     }
 }
 
-fn update_window_badge(window: &WebviewWindow, count: u32) {
+struct CurrentBadge(Arc<Mutex<BadgeParams>>);
+
+fn update_window_badge(window: &WebviewWindow, badge: BadgeParams) {
     #[cfg(target_os = "windows")]
     {
-        let _ = window.set_overlay_icon(render_badge_icon(count));
+        let _ = window.set_overlay_icon(render_badge_icon(badge));
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
-        let _ = window.set_badge_count((count > 0).then(|| i64::from(count)));
+        let fallback_window = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if !set_macos_dock_badge(badge) {
+                let _ = fallback_window
+                    .set_badge_count((badge.count > 0).then(|| i64::from(badge.count)));
+            }
+        });
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = window.set_badge_count((badge.count > 0).then(|| i64::from(badge.count)));
     }
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn render_badge_icon(count: u32) -> Option<Image<'static>> {
-    if count == 0 {
-        return None;
-    }
-    const SIZE: usize = 32;
-    let mut rgba = vec![0u8; SIZE * SIZE * 4];
-    let center = (SIZE as f32 - 1.0) / 2.0;
-    let radius = 14.5_f32;
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let dx = x as f32 - center;
-            let dy = y as f32 - center;
-            let dist = (dx * dx + dy * dy).sqrt();
-            if dist <= radius + 0.5 {
-                let alpha = (radius + 0.5 - dist).clamp(0.0, 1.0);
-                let border = dist > radius - 1.0;
-                let (r, g, b) = if border { (164, 34, 40) } else { (229, 72, 77) };
-                let idx = (y * SIZE + x) * 4;
-                rgba[idx] = r;
-                rgba[idx + 1] = g;
-                rgba[idx + 2] = b;
-                rgba[idx + 3] = (alpha * 255.0).round() as u8;
-            }
-        }
-    }
-    let paint = |rgba: &mut [u8], px: usize, py: usize| {
-        if px < SIZE && py < SIZE {
-            let idx = (py * SIZE + px) * 4;
-            rgba[idx] = 255;
-            rgba[idx + 1] = 255;
-            rgba[idx + 2] = 255;
-            rgba[idx + 3] = 255;
-        }
+fn render_badge_icon(badge: BadgeParams) -> Option<Image<'static>> {
+    let rgba = badge::render_windows_badge_rgba(badge.count, badge.tone)?;
+    let size = badge::WINDOWS_BADGE_SIZE as u32;
+    Some(Image::new_owned(rgba, size, size))
+}
+
+#[cfg(target_os = "macos")]
+fn set_macos_dock_badge(badge: BadgeParams) -> bool {
+    use objc2::{AnyThread, MainThreadMarker};
+    use objc2_app_kit::{
+        NSApplication, NSBitmapFormat, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSImage,
+        NSImageScaling, NSImageView, NSView,
     };
-    let draw_glyph = |rgba: &mut [u8], ch: char, ox: usize, oy: usize| {
-        let rows: [u8; 7] = match ch {
-            '1' => [
-                0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
-            ],
-            '2' => [
-                0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111,
-            ],
-            '3' => [
-                0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110,
-            ],
-            '4' => [
-                0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
-            ],
-            '5' => [
-                0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
-            ],
-            '6' => [
-                0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110,
-            ],
-            '7' => [
-                0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
-            ],
-            '8' => [
-                0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
-            ],
-            '9' => [
-                0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110,
-            ],
-            '+' => [
-                0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000,
-            ],
-            _ => [0; 7],
-        };
-        for (ry, bits) in rows.iter().enumerate() {
-            for rx in 0..5 {
-                if (bits >> (4 - rx)) & 1 == 1 {
-                    for dy in 0..2 {
-                        for dx in 0..2 {
-                            paint(rgba, ox + rx * 2 + dx, oy + ry * 2 + dy);
-                        }
-                    }
-                }
-            }
-        }
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
     };
-    if count > 9 {
-        draw_glyph(&mut rgba, '9', 6, 9);
-        draw_glyph(&mut rgba, '+', 17, 9);
-    } else {
-        let ch = char::from_digit(count, 10).unwrap_or('9');
-        draw_glyph(&mut rgba, ch, 11, 9);
+    let app = NSApplication::sharedApplication(mtm);
+    let dock = app.dockTile();
+    if badge.count == 0 {
+        dock.setBadgeLabel(None);
+        dock.setContentView(None);
+        dock.display();
+        return true;
     }
-    Some(Image::new_owned(rgba, SIZE as u32, SIZE as u32))
+    let build = || {
+        let app_icon = app.applicationIconImage()?;
+        let size = badge::MACOS_BADGE_SIZE;
+        let rgba = badge::render_badge_rgba(size, badge.count, badge.tone)?;
+        let rep = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(),
+                std::ptr::null_mut(),
+                size as isize,
+                size as isize,
+                8,
+                4,
+                true,
+                false,
+                NSCalibratedRGBColorSpace,
+                NSBitmapFormat::AlphaNonpremultiplied,
+                (size * 4) as isize,
+                32,
+            )
+        }?;
+        let dst = rep.bitmapData();
+        if dst.is_null() {
+            return None;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(rgba.as_ptr(), dst, rgba.len());
+        }
+        let badge_image =
+            NSImage::initWithSize(NSImage::alloc(), CGSize::new(size as f64, size as f64));
+        badge_image.addRepresentation(&rep);
+
+        let tile_size = dock.size();
+        let full_rect = CGRect::new(CGPoint::new(0.0, 0.0), tile_size);
+        let container = NSView::initWithFrame(mtm.alloc(), full_rect);
+
+        let base_view = NSImageView::imageViewWithImage(&app_icon, mtm);
+        base_view.setFrame(full_rect);
+        base_view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        container.addSubview(&base_view);
+
+        let badge_side = tile_size.width.min(tile_size.height) * 0.31;
+        let inset = tile_size.width.min(tile_size.height) * 0.04;
+        let badge_rect = CGRect::new(
+            CGPoint::new(
+                tile_size.width - badge_side - inset,
+                tile_size.height - badge_side - inset,
+            ),
+            CGSize::new(badge_side, badge_side),
+        );
+        let badge_view = NSImageView::imageViewWithImage(&badge_image, mtm);
+        badge_view.setFrame(badge_rect);
+        badge_view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        container.addSubview(&badge_view);
+        Some(container)
+    };
+    let Some(container) = build() else {
+        dock.setContentView(None);
+        dock.display();
+        return false;
+    };
+    dock.setBadgeLabel(None);
+    dock.setContentView(Some(&container));
+    dock.display();
+    true
 }
 
 fn build_tray(
@@ -944,6 +965,12 @@ fn show_main_window(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        if let Some(badge) = app.try_state::<CurrentBadge>() {
+            let current = *badge.0.lock().unwrap();
+            if current.count > 0 {
+                update_window_badge(&window, current);
+            }
+        }
         report_hidden(&window, false);
     }
 }
@@ -1093,18 +1120,27 @@ mod tests {
             tray_labels("en", None),
             ("Open Verre".into(), "Quit".into())
         );
-        assert!(render_badge_icon(0).is_none());
-        let single = render_badge_icon(3).unwrap();
+        assert!(render_badge_icon(BadgeParams::default()).is_none());
+        let single = render_badge_icon(BadgeParams {
+            count: 3,
+            tone: verre_proto::rpc::BadgeTone::Attention,
+        })
+        .unwrap();
         assert_eq!((single.width(), single.height()), (32, 32));
         assert_eq!(single.rgba().len(), 32 * 32 * 4);
         assert!(single.rgba().as_chunks::<4>().0.iter().any(|px| px[3] > 0));
-        let overflow = render_badge_icon(14).unwrap();
+        let overflow = render_badge_icon(BadgeParams {
+            count: 14,
+            tone: verre_proto::rpc::BadgeTone::Input,
+        })
+        .unwrap();
         assert_eq!(overflow.rgba().len(), 32 * 32 * 4);
         assert!(overflow
             .rgba()
             .as_chunks::<4>()
             .0
-            .contains(&[255, 255, 255, 255]));
+            .iter()
+            .any(|&[r, g, b, a]| a > 220 && r > 220 && g > 215 && b > 200));
     }
 
     #[test]

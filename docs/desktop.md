@@ -165,9 +165,19 @@ About shows it, without the download table, when the update is offered.
 
 ## Icons
 
-`apps/desktop/icon.svg` is the source. Regenerate the set after changing it:
+Two SVG sources preserve platform-native proportions:
+
+- `apps/desktop/icon.svg` keeps the 80 px macOS Dock padding (`icon.png` + `src-tauri/icons/icon.icns`).
+- `apps/desktop/icon-square.svg` is full-bleed square for Windows and Linux (`src-tauri/icons/icon.ico`, `icon.png`, `32x32.png`, `64x64.png`, `128x128.png`, `128x128@2x.png`, and Windows `Square*Logo.png` / `StoreLogo.png`).
+
+Regenerate macOS `icon.icns` from `icon.svg` and Windows/Linux PNGs + `icon.ico` from `icon-square.svg` so neither overwrites the other:
 
 ```sh
 pnpm dlx @resvg/resvg-js-cli --fit-width 1024 icon.svg icon.png
-pnpm dlx @tauri-apps/cli icon icon.png -o src-tauri/icons
+pnpm dlx @tauri-apps/cli icon icon.png -o /tmp/verre-macos-icons
+cp /tmp/verre-macos-icons/icon.icns src-tauri/icons/icon.icns
+
+pnpm dlx @resvg/resvg-js-cli --fit-width 1024 icon-square.svg /tmp/verre-icon-square.png
+pnpm dlx @tauri-apps/cli icon /tmp/verre-icon-square.png -o /tmp/verre-square-icons
+cp /tmp/verre-square-icons/*.png /tmp/verre-square-icons/icon.ico src-tauri/icons/
 ```

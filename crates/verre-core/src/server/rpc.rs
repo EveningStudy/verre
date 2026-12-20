@@ -509,7 +509,7 @@ async fn call(
         "app.setBadge" => {
             client.desktop()?;
             let params: BadgeParams = parse(params)?;
-            core.set_badge(params.count);
+            core.set_badge(params);
             empty()
         }
         "app.checkUpdate" => output(core.check_update(client.remote()).await?),

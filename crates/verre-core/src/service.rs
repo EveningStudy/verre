@@ -36,7 +36,7 @@ pub struct Core {
     registry: RwLock<Arc<Registry>>,
     pub(crate) registry_changed: watch::Sender<()>,
     theme: watch::Sender<WindowTheme>,
-    badge: watch::Sender<u32>,
+    badge: watch::Sender<BadgeParams>,
     language: watch::Sender<Option<String>>,
     notify_tx: broadcast::Sender<NotifyParams>,
     pub(crate) store: Arc<Index>,
@@ -86,7 +86,7 @@ impl Core {
         let local_prefs = home.prefs("local");
         let theme = watch::channel(window_theme(&local_prefs)).0;
         let language = watch::channel(window_language(&local_prefs)).0;
-        let badge = watch::channel(0).0;
+        let badge = watch::channel(BadgeParams::default()).0;
         match store.created_in_verre() {
             Ok(ids) if !ids.is_empty() => {
                 if let Err(error) = home.change_state(|state| {
@@ -162,7 +162,7 @@ impl Core {
         self.theme.subscribe()
     }
 
-    pub fn badge_watch(&self) -> watch::Receiver<u32> {
+    pub fn badge_watch(&self) -> watch::Receiver<BadgeParams> {
         self.badge.subscribe()
     }
 
@@ -178,12 +178,12 @@ impl Core {
         self.publish(ServerEvent::AppNavigate { thread_id });
     }
 
-    pub(crate) fn set_badge(&self, count: u32) {
+    pub(crate) fn set_badge(&self, params: BadgeParams) {
         self.badge.send_if_modified(|current| {
-            if *current == count {
+            if *current == params {
                 return false;
             }
-            *current = count;
+            *current = params;
             true
         });
     }
@@ -2862,11 +2862,22 @@ mod tests {
         let mut notifications = core.notify_subscribe();
         let mut badge = core.badge_watch();
         let mut language = core.language_watch();
-        assert_eq!(*badge.borrow(), 0);
+        assert_eq!(*badge.borrow(), BadgeParams::default());
         assert_eq!(*language.borrow(), None);
-        core.set_badge(3);
+        let attention = BadgeParams {
+            count: 3,
+            tone: BadgeTone::Attention,
+        };
+        core.set_badge(attention);
         assert!(badge.has_changed().unwrap());
-        assert_eq!(*badge.borrow_and_update(), 3);
+        assert_eq!(*badge.borrow_and_update(), attention);
+        let input = BadgeParams {
+            count: 3,
+            tone: BadgeTone::Input,
+        };
+        core.set_badge(input);
+        assert!(badge.has_changed().unwrap());
+        assert_eq!(*badge.borrow_and_update(), input);
         core.prefs_set("local", json!({"language": "zh"})).unwrap();
         assert!(language.has_changed().unwrap());
         assert_eq!(language.borrow_and_update().as_deref(), Some("zh"));

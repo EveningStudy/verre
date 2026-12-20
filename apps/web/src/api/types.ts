@@ -3,6 +3,7 @@ export type { AuthenticateResult } from "./bindings/AuthenticateResult";
 export type { BadgeClearMode } from "./bindings/BadgeClearMode";
 export type { BadgeParams } from "./bindings/BadgeParams";
 export type { BadgeScope } from "./bindings/BadgeScope";
+export type { BadgeTone } from "./bindings/BadgeTone";
 export type { CustomAcpAgent } from "./bindings/CustomAcpAgent";
 export type { NotificationMode } from "./bindings/NotificationMode";
 export type { NotificationSettings } from "./bindings/NotificationSettings";

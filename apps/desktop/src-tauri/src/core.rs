@@ -3,7 +3,7 @@ use std::sync::{Arc, Weak};
 use anyhow::{anyhow, Context};
 use tokio::sync::{broadcast, oneshot, watch};
 use verre_core::{home::Home, registry::Registry, server::Server, Core, WindowTheme};
-use verre_proto::rpc::NotifyParams;
+use verre_proto::rpc::{BadgeParams, NotifyParams};
 
 pub struct ShutdownHandle {
     trigger: oneshot::Sender<()>,
@@ -23,7 +23,7 @@ pub struct CoreHandle {
     pub url: String,
     pub embedded_core: Weak<Core>,
     pub theme_rx: Option<watch::Receiver<WindowTheme>>,
-    pub badge_rx: Option<watch::Receiver<u32>>,
+    pub badge_rx: Option<watch::Receiver<BadgeParams>>,
     pub language_rx: Option<watch::Receiver<Option<String>>>,
     pub notify_rx: Option<broadcast::Receiver<NotifyParams>>,
     pub shutdown: Option<ShutdownHandle>,
