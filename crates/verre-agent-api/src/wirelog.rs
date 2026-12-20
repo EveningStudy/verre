@@ -110,7 +110,7 @@ impl WireLog {
         self.state.lock().unwrap().file_error.clone()
     }
 
-    pub(crate) fn record(&self, direction: RawDirection, mut text: String) {
+    pub fn record(&self, direction: RawDirection, mut text: String) {
         if !(self.filter)(&text) {
             return;
         }

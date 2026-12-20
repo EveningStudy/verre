@@ -396,7 +396,8 @@ async fn test() {
         spawn["env"],
         json!({
             "ANTHROPIC_BASE_URL": "<redacted>",
-            "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "<redacted>"
+            "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING": "<redacted>",
+            "CLAUDE_CODE_ENTRYPOINT": "<redacted>"
         })
     );
     let sent: Vec<Value> = log
@@ -546,10 +547,259 @@ async fn test() {
         forked.detach().await;
     }
     rollback(&agent, temp.path(), &project).await;
+    verre_entrypoint_history_and_native_fast_mode().await;
     agent.shutdown().await;
     println!(
-        "fake Claude passed: no injection, streaming, permissions, interrupt, history, resume, fork, rewind, side questions"
+        "fake Claude passed: no injection, streaming, permissions, interrupt, history, resume, fork, rewind, side questions, env & fastMode"
     );
+}
+
+async fn verre_entrypoint_history_and_native_fast_mode() {
+    let temp = tempfile::tempdir().unwrap();
+    let config_dir = temp.path().join(".claude");
+    let projects = config_dir.join("projects");
+    let project = projects.join("encoded");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(
+        config_dir.join("settings.json"),
+        r#"{"fastMode":true,"env":{"CLAUDE_CODE_ENTRYPOINT":"from-settings","ANTHROPIC_BASE_URL":"https://proxy.example/v1"}}"#,
+    )
+    .unwrap();
+    let verre_id = "00c02626-cafe-4abc-baba-000010000040";
+    fs::write(
+        project.join(format!("{verre_id}.jsonl")),
+        format!(
+            "{}\n",
+            json!({"type":"user","uuid":"u1","sessionId":verre_id,"cwd":temp.path(),"entrypoint":"verre","timestamp":"2026-11-23T00:00:00.100Z","message":{"content":"From Verre"}})
+        ),
+    )
+    .unwrap();
+
+    let make_agent = |fast_case: &str| {
+        let mut spec = SpawnSpec::new(env::current_exe().unwrap());
+        spec.env
+            .insert("FAKE_CLAUDE_MODE".into(), "native_fast_mode".into());
+        spec.env
+            .insert("FAKE_CLAUDE_FAST_CASE".into(), fast_case.into());
+        ClaudeAgent::from_spec(Some(spec), &projects)
+    };
+
+    let agent = make_agent("user_enabled");
+
+    // settings.json ANTHROPIC_BASE_URL is recognized by snapshot/info.
+    let snap = agent.snapshot().unwrap();
+    assert_eq!(snap.auth.endpoint.as_deref(), Some("https://proxy.example"));
+
+    // entrypoint: "verre" maps to ThreadSource::Verre.
+    let list = agent.list(None).await.unwrap();
+    assert_eq!(list.sessions.len(), 1);
+    assert_eq!(list.sessions[0].origin.as_deref(), Some("verre"));
+    assert_eq!(list.sessions[0].source, ThreadSource::Verre);
+
+    // M1: default model does not support fast mode; probe never sends apply_flag_settings,
+    // yet selecting a fast-capable model reports effective speed = "fast".
+    let default_probe = agent
+        .options(Some(temp.path()), &BTreeMap::new())
+        .await
+        .unwrap();
+    assert!(
+        !default_probe.options.iter().any(|opt| opt.id == "speed"),
+        "{default_probe:?}"
+    );
+    let opus_probe = agent
+        .options(
+            Some(temp.path()),
+            &BTreeMap::from([("model".into(), "opus".into())]),
+        )
+        .await
+        .unwrap();
+    assert!(
+        opus_probe
+            .options
+            .iter()
+            .any(|opt| opt.id == "speed" && opt.current_value == "fast"),
+        "{opus_probe:?}"
+    );
+    let standard_probe = agent
+        .options(
+            Some(temp.path()),
+            &BTreeMap::from([
+                ("model".into(), "opus".into()),
+                ("speed".into(), "standard".into()),
+            ]),
+        )
+        .await
+        .unwrap();
+    assert!(
+        standard_probe
+            .options
+            .iter()
+            .any(|opt| opt.id == "speed" && opt.current_value == "standard"),
+        "{standard_probe:?}"
+    );
+
+    // Starting on opus with no explicit speed applies {"fastMode":true} and emits speed = "fast".
+    let (sink, mut events) = unbounded_channel();
+    let started = agent
+        .start(
+            StartRequest {
+                cwd: temp.path().to_path_buf(),
+                content: vec![text("ping")],
+                options: BTreeMap::from([("model".into(), "opus".into())]),
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+    let SessionEvent::Options(started_opts) = next(&mut events).await else {
+        panic!("expected options event");
+    };
+    assert!(
+        started_opts
+            .iter()
+            .any(|opt| opt.id == "speed" && opt.current_value == "fast"),
+        "{started_opts:?}"
+    );
+    assert!(started
+        .wire_log()
+        .snapshot()
+        .iter()
+        .any(|entry| entry.direction == RawDirection::Sent
+            && entry.text.contains("\"apply_flag_settings\"")
+            && entry.text.contains("\"fastMode\":true")));
+    started.detach().await;
+
+    // Starting on opus with explicit speed = "standard" applies {"fastMode":false}.
+    let (sink, mut events) = unbounded_channel();
+    let started_std = agent
+        .start(
+            StartRequest {
+                cwd: temp.path().to_path_buf(),
+                content: vec![text("ping")],
+                options: BTreeMap::from([
+                    ("model".into(), "opus".into()),
+                    ("speed".into(), "standard".into()),
+                ]),
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+    let SessionEvent::Options(std_opts) = next(&mut events).await else {
+        panic!("expected options event");
+    };
+    assert!(
+        std_opts
+            .iter()
+            .any(|opt| opt.id == "speed" && opt.current_value == "standard"),
+        "{std_opts:?}"
+    );
+    assert!(started_std
+        .wire_log()
+        .snapshot()
+        .iter()
+        .any(|entry| entry.direction == RawDirection::Sent
+            && entry.text.contains("\"apply_flag_settings\"")
+            && entry.text.contains("\"fastMode\":false")));
+    started_std.detach().await;
+
+    // Resuming with saved explicit speed = "standard" preserves standard instead of opting in.
+    let (sink, mut events) = unbounded_channel();
+    let resumed = agent
+        .attach_with_options(
+            verre_id,
+            Some(temp.path()),
+            BTreeMap::from([
+                ("model".into(), "opus".into()),
+                ("speed".into(), "standard".into()),
+            ]),
+            sink,
+        )
+        .await
+        .unwrap();
+    let SessionEvent::Options(resume_opts) = next(&mut events).await else {
+        panic!("expected options event");
+    };
+    assert!(
+        resume_opts
+            .iter()
+            .any(|opt| opt.id == "speed" && opt.current_value == "standard"),
+        "{resume_opts:?}"
+    );
+    assert!(resumed
+        .wire_log()
+        .snapshot()
+        .iter()
+        .any(|entry| entry.direction == RawDirection::Sent
+            && entry.text.contains("\"apply_flag_settings\"")
+            && entry.text.contains("\"fastMode\":false")));
+    resumed.detach().await;
+    agent.shutdown().await;
+
+    // M3: project fastMode:false, fastModePerSessionOptIn:true, or project-only fastMode:true
+    // must NOT trigger native fast-mode opt-in.
+    for fast_case in ["project_disabled", "per_session_opt_in", "project_only"] {
+        let blocked = make_agent(fast_case);
+        let (sink, mut events) = unbounded_channel();
+        let session = blocked
+            .start(
+                StartRequest {
+                    cwd: temp.path().to_path_buf(),
+                    content: vec![text("ping")],
+                    options: BTreeMap::from([("model".into(), "opus".into())]),
+                },
+                sink,
+            )
+            .await
+            .unwrap();
+        let SessionEvent::Options(opts) = next(&mut events).await else {
+            panic!("expected options event for {fast_case}");
+        };
+        assert!(
+            opts.iter()
+                .any(|opt| opt.id == "speed" && opt.current_value == "standard"),
+            "{fast_case}: {opts:?}"
+        );
+        assert!(
+            !session
+                .wire_log()
+                .snapshot()
+                .iter()
+                .any(|entry| entry.direction == RawDirection::Sent
+                    && entry.text.contains("\"apply_flag_settings\"")),
+            "{fast_case} unexpectedly sent apply_flag_settings"
+        );
+        session.detach().await;
+        blocked.shutdown().await;
+    }
+
+    // m1: if apply_flag_settings fails during native opt-in, report standard and log the failure.
+    let failing = make_agent("apply_fails");
+    let (sink, mut events) = unbounded_channel();
+    let session = failing
+        .start(
+            StartRequest {
+                cwd: temp.path().to_path_buf(),
+                content: vec![text("ping")],
+                options: BTreeMap::from([("model".into(), "opus".into())]),
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+    let SessionEvent::Options(opts) = next(&mut events).await else {
+        panic!("expected options event");
+    };
+    assert!(
+        opts.iter()
+            .any(|opt| opt.id == "speed" && opt.current_value == "standard"),
+        "{opts:?}"
+    );
+    assert!(session.wire_log().snapshot().iter().any(|entry| {
+        entry.direction == RawDirection::Stderr && entry.text.contains("fastMode opt-in failed")
+    }));
+    session.detach().await;
+    failing.shutdown().await;
 }
 
 const ROLLBACK_ID: &str = "00c02626-cafe-4abc-baba-000010000030";
@@ -607,6 +857,8 @@ async fn next(receiver: &mut UnboundedReceiver<SessionEvent>) -> SessionEvent {
 }
 
 fn fake_title(args: &[String]) {
+    assert_eq!(env::var("CLAUDE_CODE_ENTRYPOINT").as_deref(), Ok("verre"));
+    assert!(env::var_os("CLAUDECODE").is_none());
     assert!(args.iter().any(|arg| arg == "--no-session-persistence"));
     assert!(args.iter().any(|arg| arg == "--disable-slash-commands"));
     assert!(args
@@ -653,6 +905,7 @@ fn fake(args: &[String]) {
     assert!(
         extra.is_empty()
             || extra == ["--effort", "low"]
+            || extra == ["--model", "opus"]
             || extra == ["--no-session-persistence"]
             || matches!(
                 extra
@@ -668,18 +921,32 @@ fn fake(args: &[String]) {
                         "--session-id",
                         _
                     ]
-            )
+            ),
+        "unexpected extra args: {extra:?}"
     );
     let mut first = true;
     let mut folded = None;
     let mut checkpoint = Value::Null;
     let mut marker = None;
-    match env::var("FAKE_CLAUDE_MODE").as_deref() {
-        Ok("crash_stderr") => {
+    let mode = env::var("FAKE_CLAUDE_MODE").ok();
+    assert!(env::var_os("CLAUDECODE").is_none());
+    if mode.as_deref() == Some("native_fast_mode") {
+        assert_eq!(
+            env::var("CLAUDE_CODE_ENTRYPOINT").as_deref(),
+            Ok("from-settings")
+        );
+    } else {
+        assert_eq!(env::var("CLAUDE_CODE_ENTRYPOINT").as_deref(), Ok("verre"));
+    }
+    if args[PREFIX.len()] == "--resume" && mode.is_none() {
+        assert_eq!(env::var("MCP_CONNECTION_NONBLOCKING").as_deref(), Ok("0"));
+    }
+    match mode.as_deref() {
+        Some("crash_stderr") => {
             eprintln!("error: unknown option --bad-flag");
             std::process::exit(1);
         }
-        Ok("auth_required") => {
+        Some("auth_required") => {
             let line = io::stdin().lock().lines().next().unwrap().unwrap();
             let row: Value = serde_json::from_str(&line).unwrap();
             emit(json!({
@@ -702,16 +969,57 @@ fn fake(args: &[String]) {
                 let response = match req["subtype"].as_str().unwrap() {
                     "initialize" => {
                         assert_eq!(req, &json!({"subtype":"initialize"}));
-                        json!({
-                            "models":[
-                                {"value":"haiku","displayName":"Haiku","supportedEffortLevels":["low"],"defaultEffortLevel":"low"},
-                                {"value":"default","displayName":"Default","supportedEffortLevels":["low","high"],"defaultEffortLevel":"low"}
-                            ],
-                            "commands":[{"name":"help","description":"Help","argumentHint":""}],
-                            "claude_code_version":"test-version","current_permission_mode":"default",
-                            "account":{"subscriptionType":"pro","apiProvider":"vertex"}
-                        })
+                        if mode.as_deref() == Some("native_fast_mode") {
+                            json!({
+                                "models":[
+                                    {"value":"default","displayName":"Default","supportsFastMode":false},
+                                    {"value":"opus","displayName":"Opus","supportsFastMode":true}
+                                ],
+                                "commands":[],
+                                "claude_code_version":"test-version",
+                                "current_permission_mode":"default",
+                                "fast_mode_state":"off",
+                                "fast_mode_disabled_reason":"sdk_opt_in_required"
+                            })
+                        } else {
+                            json!({
+                                "models":[
+                                    {"value":"haiku","displayName":"Haiku","supportedEffortLevels":["low"],"defaultEffortLevel":"low"},
+                                    {"value":"default","displayName":"Default","supportedEffortLevels":["low","high"],"defaultEffortLevel":"low"}
+                                ],
+                                "commands":[{"name":"help","description":"Help","argumentHint":""}],
+                                "claude_code_version":"test-version","current_permission_mode":"default",
+                                "account":{"subscriptionType":"pro","apiProvider":"vertex"}
+                            })
+                        }
                     }
+                    "get_settings" => match env::var("FAKE_CLAUDE_FAST_CASE").ok().as_deref() {
+                        Some("project_disabled") => json!({
+                            "effective":{"fastMode":false},
+                            "sources":[
+                                {"source":"userSettings","settings":{"fastMode":true}},
+                                {"source":"projectSettings","settings":{"fastMode":false}}
+                            ]
+                        }),
+                        Some("per_session_opt_in") => json!({
+                            "effective":{"fastMode":true,"fastModePerSessionOptIn":true},
+                            "sources":[
+                                {"source":"userSettings","settings":{"fastMode":true,"fastModePerSessionOptIn":true}}
+                            ]
+                        }),
+                        Some("project_only") => json!({
+                            "effective":{"fastMode":true},
+                            "sources":[
+                                {"source":"projectSettings","settings":{"fastMode":true}}
+                            ]
+                        }),
+                        _ => json!({
+                            "effective":{"fastMode":true},
+                            "sources":[
+                                {"source":"userSettings","settings":{"fastMode":true}}
+                            ]
+                        }),
+                    },
                     "set_model" => {
                         assert_eq!(req["model"], "haiku");
                         json!({})
@@ -724,7 +1032,33 @@ fn fake(args: &[String]) {
                         json!({"mode":req["mode"]})
                     }
                     "apply_flag_settings" => {
-                        assert_eq!(req["settings"], json!({"effortLevel":"high"}));
+                        if mode.as_deref() == Some("native_fast_mode") {
+                            assert!(
+                                !args.iter().any(|arg| arg == "--no-session-persistence"),
+                                "probe must not send apply_flag_settings"
+                            );
+                            if env::var("FAKE_CLAUDE_FAST_CASE").ok().as_deref()
+                                == Some("apply_fails")
+                            {
+                                emit(json!({
+                                    "type": "control_response",
+                                    "response": {
+                                        "subtype": "error",
+                                        "request_id": row["request_id"],
+                                        "error": "Fast mode unavailable for account"
+                                    }
+                                }));
+                                continue;
+                            }
+                            assert!(
+                                req["settings"] == json!({"fastMode":true})
+                                    || req["settings"] == json!({"fastMode":false}),
+                                "unexpected fastMode settings: {}",
+                                req["settings"]
+                            );
+                        } else {
+                            assert_eq!(req["settings"], json!({"effortLevel":"high"}));
+                        }
                         json!({})
                     }
                     "interrupt" => json!({}),
@@ -804,6 +1138,10 @@ fn fake(args: &[String]) {
                         }
                     }));
                 }
+            }
+            "user" if mode.as_deref() == Some("native_fast_mode") => {
+                emit(row);
+                emit(json!({"type":"result","uuid":"fast-result","is_error":false}));
             }
             "user" if first => {
                 first = false;

@@ -325,6 +325,7 @@ fn claude_record(path: &Path, id: String) -> Result<Option<SessionRecord>> {
         record.updated_at = last_activity;
     }
     record.source = match record.origin.as_deref() {
+        Some("verre") => ThreadSource::Verre,
         Some("cli") => ThreadSource::Cli,
         Some("sdk-cli" | "sdk-ts" | "sdk-py" | "print") => ThreadSource::Exec,
         Some("claude-desktop" | "claude-desktop-3p" | "local-agent" | "cowork") => {

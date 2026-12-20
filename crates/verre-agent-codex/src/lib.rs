@@ -593,6 +593,7 @@ async fn run_codex_title(
         args: Vec::new(),
         cwd: Some(dir.path().to_path_buf()),
         env: base.env.clone(),
+        env_remove: base.env_remove.clone(),
     };
     spec.args.push("exec".into());
     spec.args.extend(base.args.iter().cloned());

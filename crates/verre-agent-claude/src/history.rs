@@ -733,6 +733,7 @@ fn nonempty(row: &Value, key: &str) -> Option<String> {
 
 fn source(label: Option<&str>) -> ThreadSource {
     match label {
+        Some("verre") => ThreadSource::Verre,
         Some("cli") => ThreadSource::Cli,
         Some("sdk-cli" | "sdk-ts" | "sdk-py" | "print") => ThreadSource::Exec,
         Some("claude-desktop" | "claude-desktop-3p" | "local-agent" | "cowork") => {

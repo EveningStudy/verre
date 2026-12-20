@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -47,6 +47,10 @@ struct State {
     mode: String,
     effort: String,
     speed: String,
+    /// User-level `settings.json` allows native fast-mode opt-in (before `get_settings` check).
+    native_fast_mode_candidate: bool,
+    /// Resolved native fast-mode eligibility after consulting Claude's merged `get_settings`.
+    native_fast_enabled: bool,
     commands: Vec<SlashCommand>,
     usage: ThreadUsage,
     has_native_title: bool,
@@ -71,6 +75,7 @@ pub(crate) enum LaunchMode {
 impl ClaudeSession {
     pub fn launch(
         mut spec: SpawnSpec,
+        projects: &Path,
         id: String,
         cwd: Option<PathBuf>,
         mode: LaunchMode,
@@ -78,16 +83,24 @@ impl ClaudeSession {
         sink: EventSink,
     ) -> Result<Arc<Self>> {
         spec.cwd = cwd.or(spec.cwd);
-        let disable_set = spec.env.keys().any(|key| {
-            if cfg!(windows) {
-                key.eq_ignore_ascii_case(DISABLE_CHECKPOINTING)
-            } else {
-                key == DISABLE_CHECKPOINTING
-            }
-        });
-        if !disable_set && std::env::var_os(DISABLE_CHECKPOINTING).is_none() {
+        let resume = matches!(mode, LaunchMode::Resume | LaunchMode::Fork { .. });
+        let native = crate::process_env::prepare_spawn_env(&mut spec, projects, resume);
+        let checkpointing_configured =
+            crate::process_env::has_env_key(&spec.env, DISABLE_CHECKPOINTING)
+                || crate::process_env::has_env_key(&spec.env, ENABLE_CHECKPOINTING)
+                || crate::process_env::get_settings_env(&native.env, DISABLE_CHECKPOINTING)
+                    .is_some()
+                || crate::process_env::get_settings_env(&native.env, ENABLE_CHECKPOINTING)
+                    .is_some();
+        if !checkpointing_configured
+            && std::env::var_os(DISABLE_CHECKPOINTING).is_none()
+            && std::env::var_os(ENABLE_CHECKPOINTING).is_none()
+        {
             spec.env.insert(ENABLE_CHECKPOINTING.into(), "true".into());
         }
+        let native_fast_mode_candidate =
+            native.fast_mode == Some(true) && native.fast_mode_per_session_opt_in != Some(true);
+        let settings_warning = native.warning;
         let extra_args = std::mem::take(&mut spec.args);
         spec.args.extend(
             [
@@ -153,7 +166,11 @@ impl ClaudeSession {
             spec.args.push(value.into());
         }
         spec.args.extend(extra_args);
-        let (process, stdout) = Process::spawn(spec, Arc::new(WireLog::default()))
+        let wire_log = Arc::new(WireLog::default());
+        if let Some(warning) = settings_warning {
+            wire_log.record(verre_proto::RawDirection::Stderr, warning);
+        }
+        let (process, stdout) = Process::spawn(spec, wire_log)
             .map_err(|error| AgentError::new(ErrorCode::AgentUnavailable, error.to_string()))?;
         let state = State {
             model: choices
@@ -163,6 +180,7 @@ impl ClaudeSession {
             mode: choices.get("mode").cloned().unwrap_or_default(),
             effort: choices.get("effort").cloned().unwrap_or_default(),
             speed: choices.get("speed").cloned().unwrap_or_default(),
+            native_fast_mode_candidate,
             ..State::default()
         };
         let session = Arc::new(Self {
@@ -177,20 +195,55 @@ impl ClaudeSession {
     }
 
     pub async fn initialize(&self) -> Result<()> {
+        self.initialize_inner(true).await
+    }
+
+    pub async fn initialize_probe(&self) -> Result<()> {
+        self.initialize_inner(false).await
+    }
+
+    async fn initialize_inner(&self, apply_native_fast: bool) -> Result<()> {
         let reply = self
             .control(json!({"subtype":"initialize"}), Duration::from_secs(60))
             .await?;
-        let speed = {
+        let (explicit_speed, check_native_fast) = {
             let mut state = self.state.lock().unwrap();
             if let Some(mode) = string(&reply, "current_permission_mode") {
                 state.mode = mode.into();
             }
             state.commands = slash_commands(&reply["commands"]);
             state.initialize = reply;
-            (!state.speed.is_empty()).then(|| state.speed.clone())
+            let explicit = (!state.speed.is_empty()).then(|| state.speed.clone());
+            // Query Claude's merged settings when fastMode may be enabled by user/managed settings,
+            // so project/local `fastMode: false` and `fastModePerSessionOptIn: true` are respected.
+            let check_native = explicit.is_none()
+                && state.initialize["fast_mode_state"] != "on"
+                && state.initialize["fast_mode_disabled_reason"] == "sdk_opt_in_required";
+            (explicit, check_native)
         };
+        if check_native_fast {
+            let candidate = self.state.lock().unwrap().native_fast_mode_candidate;
+            let enabled = match self
+                .control(json!({"subtype":"get_settings"}), Duration::from_secs(15))
+                .await
+            {
+                Ok(settings) => native_fast_mode_enabled_from_settings(&settings),
+                Err(error) if error.message.starts_with("Unsupported control request") => candidate,
+                Err(error) => {
+                    self.process.wire_log().record(
+                        verre_proto::RawDirection::Stderr,
+                        format!(
+                            "get_settings failed while checking fastMode: {}",
+                            error.message
+                        ),
+                    );
+                    false
+                }
+            };
+            self.state.lock().unwrap().native_fast_enabled = enabled;
+        }
         // Claude has no launch flag for fast mode other than `--settings`, which Verre never passes.
-        if let Some(speed) = speed {
+        if let Some(speed) = explicit_speed {
             let applied = self
                 .control(
                     json!({"subtype":"apply_flag_settings","settings":{"fastMode":fast(&speed)?}}),
@@ -200,6 +253,37 @@ impl ClaudeSession {
             if let Err(error) = applied {
                 if !error.message.starts_with("Unsupported control request") {
                     return Err(error);
+                }
+            }
+        } else if apply_native_fast {
+            let should_opt_in = {
+                let state = self.state.lock().unwrap();
+                state.initialize["fast_mode_state"] != "on"
+                    && state.effective_speed(&state.model, &BTreeMap::new()) == "fast"
+            };
+            if should_opt_in {
+                match self
+                    .control(
+                        json!({"subtype":"apply_flag_settings","settings":{"fastMode":true}}),
+                        Duration::from_secs(15),
+                    )
+                    .await
+                {
+                    Ok(_) => {
+                        let mut state = self.state.lock().unwrap();
+                        state.initialize["fast_mode_state"] = json!("on");
+                        state.initialize["fast_mode_disabled_reason"] = Value::Null;
+                    }
+                    Err(error) => {
+                        self.process.wire_log().record(
+                            verre_proto::RawDirection::Stderr,
+                            format!(
+                                "apply_flag_settings fastMode opt-in failed: {}",
+                                error.message
+                            ),
+                        );
+                        self.state.lock().unwrap().native_fast_enabled = false;
+                    }
                 }
             }
         }
@@ -810,6 +894,42 @@ impl State {
         self.fast_mode_block().is_none()
     }
 
+    fn find_model<'a>(&'a self, name: &str) -> Option<&'a Value> {
+        let models = self.initialize["models"].as_array()?;
+        models
+            .iter()
+            .find(|model| model["value"] == name)
+            .or_else(|| models.iter().find(|model| model["resolvedModel"] == name))
+    }
+
+    fn model_supports_fast_mode(&self, name: &str) -> bool {
+        self.find_model(name)
+            .is_some_and(|model| model["supportsFastMode"] == true)
+    }
+
+    fn effective_speed<'a>(
+        &'a self,
+        model_name: &str,
+        selected: &'a BTreeMap<String, String>,
+    ) -> &'a str {
+        if let Some(explicit) = selected
+            .get("speed")
+            .or(Some(&self.speed).filter(|speed| !speed.is_empty()))
+        {
+            return explicit.as_str();
+        }
+        if self.initialize["fast_mode_state"] == "on" {
+            return "fast";
+        }
+        if self.native_fast_enabled
+            && self.initialize["fast_mode_disabled_reason"] == "sdk_opt_in_required"
+            && self.model_supports_fast_mode(model_name)
+        {
+            return "fast";
+        }
+        "standard"
+    }
+
     fn fast_mode_block(&self) -> Option<&str> {
         self.initialize["fast_mode_disabled_reason"]
             .as_str()
@@ -849,14 +969,7 @@ impl State {
                 current_model,
                 choices,
             ));
-            let model = models
-                .iter()
-                .find(|model| model["value"] == *current_model)
-                .or_else(|| {
-                    models
-                        .iter()
-                        .find(|model| model["resolvedModel"] == *current_model)
-                });
+            let model = self.find_model(current_model);
             let levels = model.and_then(|model| model["supportedEffortLevels"].as_array());
             if let Some(levels) = levels.filter(|levels| !levels.is_empty()) {
                 let current = selected.get("effort").unwrap_or(&self.effort);
@@ -883,15 +996,7 @@ impl State {
                     choices,
                 ));
             }
-            let current = selected
-                .get("speed")
-                .or(Some(&self.speed).filter(|speed| !speed.is_empty()))
-                .map(String::as_str)
-                .unwrap_or(if self.initialize["fast_mode_state"] == "on" {
-                    "fast"
-                } else {
-                    "standard"
-                });
+            let current = self.effective_speed(current_model, selected);
             if model.is_some_and(|model| model["supportsFastMode"] == true)
                 && (current == "fast" || self.fast_mode_possible())
             {
@@ -1352,6 +1457,41 @@ fn fast(speed: &str) -> Result<bool> {
         "standard" => Ok(false),
         _ => Err(bad_request("Unknown Claude speed")),
     }
+}
+
+/// Native fast-mode opt-in is enabled only when Claude's merged `effective` settings have
+/// `fastMode: true`, `fastModePerSessionOptIn` is not `true`, and `userSettings` or
+/// `policySettings` explicitly enabled `fastMode: true` (so an untrusted repo cannot opt in,
+/// while any project/local/managed `fastMode: false` still disables it).
+fn native_fast_mode_enabled_from_settings(settings: &Value) -> bool {
+    let Some(effective) = settings.get("effective").and_then(Value::as_object) else {
+        return false;
+    };
+    if effective.get("fastMode").and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    if effective
+        .get("fastModePerSessionOptIn")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return false;
+    }
+    settings
+        .get("sources")
+        .and_then(Value::as_array)
+        .is_some_and(|sources| {
+            sources.iter().any(|entry| {
+                matches!(
+                    entry.get("source").and_then(Value::as_str),
+                    Some("userSettings" | "policySettings")
+                ) && entry
+                    .get("settings")
+                    .and_then(|s| s.get("fastMode"))
+                    .and_then(Value::as_bool)
+                    == Some(true)
+            })
+        })
 }
 
 fn named(value: &str, name: &str) -> ConfigChoice {

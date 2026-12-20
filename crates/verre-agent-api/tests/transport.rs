@@ -21,6 +21,19 @@ fn main() {
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
         Some("fixture-echo") => echo(args.collect()),
+        Some("fixture-env-parent") => runtime().block_on(async {
+            let mut spec = fixture("fixture-echo");
+            spec.env
+                .insert("VERRE_TEST_OVERRIDE".into(), "override value".into());
+            spec.env_remove.insert("VERRE_TEST_SCRUB".into());
+            spec.env_remove.insert("VERRE_TEST_MIXEDCASE".into());
+            spec.env_remove.insert("VERRE_TEST_REOVERRIDE".into());
+            spec.env
+                .insert("VERRE_TEST_REOVERRIDE".into(), "child value".into());
+            let (process, mut stdout) = Process::spawn(spec, Arc::default()).unwrap();
+            emit(line(&mut stdout).await);
+            assert!(process.stop().await.unwrap().success());
+        }),
         Some("fixture-rpc") => rpc(args.next().unwrap() == "v2"),
         Some("fixture-tree" | "fixture-detached-tree") => {
             let detached = env::args().nth(1).as_deref() == Some("fixture-detached-tree");
@@ -58,7 +71,8 @@ fn main() {
         _ => runtime().block_on(async {
             tokio::time::timeout(Duration::from_secs(25), async {
                 round_trip().await;
-                println!("line round-trip and wire log ... ok");
+                env_removal_and_override().await;
+                println!("line round-trip, env removal and wire log ... ok");
                 json_rpc(Version::V2).await;
                 json_rpc(Version::Bare).await;
                 println!("JSON-RPC with and without version field ... ok");
@@ -115,6 +129,9 @@ fn echo(args: Vec<String>) {
     emit(json!({
         "args": args,
         "env": env::var("VERRE_TEST_OVERRIDE").unwrap(),
+        "scrub": env::var("VERRE_TEST_SCRUB").ok(),
+        "scrubMixed": env::var("Verre_Test_MixedCase").ok(),
+        "reoverride": env::var("VERRE_TEST_REOVERRIDE").ok(),
         "cwd": env::current_dir().unwrap(),
     }));
     eprintln!("fixture stderr");
@@ -122,6 +139,26 @@ fn echo(args: Vec<String>) {
         emit(line.unwrap());
     }
     emit("stdin closed");
+}
+
+async fn env_removal_and_override() {
+    let output = Command::new(env::current_exe().unwrap())
+        .arg("fixture-env-parent")
+        .env("VERRE_TEST_SCRUB", "parent value")
+        .env("Verre_Test_MixedCase", "parent mixed")
+        .env("VERRE_TEST_REOVERRIDE", "parent value")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let line = String::from_utf8(output.stdout).unwrap();
+    let startup: Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(startup["scrub"], Value::Null);
+    if cfg!(windows) {
+        assert_eq!(startup["scrubMixed"], Value::Null);
+    } else {
+        assert_eq!(startup["scrubMixed"], "parent mixed");
+    }
+    assert_eq!(startup["reoverride"], "child value");
 }
 
 fn background_fixture() {

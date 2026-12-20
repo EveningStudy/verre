@@ -55,8 +55,11 @@ pub(super) fn spawn(
         return Err(io::Error::last_os_error());
     }
     let mut command = Command::new(spec.program);
+    command.args(spec.args);
+    for key in spec.env_remove {
+        command.env_remove(key);
+    }
     command
-        .args(spec.args)
         .envs(spec.env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

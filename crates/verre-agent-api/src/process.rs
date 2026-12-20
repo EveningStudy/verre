@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     ffi::OsString,
     future::Future,
     io,
@@ -38,6 +38,8 @@ pub struct SpawnSpec {
     pub cwd: Option<PathBuf>,
     /// The agent inherits the environment with these overrides. Values are masked in the log.
     pub env: BTreeMap<OsString, OsString>,
+    /// Inherited environment variables removed before `env` overrides are applied.
+    pub env_remove: BTreeSet<OsString>,
 }
 
 impl SpawnSpec {
@@ -47,6 +49,7 @@ impl SpawnSpec {
             args: Vec::new(),
             cwd: None,
             env: BTreeMap::new(),
+            env_remove: BTreeSet::new(),
         }
     }
 }
@@ -76,17 +79,21 @@ impl Process {
     /// Launches a native executable. The caller must be on a Tokio runtime.
     /// Consume stdout concurrently, or drop its receiver to drain it to the log alone.
     pub fn spawn(spec: SpawnSpec, log: Arc<WireLog>) -> io::Result<(Self, Stdout)> {
-        log.record(
-            RawDirection::Spawn,
-            json!({
-                "program": spec.program.as_os_str().to_string_lossy(),
-                "args": spec.args.iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>(),
-                "cwd": spec.cwd.as_ref().map(|cwd| cwd.as_os_str().to_string_lossy()),
-                "env": spec.env.keys().map(|key| (key.to_string_lossy(), "<redacted>"))
-                    .collect::<BTreeMap<_, _>>(),
-            })
-            .to_string(),
-        );
+        let mut spawn_log = json!({
+            "program": spec.program.as_os_str().to_string_lossy(),
+            "args": spec.args.iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>(),
+            "cwd": spec.cwd.as_ref().map(|cwd| cwd.as_os_str().to_string_lossy()),
+            "env": spec.env.keys().map(|key| (key.to_string_lossy(), "<redacted>"))
+                .collect::<BTreeMap<_, _>>(),
+        });
+        if !spec.env_remove.is_empty() {
+            spawn_log["envRemoved"] = json!(spec
+                .env_remove
+                .iter()
+                .map(|key| key.to_string_lossy())
+                .collect::<Vec<_>>());
+        }
+        log.record(RawDirection::Spawn, spawn_log.to_string());
         let child = platform::spawn(spec)?;
         let tree = Arc::new(child.tree);
         let (stdin, writes) = mpsc::channel(32);

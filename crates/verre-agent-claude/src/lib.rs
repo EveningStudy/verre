@@ -22,6 +22,7 @@ use verre_proto::{
 
 mod events;
 mod history;
+mod process_env;
 mod session;
 
 use session::{ClaudeSession, LaunchMode};
@@ -97,22 +98,44 @@ impl ClaudeAgent {
         found
     }
 
-    fn custom_endpoint(&self) -> bool {
-        let key = "ANTHROPIC_BASE_URL";
-        let base_url = self
+    fn anthropic_base_url(&self) -> Option<String> {
+        const KEY: &str = "ANTHROPIC_BASE_URL";
+        if let Some(value) = self
             .spec
             .as_ref()
-            .and_then(|spec| {
-                spec.env.iter().find_map(|(name, value)| {
-                    (name == OsStr::new(key)
-                        || (cfg!(windows) && name.to_string_lossy().eq_ignore_ascii_case(key)))
-                    .then(|| value.clone())
-                })
-            })
-            .or_else(|| env::var_os(key));
-        base_url
+            .and_then(|spec| process_env::get_env_value(&spec.env, KEY))
+            .and_then(OsStr::to_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            return Some(value.to_owned());
+        }
+        let config_dir = self
+            .spec
+            .as_ref()
+            .and_then(|spec| process_env::resolve_config_dir(spec, &self.projects))
+            .or_else(|| {
+                let fallback = SpawnSpec::new("claude");
+                process_env::resolve_config_dir(&fallback, &self.projects)
+            });
+        let settings = process_env::read_native_settings(config_dir.as_deref());
+        if let Some(value) = process_env::get_settings_env(&settings.env, KEY)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            return Some(value.to_owned());
+        }
+        env::var_os(KEY)
             .as_deref()
             .and_then(OsStr::to_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    }
+
+    fn custom_endpoint(&self) -> bool {
+        self.anthropic_base_url()
+            .as_deref()
             .and_then(|url| gateway_origin(url, &["api.anthropic.com"]))
             .is_some()
     }
@@ -125,8 +148,15 @@ impl ClaudeAgent {
         choices: BTreeMap<String, String>,
         sink: EventSink,
     ) -> Result<Arc<ClaudeSession>> {
-        let session =
-            ClaudeSession::launch(self.spawn_spec()?.clone(), id, cwd, mode, choices, sink)?;
+        let session = ClaudeSession::launch(
+            self.spawn_spec()?.clone(),
+            &self.projects,
+            id,
+            cwd,
+            mode,
+            choices,
+            sink,
+        )?;
         {
             let mut sessions = self.sessions.lock().unwrap();
             sessions.retain(|session| session.strong_count() > 0);
@@ -184,13 +214,14 @@ impl ClaudeAgent {
         }
         let session = ClaudeSession::launch(
             spec,
+            &self.projects,
             uuid()?,
             cwd.map(Path::to_path_buf),
             LaunchMode::New,
             BTreeMap::new(),
             sink,
         )?;
-        if let Err(error) = session.initialize().await {
+        if let Err(error) = session.initialize_probe().await {
             session.detach().await;
             return Err(error);
         }
@@ -207,18 +238,7 @@ impl Agent for ClaudeAgent {
     }
 
     fn snapshot(&self) -> Option<AgentInfo> {
-        let key = "ANTHROPIC_BASE_URL";
-        let base_url = self
-            .spec
-            .as_ref()
-            .and_then(|spec| {
-                spec.env.iter().find_map(|(name, value)| {
-                    (name == OsStr::new(key)
-                        || (cfg!(windows) && name.to_string_lossy().eq_ignore_ascii_case(key)))
-                    .then(|| value.clone())
-                })
-            })
-            .or_else(|| env::var_os(key));
+        let base_url = self.anthropic_base_url();
         let installed = self
             .spec
             .as_ref()
@@ -233,7 +253,7 @@ impl Agent for ClaudeAgent {
                 .as_ref()
                 .map(|spec| spec.program.display().to_string()),
             version: None,
-            auth: account_info(None, base_url.as_deref().and_then(OsStr::to_str), false),
+            auth: account_info(None, base_url.as_deref(), false),
             capabilities: AgentCapabilities {
                 image_input: true,
                 mid_turn_input: true,
@@ -265,18 +285,7 @@ impl Agent for ClaudeAgent {
         let account = reply.and_then(|reply| reply.get("account"));
         let error = probe.as_ref().err();
         let auth_required = error.is_some_and(|error| error.code == ErrorCode::AuthRequired);
-        let key = "ANTHROPIC_BASE_URL";
-        let base_url = self
-            .spec
-            .as_ref()
-            .and_then(|spec| {
-                spec.env.iter().find_map(|(name, value)| {
-                    (name == OsStr::new(key)
-                        || (cfg!(windows) && name.to_string_lossy().eq_ignore_ascii_case(key)))
-                    .then(|| value.clone())
-                })
-            })
-            .or_else(|| env::var_os(key));
+        let base_url = self.anthropic_base_url();
         AgentInfo {
             id: self.id().into(),
             name: "Claude Code".into(),
@@ -290,11 +299,7 @@ impl Agent for ClaudeAgent {
                 .as_ref()
                 .map(|spec| spec.program.display().to_string()),
             version: reply_version(reply),
-            auth: account_info(
-                account,
-                base_url.as_deref().and_then(OsStr::to_str),
-                auth_required,
-            ),
+            auth: account_info(account, base_url.as_deref(), auth_required),
             capabilities: AgentCapabilities {
                 image_input: true,
                 mid_turn_input: true,
@@ -511,6 +516,7 @@ impl Agent for ClaudeAgent {
         .into_iter()
         .map(Into::into)
         .collect();
+        process_env::prepare_spawn_env(&mut spec, &self.projects, false);
         let (process, mut stdout) =
             Process::spawn(spec, Arc::new(WireLog::new(0))).map_err(|error| {
                 AgentError::new(
@@ -585,10 +591,19 @@ impl Agent for ClaudeAgent {
             })
             .flatten();
         let strict_mcp = !has_managed_mcp_config();
-        let first = run_claude_title(&base, &request, model.as_deref(), strict_mcp).await;
+        let first = run_claude_title(
+            &base,
+            &self.projects,
+            &request,
+            model.as_deref(),
+            strict_mcp,
+        )
+        .await;
         match first {
             Ok(title) => Ok(title),
-            Err(_) if model.is_some() => run_claude_title(&base, &request, None, strict_mcp).await,
+            Err(_) if model.is_some() => {
+                run_claude_title(&base, &self.projects, &request, None, strict_mcp).await
+            }
             Err(error) => Err(error),
         }
     }
@@ -637,6 +652,7 @@ fn has_managed_mcp_config() -> bool {
 
 async fn run_claude_title(
     base: &SpawnSpec,
+    projects: &Path,
     prompt: &str,
     model: Option<&str>,
     strict_mcp: bool,
@@ -667,7 +683,9 @@ async fn run_claude_title(
         .collect(),
         cwd: Some(dir.path().to_path_buf()),
         env: base.env.clone(),
+        env_remove: base.env_remove.clone(),
     };
+    process_env::prepare_spawn_env(&mut spec, projects, false);
     spec.args.push("--settings".into());
     spec.args.push(settings_path.as_os_str().to_os_string());
     if strict_mcp {

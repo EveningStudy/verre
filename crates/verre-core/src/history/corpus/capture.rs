@@ -252,6 +252,7 @@ fn capture_claude(
             }
         }
         let (label, thread_source, internal) = match origin.as_deref() {
+            Some("verre") => ("Verre entrypoint", "verre", false),
             Some("sdk-cli") if origins.contains(&key) => ("Verre sdk-cli", "verre", false),
             Some("sdk-cli") => ("native sdk-cli", "exec", true),
             Some("claude-desktop") if tools_after && derived_after => {
