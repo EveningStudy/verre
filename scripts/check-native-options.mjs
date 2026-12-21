@@ -55,6 +55,7 @@ const CODEX_REQUEST_FIELDS = {
   historyMode: "unused",
   initialTurnsPage: "verre",
   input: "verre",
+  isolatedDynamicTools: "never: replaces the user's instructions, MCP and tools with host tools",
   mockExperimentalField: "unused: test only",
   model: "option",
   modelProvider: "unused: the provider comes from the Codex config",

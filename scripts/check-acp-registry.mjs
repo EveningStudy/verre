@@ -27,12 +27,7 @@ const UPSTREAM_MAP = {
   goose: { registryId: "goose" },
   cline: { registryId: "cline", expectedPackage: "cline" },
   kimi: { registryId: "kimi-code", expectedPackage: "@moonshot-ai/kimi-code" },
-  "qwen-code": {
-    registryId: "qwen-code",
-    expectedPackage: "@qwen-code/qwen-code",
-    // Upstream registry passes `--experimental-skills`; Verre passes only `--acp` (Rule #1 zero injection).
-    expectedUpstreamArgs: ["--acp", "--experimental-skills"],
-  },
+  "qwen-code": { registryId: "qwen-code", expectedPackage: "@qwen-code/qwen-code" },
   droid: { registryId: "factory-droid", expectedPackage: "droid" },
   amp: { registryId: "amp-acp" },
   auggie: { registryId: "auggie", expectedPackage: "@augmentcode/auggie" },
