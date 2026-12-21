@@ -19,7 +19,6 @@ import {
   PinOffIcon,
   ScrollTextIcon,
   SquareArrowOutUpRightIcon,
-  SquarePenIcon,
   SquareTerminalIcon,
   UnplugIcon,
 } from "lucide-react";
@@ -27,7 +26,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ContentBlock, ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { basename, tildePath } from "~/lib/format";
-import { copyThreadAsMarkdown, exportThreadAsMarkdown } from "~/lib/exportThread";
+import { exportThreadAsMarkdown } from "~/lib/exportThread";
 import { formatShortcut, useBinding } from "~/lib/keyboard";
 import { cn, copyText } from "~/lib/utils";
 import { type OpenThread, actions, canAskSide, useIsLocalDesktop, useStore } from "~/state/store";
@@ -39,7 +38,7 @@ import { useEditedFiles } from "../drawer/ChangesPanel";
 import { RightDrawer } from "../RightDrawer";
 import { MobileSidebarButton } from "../Shell";
 import { isQuickChatFolder, isScratchOrTempPath } from "../sidebar/Sidebar";
-import { ThreadDeleteMenuItem, ThreadResumeMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
+import { ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, Tip } from "../ui/overlay";
 import { Badge, Spinner } from "../ui/primitives";
@@ -487,12 +486,6 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
               {summary.archived ? <ArchiveRestoreIcon /> : <ArchiveIcon />}
               {summary.archived ? t("thread.unarchive") : t("thread.archive")}
             </MenuItem>
-            {cwd && !quickChat ? (
-              <MenuItem onClick={() => actions.navigate({ view: "new", projectPath: cwd, agentId: null })}>
-                <SquarePenIcon />
-                <span className="min-w-0 truncate">{t("sidebar.newThreadIn", { name: projectLabel ?? basename(cwd) })}</span>
-              </MenuItem>
-            ) : null}
             <ThreadResumeMenuItem thread={summary} cwd={cwd} />
             {agent?.capabilities.fork.whole && summary.resumable ? (
               <MenuItem disabled={!idle} onClick={() => void actions.forkThread(threadId)}>
@@ -514,16 +507,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
             <MenuSeparator />
             {thread && thread.items.length > 0 ? (
               <>
-                <MenuItem
-                  onClick={() => {
-                    void copyThreadAsMarkdown(summary, agent?.name ?? summary.agentId)
-                      .then((ok) => ok && toast.success(t("common.copied")))
-                      .catch((error) => toast.error(errorMessage(error)));
-                  }}
-                >
-                  <CopyIcon />
-                  {t("thread.copyMarkdown")}
-                </MenuItem>
+                <ThreadCopyMarkdownMenuItem thread={summary} />
                 <MenuItem
                   onClick={() => {
                     void exportThreadAsMarkdown(summary, agent?.name ?? summary.agentId).catch((error) => toast.error(errorMessage(error)));

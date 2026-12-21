@@ -27,7 +27,8 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
 import type { SearchHit, ThreadSummary } from "~/api/types";
 import { ensureLocale, loadedTranslations, useT } from "~/i18n";
-import { copyThreadAsMarkdown, exportThreadAsMarkdown } from "~/lib/exportThread";
+import { exportThreadAsMarkdown } from "~/lib/exportThread";
+import { copyThreadMarkdown } from "./ThreadMenuActions";
 import { relativeTime, samePath } from "~/lib/format";
 import { binding, formatShortcut } from "~/lib/keyboard";
 import { cn } from "~/lib/utils";
@@ -345,9 +346,7 @@ export function CommandPalette() {
                     keywords: "copy markdown transcript conversation 复制 对话 导出",
                     run: () => {
                       close();
-                      void copyThreadAsMarkdown(activeSummary, activeAgent?.name ?? activeSummary.agentId)
-                        .then((ok) => ok && toast.success(t("common.copied")))
-                        .catch((error) => toast.error(errorMessage(error)));
+                      copyThreadMarkdown(activeSummary, activeAgent?.name ?? activeSummary.agentId, t);
                     },
                   },
                   {

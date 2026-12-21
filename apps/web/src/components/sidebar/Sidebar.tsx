@@ -47,7 +47,7 @@ import { FolderBrowser } from "../FolderBrowser";
 import { useNow } from "../hooks";
 import { ProjectMonogram } from "../ProjectMonogram";
 import { RenameDialog } from "../RenameDialog";
-import { ThreadDeleteMenuItem, ThreadResumeMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
+import { ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
 import { Button } from "../ui/button";
 import {
   ContextMenu,
@@ -184,12 +184,9 @@ function copy(text: string, t: ReturnType<typeof useT>) {
 function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
   const t = useT();
   const local = useIsLocalDesktop();
-  const app = useStore((s) => s.app);
   const rename = useContext(RenameContext);
   const remove = useContext(DeleteContext);
   const cwd = thread.cwd?.trim() ? thread.cwd : null;
-  const projects = useStore((s) => s.projects);
-  const quick = isQuickChatFolder(cwd, projects, app);
   const failureId = hasUnseenFailure(thread) ? thread.unseenFailureId : null;
   return (
     <>
@@ -211,25 +208,18 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
         {thread.archived ? <ArchiveRestoreIcon /> : <ArchiveIcon />}
         {thread.archived ? t("thread.unarchive") : t("thread.archive")}
       </MenuItem>
-      {cwd && (!quick || local) ? (
+      {cwd && local ? (
         <>
           <MenuSeparator />
-          {!quick ? (
-            <MenuItem onClick={() => actions.navigate({ view: "new", projectPath: cwd, agentId: thread.agentId })}>
-              <SquarePenIcon />
-              <span className="min-w-0 truncate">{t("sidebar.newThreadIn", { name: basename(cwd) })}</span>
-            </MenuItem>
-          ) : null}
-          {local ? (
-            <MenuItem onClick={() => void actions.openExternal(cwd, "folder")}>
-              <FolderOpenIcon />
-              {t("open.folder")}
-            </MenuItem>
-          ) : null}
-          {local ? <ThreadResumeMenuItem thread={thread} cwd={cwd} /> : null}
+          <MenuItem onClick={() => void actions.openExternal(cwd, "folder")}>
+            <FolderOpenIcon />
+            {t("open.folder")}
+          </MenuItem>
+          <ThreadResumeMenuItem thread={thread} cwd={cwd} />
         </>
       ) : null}
       <MenuSeparator />
+      <ThreadCopyMarkdownMenuItem thread={thread} />
       <MenuItem onClick={() => copy(thread.nativeId, t)}>
         <CopyIcon />
         {t("thread.copyId")}
