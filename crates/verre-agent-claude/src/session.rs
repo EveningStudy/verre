@@ -379,6 +379,8 @@ impl ClaudeSession {
                 "account": {
                     "subscriptionType": state.initialize["account"]["subscriptionType"],
                     "apiProvider": state.initialize["account"]["apiProvider"],
+                    "tokenSource": state.initialize["account"]["tokenSource"],
+                    "apiKeySource": state.initialize["account"]["apiKeySource"],
                 },
             }),
             AgentOptions {
@@ -537,12 +539,7 @@ impl ClaudeSession {
                         events.push(SessionEvent::Status(state.status()));
                     }
                 }
-                Some("assistant" | "user") => {
-                    state.match_prompt(row);
-                    state
-                        .timeline
-                        .message(row, string(row, "parent_tool_use_id"), &mut events);
-                }
+                Some("assistant" | "user") => state.message(row, &mut events),
                 Some("stream_event") => {
                     state.match_prompt(row);
                     state.timeline.stream(row, &mut events);
@@ -870,6 +867,15 @@ impl State {
         }
     }
 
+    fn message(&mut self, row: &Value, events: &mut Vec<SessionEvent>) {
+        self.match_prompt(row);
+        self.timeline
+            .message(row, string(row, "parent_tool_use_id"), events);
+        if row["error"] == "authentication_failed" {
+            events.push(SessionEvent::AuthRequired);
+        }
+    }
+
     fn match_prompt(&mut self, row: &Value) {
         if !row["parent_tool_use_id"].is_null() {
             return;
@@ -1158,7 +1164,6 @@ impl State {
     }
 
     fn result(&mut self, row: &Value, events: &mut Vec<SessionEvent>) {
-        let confirmed = !self.prompts.is_empty() && row["subtype"] == "success";
         if let Some(state) = row.get("fast_mode_state").filter(|state| state.is_string()) {
             let fast_before = self.fast_mode_report();
             self.initialize["fast_mode_state"] = state.clone();
@@ -1171,6 +1176,7 @@ impl State {
         self.cancel_permissions(events);
         let error = row["is_error"] == true
             || string(row, "subtype").is_some_and(|kind| kind.starts_with("error"));
+        let shown_error = self.timeline.take_api_error();
         let interrupted = self.timeline.take_interrupted();
         let cancelled = std::mem::take(&mut self.interrupted)
             || interrupted
@@ -1185,6 +1191,9 @@ impl State {
                 _ => StopReason::EndTurn,
             }
         };
+        let confirmed = !self.prompts.is_empty()
+            && row["subtype"] == "success"
+            && !matches!(reason, StopReason::Error | StopReason::Cancelled);
         let usage_this_turn = row["usage"].as_object().map(|_| token_usage(&row["usage"]));
         let total = row["modelUsage"]
             .as_object()
@@ -1239,15 +1248,17 @@ impl State {
             } else {
                 errors.join("\n")
             };
-            events.push(SessionEvent::Item(self.timeline.draft(
-                format!("error:{id}"),
-                None,
-                ItemKind::Notice {
-                    level: NoticeLevel::Error,
-                    text,
-                    detail: None,
-                },
-            )));
+            if shown_error.as_deref().map(str::trim) != Some(text.trim()) {
+                events.push(SessionEvent::Item(self.timeline.draft(
+                    format!("error:{id}"),
+                    None,
+                    ItemKind::Notice {
+                        level: NoticeLevel::Error,
+                        text,
+                        detail: None,
+                    },
+                )));
+            }
         }
         let turn = assistant_uuid
             .as_deref()
@@ -1660,6 +1671,64 @@ mod tests {
         assert!(!fast("standard").unwrap());
         assert!(fast("max").is_err());
     }
+    #[test]
+    fn a_failed_sign_in_asks_for_sign_in_and_shows_its_error_once() {
+        let failure = "Failed to authenticate: this login reached its time limit.";
+        let mut state = State::default();
+        state.prompts.push_back("prompt".into());
+        state.timeline.turn = Some("prompt".into());
+        let mut events = Vec::new();
+        state.message(
+            &serde_json::json!({
+                "type": "assistant", "uuid": "synthetic", "parent_tool_use_id": null,
+                "error": "authentication_failed", "is_api_error_message": true,
+                "api_error_params": {"login_expired": true},
+                "message": {"id": "message", "model": "<synthetic>",
+                    "content": [{"type": "text", "text": failure}]}
+            }),
+            &mut events,
+        );
+        state.result(
+            &serde_json::json!({"type": "result", "subtype": "success", "is_error": true,
+                "stop_reason": "stop_sequence", "result": failure, "uuid": "result"}),
+            &mut events,
+        );
+        assert!(events.contains(&SessionEvent::AuthRequired));
+        let kinds: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::Item(item) => Some(&item.kind),
+                _ => None,
+            })
+            .collect();
+        assert!(matches!(
+            kinds.as_slice(),
+            [
+                ItemKind::Notice { level: NoticeLevel::Error, text, .. },
+                ItemKind::TurnEnd { stop_reason: StopReason::Error, .. },
+            ] if text == failure
+        ));
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, SessionEvent::TurnConfirmed { .. })));
+    }
+
+    #[test]
+    fn a_failed_turn_without_an_api_error_message_still_shows_its_error() {
+        let mut state = State::default();
+        state.prompts.push_back("prompt".into());
+        let mut events = Vec::new();
+        state.result(
+            &serde_json::json!({"type": "result", "subtype": "error_during_execution",
+                "is_error": true, "errors": ["Tool crashed"], "uuid": "result"}),
+            &mut events,
+        );
+        assert!(events.iter().any(|event| matches!(event,
+            SessionEvent::Item(ItemDraft { kind: ItemKind::Notice { text, .. }, .. })
+            if text == "Tool crashed")));
+        assert!(!events.contains(&SessionEvent::AuthRequired));
+    }
+
     #[test]
     fn unusable_rate_reports_each_window_shape_once() {
         let mut state = State::default();

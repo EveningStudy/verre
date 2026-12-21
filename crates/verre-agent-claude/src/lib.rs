@@ -840,10 +840,14 @@ fn account_info(account: Option<&Value>, base_url: Option<&str>, auth_required: 
             .to_owned()
         })
         .or_else(|| endpoint.as_ref().map(|_| "custom".into()));
+    let signed_out = account["tokenSource"] == "none"
+        && string(account, "apiKeySource").is_none_or(|source| source == "none");
     let state = if auth_required {
         AuthState::Required
     } else if label.is_some() || provider.is_some() {
         AuthState::Ok
+    } else if signed_out {
+        AuthState::Required
     } else {
         AuthState::Unknown
     };
@@ -909,6 +913,46 @@ fn subscription_provider_and_gateway_are_independent() {
     assert_eq!(
         account_info(None, Some(gateway), true).state,
         AuthState::Required
+    );
+}
+
+#[test]
+fn only_an_account_with_no_token_and_no_key_needs_sign_in() {
+    use serde_json::json;
+    let state = |account: Value, base_url: Option<&str>| {
+        account_info(Some(&account), base_url, false).state
+    };
+    let signed_out = json!({"tokenSource": "none", "apiProvider": "firstParty"});
+    assert_eq!(state(signed_out.clone(), None), AuthState::Required);
+    assert_eq!(
+        state(signed_out, Some("https://gateway.example")),
+        AuthState::Ok
+    );
+    assert_eq!(
+        state(
+            json!({"tokenSource": "none", "apiKeySource": "none", "apiProvider": "firstParty"}),
+            None
+        ),
+        AuthState::Required
+    );
+    for signed_in in [
+        json!({"subscriptionType": "pro", "apiProvider": "firstParty"}),
+        json!({"tokenSource": "none", "apiKeySource": "ANTHROPIC_API_KEY", "apiProvider": "firstParty"}),
+        json!({"tokenSource": "none", "apiKeySource": "apiKeyHelper"}),
+        json!({"tokenSource": "ANTHROPIC_AUTH_TOKEN", "apiProvider": "firstParty"}),
+        json!({"tokenSource": "CLAUDE_CODE_OAUTH_TOKEN", "apiProvider": "firstParty"}),
+        json!({"apiProvider": "bedrock"}),
+        json!({"tokenSource": "none", "apiProvider": "gateway"}),
+    ] {
+        assert_ne!(
+            state(signed_in.clone(), None),
+            AuthState::Required,
+            "{signed_in}"
+        );
+    }
+    assert_eq!(
+        state(json!({"apiProvider": "firstParty"}), None),
+        AuthState::Unknown
     );
 }
 fn reply_version(reply: Option<&Value>) -> Option<String> {

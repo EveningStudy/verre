@@ -1383,6 +1383,24 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_api_error_reads_as_one_failed_turn() {
+        let transcript = read_fixture(
+            r#"{"type":"user","uuid":"prompt","message":{"content":"Hi"}}
+{"type":"assistant","uuid":"synthetic","error":"authentication_failed","isApiErrorMessage":true,"message":{"id":"message","model":"<synthetic>","content":[{"type":"text","text":"Failed to authenticate"}]}}
+"#,
+        );
+        let kinds: Vec<_> = transcript.items.iter().map(|item| &item.kind).collect();
+        assert!(matches!(
+            kinds.as_slice(),
+            [
+                ItemKind::UserMessage { .. },
+                ItemKind::Notice { level: NoticeLevel::Error, text, .. },
+                ItemKind::TurnEnd { stop_reason: StopReason::Error, .. },
+            ] if text == "Failed to authenticate"
+        ));
+    }
+
+    #[test]
     fn uses_recorded_window_and_leaves_unknown_model_capacity_empty() {
         let rows = r#"{"type":"assistant","message":{"model":"provider/custom","usage":{"input_tokens":10,"output_tokens":2}}}
 "#;

@@ -585,7 +585,7 @@ function ThreadComposer({ thread }: { thread: OpenThread }) {
     () => (sideQuestion ? [...thread.commands, { name: "btw", description: t("side.command"), inputHint: null }] : thread.commands),
     [sideQuestion, thread.commands, t],
   );
-  const needsSignIn = agent && (signIn || agent.auth.state === "required") && agent.auth.methods.length > 0;
+  const needsSignIn = agent && (signIn || agent.auth.state === "required");
   const realProjectCwd =
     summary.cwd && !isScratchOrTempPath(summary.cwd) && !isQuickChatFolder(summary.cwd, projects, app) ? summary.cwd : null;
   return (

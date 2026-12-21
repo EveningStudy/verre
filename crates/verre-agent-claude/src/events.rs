@@ -26,6 +26,8 @@ pub(crate) struct Timeline {
     interrupted: bool,
     /// Background task ids and the calls that started them.
     tasks: HashMap<String, String>,
+    /// The API error Claude Code reported in place of this turn's answer.
+    api_error: Option<String>,
 }
 
 struct Call {
@@ -73,9 +75,14 @@ impl Timeline {
         std::mem::take(&mut self.interrupted)
     }
 
+    pub fn take_api_error(&mut self) -> Option<String> {
+        self.api_error.take()
+    }
+
     pub fn finish_history_turn(&mut self, events: &mut Vec<SessionEvent>) {
         let ts = self.last_assistant_ts;
         let interrupted = self.take_interrupted();
+        let failed = self.take_api_error().is_some();
         let uuid = self
             .take_last_assistant_uuid()
             .or_else(|| self.turn.clone().filter(|_| interrupted));
@@ -87,6 +94,8 @@ impl Timeline {
                 kind: ItemKind::TurnEnd {
                     stop_reason: if interrupted {
                         StopReason::Cancelled
+                    } else if failed {
+                        StopReason::Error
                     } else {
                         StopReason::EndTurn
                     },
@@ -137,6 +146,32 @@ impl Timeline {
                 self.last_assistant_ts = ts;
             }
             let message_id = string(message, "id").unwrap_or(id);
+            if api_error_message(row) {
+                let text = content
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|block| block["type"] == "text")
+                    .filter_map(|block| block["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !text.trim().is_empty() {
+                    let kind = ItemKind::Notice {
+                        level: NoticeLevel::Error,
+                        text: text.clone(),
+                        detail: None,
+                    };
+                    let draft = self.draft(format!("{message_id}:0"), ts, kind);
+                    self.emit(draft, parent, events);
+                }
+                if parent.is_none() {
+                    self.api_error = Some(text);
+                }
+                return;
+            }
+            if parent.is_none() {
+                self.api_error = None;
+            }
             let mut index = row["apiBlockIndex"]
                 .as_u64()
                 .map(|index| index as usize)
@@ -198,6 +233,7 @@ impl Timeline {
             } else {
                 self.take_last_assistant_uuid();
                 self.interrupted = false;
+                self.api_error = None;
             }
             self.turn = Some(id.into());
         }
@@ -731,6 +767,11 @@ impl Timeline {
         let (draft, parent) = (call.draft.clone(), call.parent.clone());
         self.emit(draft, parent.as_deref(), events);
     }
+}
+
+/// An answer Claude Code made up from a failed API call rather than one the model wrote.
+pub(crate) fn api_error_message(row: &Value) -> bool {
+    row["is_api_error_message"] == true || row["isApiErrorMessage"] == true
 }
 
 pub(crate) fn synthetic_user(row: &Value) -> bool {
