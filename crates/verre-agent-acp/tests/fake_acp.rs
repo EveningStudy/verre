@@ -28,7 +28,7 @@ fn main() {
     match env::args().nth(1).as_deref() {
         Some("--agent") => fake(env::args().nth(2).as_deref().unwrap_or_default()),
         Some("--version") => println!("fake-acp 1.0"),
-        Some("usage") if env::args().nth(2).as_deref() == Some("--json") => {
+        Some("--log-file") if env::args().skip(3).eq(["usage", "--json"]) => {
             #[cfg(windows)]
             assert_eq!(
                 env::var("AGY_CLI_DISABLE_AUTO_UPDATE").as_deref(),
