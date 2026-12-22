@@ -214,6 +214,9 @@ pub struct AppInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub index_error: Option<String>,
+    /// This copy of Verre can replace itself with a newer signed release, so `autoUpdate` works.
+    #[serde(default)]
+    pub self_update: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1381,6 +1384,14 @@ pub struct Settings {
     /// for a short title in an isolated side request and save it as the session's own name.
     /// Each title is one extra model request on the user's account, so it is off by default.
     pub auto_title: bool,
+    /// Installs new releases of Verre by itself while nobody is using it. Works only where
+    /// `AppInfo.selfUpdate` is true.
+    pub auto_update: bool,
+}
+
+#[test]
+fn automatic_updates_default_off() {
+    assert!(!serde_json::from_str::<Settings>("{}").unwrap().auto_update);
 }
 
 #[test]
@@ -1407,6 +1418,7 @@ impl Default for Settings {
             notifications: NotificationSettings::default(),
             voice: VoiceSettings::default(),
             auto_title: false,
+            auto_update: false,
         }
     }
 }

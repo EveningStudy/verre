@@ -105,6 +105,7 @@ impl Server {
         if core.home.read_state(|state| state.port != port) {
             core.home.change_state(|state| state.port = port)?;
         }
+        core.finish_restart();
         let (stop, stopping) = watch::channel(false);
         let state = Arc::new(HttpState {
             core,
@@ -171,6 +172,7 @@ impl Server {
         let sessions = tokio::spawn(core.clone().session_worker());
         let rate_limits = tokio::spawn(core.clone().rate_limits_worker());
         let push = tokio::spawn(core.clone().push_worker());
+        let updates = tokio::spawn(core.clone().update_worker());
         let serve_watch = tokio::spawn({
             let state = state.clone();
             async move { state.auth.watch_serve(&state).await }
@@ -198,10 +200,12 @@ impl Server {
         sessions.abort();
         rate_limits.abort();
         push.abort();
+        updates.abort();
         let _ = history.await;
         let _ = sessions.await;
         let _ = rate_limits.await;
         let _ = push.await;
+        let _ = updates.await;
         if tokio::time::timeout(Duration::from_secs(5), core.shutdown())
             .await
             .is_err()
@@ -612,6 +616,9 @@ async fn websocket(mut socket: WebSocket, state: Arc<HttpState>, host: RequestHo
                         let thread_id = request.params["threadId"].as_str().map(str::to_owned);
                         if request.method != "app.presence" {
                             state.core.heard_from(presence.id());
+                            if request.method != "app.ping" {
+                                state.core.presence.used();
+                            }
                         }
                         subscriptions_changed = request.method == "threads.close";
                         priority = is_priority_method(&request.method);

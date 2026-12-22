@@ -692,6 +692,7 @@ export class MockTransport implements Transport {
       builtinAgentIds: this.agents.map((agent) => agent.id),
       quickChatDirs: this.quickChatDirs(),
       remoteClient: this.remoteClient,
+      selfUpdate: true,
     }),
     "agents.list": () => ({ agents: this.agents }),
     "agents.refresh": () => {
@@ -1020,7 +1021,7 @@ export class MockTransport implements Transport {
     "app.installUpdate": () => ({ restarting: false, openedExternal: true }),
     "settings.get": () => this.settings,
     "settings.update": (params) => {
-      this.desktopOnly();
+      if (this.hostId === null && remoteParam !== "manage") this.desktopOnly();
       this.settings = mergePatch(this.settings, params.patch) as typeof this.settings;
       return this.settings;
     },

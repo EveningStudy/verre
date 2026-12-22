@@ -15,9 +15,18 @@ use crate::Core;
 /// network without the connection noticing. It no longer counts as on screen.
 const SILENT_AFTER: Duration = Duration::from_secs(75);
 
-#[derive(Default)]
 pub(crate) struct Presence {
     inner: Mutex<Inner>,
+    used_at: Mutex<Instant>,
+}
+
+impl Default for Presence {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::default(),
+            used_at: Mutex::new(Instant::now()),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -89,6 +98,9 @@ impl Presence {
         };
         client.visible = Some(visible);
         client.heard_at = now;
+        if visible {
+            *self.used_at.lock().unwrap() = now;
+        }
         let returned = visible && !before;
         if returned {
             inner.returned_at = Some(now);
@@ -111,6 +123,15 @@ impl Presence {
             inner.returned_at = Some(now);
         }
         returned
+    }
+
+    /// Someone asked for something, unlike a heartbeat that only shows the connection works.
+    pub(crate) fn used(&self) {
+        *self.used_at.lock().unwrap() = Instant::now();
+    }
+
+    pub(crate) fn unused_for(&self) -> Duration {
+        self.used_at.lock().unwrap().elapsed()
     }
 
     /// The threads a client follows, as its connection's subscriptions stand.

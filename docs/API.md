@@ -83,10 +83,10 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `push.status` | `Empty` | `PushStatus` | Web Push for the calling device. `available` only for paired devices on an HTTPS connection; includes the host's application server key. |
 | `push.subscribe` | `PushSubscribeParams` | `PushStatus` | Stores this device's browser push subscription and the notification text in its language. Only endpoints of the Apple, Google, Mozilla and Microsoft push services are accepted. A new endpoint receives one confirmation message. |
 | `push.unsubscribe` | `Empty` | `PushStatus` | Removes this device's subscription. Revoking the device removes it too. |
-| `app.checkUpdate` | `Empty` | `UpdateCheckResult` | Checks for newer Verre desktop releases (signed Tauri manifest or GitHub Releases). |
-| `app.installUpdate` | `UpdateInstallParams` | `UpdateInstallResult` | Desktop local client only. Fails with `background_work` if sessions or background work are active unless `force` is `true`. Installs a signed desktop update with `update.progress` events and restarts, or opens the release page. |
+| `app.checkUpdate` | `Empty` | `UpdateCheckResult` | Checks for a newer Verre release (the signed release feed, or GitHub Releases where this copy cannot replace itself). `canAutoInstall` is true only for clients allowed to call `app.installUpdate`. |
+| `app.installUpdate` | `UpdateInstallParams` | `UpdateInstallResult` | Local clients and HTTPS management devices. Fails with `background_work` if sessions or background work are active unless `force` is `true`. Downloads the signed release with `update.progress` events, checks again that nothing started meanwhile, installs it and restarts. Where this copy cannot replace itself (`AppInfo.selfUpdate` is false), a local client gets the release page opened and a remote one gets `bad_request`. |
 | `settings.get` | `Empty` | `Settings` | |
-| `settings.update` | `SettingsUpdateParams` | `Settings` | Local. HTTPS management devices may patch only agent enabled flags, notifications, idle release minutes and automatic titles. |
+| `settings.update` | `SettingsUpdateParams` | `Settings` | Local. HTTPS management devices may patch only agent enabled flags, notifications, idle release minutes, automatic titles and automatic updates. |
 | `prefs.get` | `Empty` | `Prefs` | UI preferences of the calling device, stored by the core so they survive a WebView without persistent storage. |
 | `prefs.set` | `Prefs` | `Empty` | |
 | `remote.status` | `Empty` | `RemoteStatus` | A remote client sees its own device. Only local clients see the pending pairing expiry and available private/VPN interfaces (`lanInterfaces`). |

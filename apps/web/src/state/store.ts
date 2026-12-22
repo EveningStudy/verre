@@ -26,7 +26,6 @@ import type {
   ThreadOpenResult,
   ThreadSummary,
   ThreadUsage,
-  UpdateCheckResult,
   VoiceStatus,
   WorktreesResult,
 } from "~/api/types";
@@ -54,6 +53,7 @@ import { checkShownHost, hostName, setHosts, shownHostAnswers, useHosts, watchHo
 import { completionCounts, hasUnseenFailure, isBusy, isExcludedCodexThread, needsThreadAttention, threadAttention, transitionKind } from "./threadState";
 import { forgetQuestionProgress } from "~/components/chat/questionProgress";
 import { errorMessage, toast } from "./toast";
+import { machineReady, updateProgressed } from "./updates";
 
 export { hasUnseenFailure, isExcludedCodexThread, needsThreadAttention, threadAttention };
 
@@ -207,11 +207,6 @@ interface State {
   worktrees: Record<string, WorktreesResult>;
   voice: VoiceStatus | null;
   voiceProgress: { stage: string; downloadedBytes: number; totalBytes: number; done: boolean; error: string | null } | null;
-  updateCheck: UpdateCheckResult | null;
-  updateChecking: boolean;
-  updateInstalling: boolean;
-  updateConfirm: string | null;
-  updateProgress: { stage: string; downloadedBytes: number; totalBytes: number | null; done: boolean; error: string | null } | null;
 }
 
 export function routeFromLocation(): Route {
@@ -446,11 +441,6 @@ export const useStore = create<State>(() => ({
   worktrees: {},
   voice: null,
   voiceProgress: null,
-  updateCheck: null,
-  updateChecking: false,
-  updateInstalling: false,
-  updateConfirm: null,
-  updateProgress: null,
 }));
 
 const set = useStore.setState;
@@ -715,11 +705,7 @@ function handleEvent(event: ServerEvent) {
       if (event.data.done) void actions.refreshVoice();
       break;
     case "update.progress":
-      set({
-        updateProgress: event.data,
-        updateInstalling: !event.data.done,
-      });
-      if (event.data.error) toast.error(event.data.error);
+      updateProgressed("device", event.data);
       break;
     case "index.progress":
       break;
@@ -1027,8 +1013,6 @@ async function syncLists(): Promise<boolean> {
 }
 
 let started = false;
-let updateCheckTimer: ReturnType<typeof setTimeout> | null = null;
-let updateCheckDone = false;
 let badgeClearedOnFocus = false;
 let lastBadgeKey: string | null = null;
 let indexErrorShown = false;
@@ -1075,8 +1059,12 @@ export function startSync() {
   if (hostId) connection(null).onStatus((status, { info }) => status === "open" && info && deviceReady(info));
   const api = client();
   api.onEvent(handleEvent);
+  if (hostId) {
+    connection(hostId).onEvent((event) => event.event === "update.progress" && updateProgressed("host", event.data));
+  }
   api.onStatus((status, { info, reconnected }) => {
     if (info && !hostId) deviceReady(info);
+    if (info && hostId) machineReady("host", info);
     if (status === "open") shownHostAnswers();
     else if (status === "closed") void checkShownHost();
     const drafts = info && !get().app ? restoreDrafts(info.remoteClient && !hostId) : undefined;
@@ -1171,6 +1159,7 @@ export function startSync() {
 /** The core serving the page has answered, whichever host the window shows. */
 function deviceReady(info: AppInfo) {
   set({ device: info });
+  machineReady("device", info);
   if (info.remoteClient) {
     if (hostId) {
       // A paired device controls the machine it is paired with, not that machine's own hosts.
@@ -1183,26 +1172,9 @@ function deviceReady(info: AppInfo) {
     if (hostId) {
       void connection(null).request("settings.get", {}).then((deviceSettings) => set({ deviceSettings })).catch(() => undefined);
     }
-    scheduleUpdateCheck();
   }
   lastBadgeKey = null;
   syncBadge();
-}
-
-function scheduleUpdateCheck() {
-  if (updateCheckDone || updateCheckTimer) return;
-  updateCheckTimer = setTimeout(() => {
-    updateCheckTimer = null;
-    if (connection(null).status() !== "open") return;
-    void actions.checkUpdate(true).then((result) => {
-      if (!result) return;
-      updateCheckDone = true;
-      if (result.available && result.latestVersion) {
-        const lang = resolvedLanguage(usePrefs.getState().language);
-        toast.info(translate(lang, "update.availableToast", { version: `v${result.latestVersion}` }));
-      }
-    });
-  }, 4500);
 }
 
 function applyHosts(hosts: SavedHost[]) {
@@ -2531,42 +2503,6 @@ export const actions = {
     } catch (error) {
       toast.error(errorMessage(error));
       return null;
-    }
-  },
-
-  async checkUpdate(silent = false): Promise<UpdateCheckResult | null> {
-    if (get().updateChecking) return get().updateCheck;
-    set({ updateChecking: true });
-    try {
-      const updateCheck = await client().request("app.checkUpdate", {});
-      set({ updateCheck, updateChecking: false });
-      return updateCheck;
-    } catch (error) {
-      set({ updateChecking: false });
-      if (!silent) toast.error(errorMessage(error));
-      return null;
-    }
-  },
-
-  dismissUpdateConfirm() {
-    set({ updateConfirm: null });
-  },
-
-  async installUpdate(force = false) {
-    if (get().updateInstalling) return;
-    set({ updateInstalling: true, updateProgress: null, updateConfirm: null });
-    try {
-      const result = await client().request("app.installUpdate", force ? { force } : {});
-      if (!result.restarting) {
-        set({ updateInstalling: false });
-      }
-    } catch (error) {
-      if (!force && error instanceof RpcFailure && error.code === "background_work") {
-        set({ updateInstalling: false, updateConfirm: error.message });
-      } else {
-        set({ updateInstalling: false });
-        toast.error(errorMessage(error));
-      }
     }
   },
 };

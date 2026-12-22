@@ -92,7 +92,7 @@ async fn run(cli: Cli) -> Result<()> {
             open,
             remote_url,
         } => {
-            let mut server = Server::bind(core, port).await?;
+            let mut server = Server::bind(core.clone(), port).await?;
             if let Some(origin) = remote_url {
                 server.enable_remote_proxy(&origin)?;
             }
@@ -103,8 +103,13 @@ async fn run(cli: Cli) -> Result<()> {
                     eprintln!("Could not open browser: {error}");
                 }
             }
-            server.serve(shutdown()).await?;
-            return Ok(());
+            #[cfg(target_os = "linux")]
+            return serve_and_update(core, server).await;
+            #[cfg(not(target_os = "linux"))]
+            {
+                server.serve(shutdown()).await?;
+                return Ok(());
+            }
         }
         Command::Pair { .. } => unreachable!("handled before opening the data folder"),
         Command::Agents => {
@@ -264,6 +269,45 @@ async fn links(core: &std::sync::Arc<Core>) -> Result<()> {
 
 fn field(value: &str) -> String {
     value.replace(['\t', '\n', '\r'], " ")
+}
+
+/// Serves until stopped, or until an update put a new binary in place and this process goes on
+/// as that one.
+#[cfg(target_os = "linux")]
+async fn serve_and_update(core: std::sync::Arc<Core>, server: Server) -> Result<()> {
+    use verre_core::self_update::SelfUpdater;
+
+    let updater = match SelfUpdater::new(&core, option_env!("VERRE_UPDATER_PUBKEY")) {
+        Ok(updater) => updater,
+        Err(error) => {
+            eprintln!("Built-in updates are off: {error}");
+            return Ok(server.serve(shutdown()).await?);
+        }
+    };
+    core.set_updater(updater.clone());
+    drop(core);
+    let (restart, restarting) = tokio::sync::oneshot::channel();
+    let serving = server.serve({
+        let updater = updater.clone();
+        async move {
+            tokio::select! {
+                () = shutdown() => {}
+                () = updater.restart_requested() => { let _ = restart.send(()); }
+            }
+        }
+    });
+    let stuck = async {
+        updater.restart_requested().await;
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+    };
+    tokio::select! {
+        served = serving => served?,
+        () = stuck => {}
+    }
+    if restarting.await.is_err() {
+        return Ok(());
+    }
+    Err(updater.restart(std::env::args_os().skip(1)).into())
 }
 
 async fn shutdown() {

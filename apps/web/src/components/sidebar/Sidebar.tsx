@@ -42,6 +42,7 @@ import { type SidebarScope, setSidebarGroupOpen, setSidebarScope, THREAD_SOURCES
 import { actions, compareActive, hasUnseenFailure, hiddenProjectKeys, isActiveRootThread, isCatalogStub, needsThreadAttention, threadAttention, useCanManageHost, useIsLocalDesktop, useRemoteDevice, useStore } from "~/state/store";
 import { HostSwitcher, useHasHosts } from "../HostSwitcher";
 import { errorMessage, toast } from "~/state/toast";
+import { offeredUpdate, useUpdates } from "~/state/updates";
 import { AgentIcon } from "../AgentIcon";
 import { UsageOverviewButton } from "../chat/RateLimits";
 import { DeleteThreadDialog } from "../DeleteThreadDialog";
@@ -991,8 +992,12 @@ export function SidebarContent() {
   const app = useStore((s) => s.app);
   const route = useStore((s) => s.route);
   const connection = useStore((s) => s.connection);
-  const updateCheck = useStore((s) => s.updateCheck);
-  const updateInstalling = useStore((s) => s.updateInstalling);
+  const update = useUpdates(offeredUpdate);
+  const updateLabel = !update
+    ? null
+    : update.installing
+      ? t("update.sidebarUpdating")
+      : t("update.sidebarPill", { version: `v${update.check?.latestVersion}` });
   const remoteDevice = useRemoteDevice();
   const hasHosts = useHasHosts();
   const threadsLoaded = useStore((s) => s.threadsLoaded);
@@ -1481,17 +1486,15 @@ export function SidebarContent() {
             </Tip>
             <UsageOverviewButton />
           </div>
-          {!remoteDevice && (updateInstalling || (updateCheck?.available && updateCheck.latestVersion)) ? (
+          {!remoteDevice && update ? (
             <button
               type="button"
               onClick={() => actions.navigate({ view: "settings", section: "about" })}
-              title={updateInstalling ? t("update.sidebarUpdating") : t("update.sidebarPill", { version: `v${updateCheck!.latestVersion}` })}
+              title={updateLabel ?? undefined}
               className="inline-flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-full border border-sidebar-border/80 bg-sidebar-row-hover/80 px-2.5 text-xs font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-row-active"
             >
-              {updateInstalling ? <Spinner className="size-3 shrink-0" /> : <ArrowUpCircleIcon className="size-3.5 shrink-0 text-primary" />}
-              <span className="min-w-0 truncate">
-                {updateInstalling ? t("update.sidebarUpdating") : t("update.sidebarPill", { version: `v${updateCheck!.latestVersion}` })}
-              </span>
+              {update.installing ? <Spinner className="size-3 shrink-0" /> : <ArrowUpCircleIcon className="size-3.5 shrink-0 text-primary" />}
+              <span className="min-w-0 truncate">{updateLabel}</span>
             </button>
           ) : null}
           {connection !== "open" ? (

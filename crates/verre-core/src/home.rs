@@ -62,6 +62,12 @@ pub(crate) struct State {
     /// The loopback port in use, so `verre pair` finds the running core.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    /// Set while an update restarts Verre.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restart: Option<crate::updater::Restart>,
+    /// The last version automatic updates tried to install.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_tried: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Deserialize, Serialize)]

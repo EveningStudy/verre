@@ -514,6 +514,11 @@ impl Auth {
             remote.external = external;
             remote.lan = lan_authority;
             remote.resume_error = None;
+            state
+                .core
+                .updates
+                .remote_on
+                .store(params.enabled, std::sync::atomic::Ordering::Release);
             self.changes.send_replace(());
         }
         // Clients of the methods that went away are already rejected; now stop serving them.
@@ -533,7 +538,8 @@ impl Auth {
         Ok(())
     }
 
-    /// Turns remote access back on the way it was when Verre last quit, if the user asked for that.
+    /// Turns remote access back on the way it was when Verre last quit, if the user asked for that
+    /// or an update restarted Verre while it was on.
     /// Tailscale or the network may still be coming up right after sign-in, so this retries briefly.
     pub(super) async fn resume(&self, state: &HttpState) {
         let mut failure = None;
@@ -546,7 +552,9 @@ impl Auth {
                 .core
                 .home
                 .read_state(|home| (home.remote.clone(), home.lan_address.clone()));
-            let Some(params) = params.filter(|_| state.core.home.settings().remote_resume) else {
+            let wanted =
+                state.core.home.settings().remote_resume || state.core.remote_on_before_update();
+            let Some(params) = params.filter(|_| wanted) else {
                 return;
             };
             if self.remote.read().unwrap().enabled() {

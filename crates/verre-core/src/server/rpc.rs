@@ -535,10 +535,12 @@ async fn call(
             core.set_badge(params);
             empty()
         }
-        "app.checkUpdate" => output(core.check_update(client.remote()).await?),
+        "app.checkUpdate" => output(core.check_update(client.manages_host(&core.home)).await?),
         "app.installUpdate" => {
-            client.desktop()?;
-            output(core.install_update(parse(params)?).await?)
+            if !client.manages_host(&core.home) {
+                client.desktop()?;
+            }
+            output(core.install_update(parse(params)?, client.remote()).await?)
         }
         "settings.get" => output(settings_for(client, core.home.settings())),
         "prefs.get" => output(Prefs {
@@ -698,7 +700,7 @@ fn management_patch(patch: &Value) -> bool {
     patch.as_object().is_some_and(|fields| {
         fields.iter().all(|(key, value)| match key.as_str() {
             "idleReleaseMinutes" => value.is_u64(),
-            "autoTitle" => value.is_boolean(),
+            "autoTitle" | "autoUpdate" => value.is_boolean(),
             "notifications" => value.is_object(),
             "agents" => value.as_object().is_some_and(|agents| {
                 agents.values().all(|agent| {
@@ -723,6 +725,7 @@ fn management_never_accepts_launch_configuration() {
     ));
     assert!(!management_patch(&json!({"agents":{"test":null}})));
     assert!(management_patch(&json!({"autoTitle":true})));
+    assert!(management_patch(&json!({"autoUpdate":true})));
     assert!(!management_patch(&json!({"customAcpAgents":[]})));
     assert!(!management_patch(
         &json!({"idleReleaseMinutes":5, "port":5})

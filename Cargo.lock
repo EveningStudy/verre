@@ -5752,6 +5752,7 @@ dependencies = [
  "libloading 0.8.9",
  "memchr",
  "mime_guess",
+ "minisign-verify",
  "notify",
  "open",
  "openssl",

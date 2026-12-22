@@ -581,6 +581,8 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         ("remote.set", settings.clone()),
         ("remote.createPairing", json!({})),
         ("settings.update", json!({"patch": {}})),
+        ("settings.update", json!({"patch": {"autoUpdate": true}})),
+        ("app.installUpdate", json!({})),
         ("fs.list", json!({"path": path})),
         ("fs.find", json!({"cwd": path, "query": "sentinel"})),
         ("agents.mentions", json!({"agentId": "fake", "cwd": path})),
@@ -1523,9 +1525,8 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         serde_json::from_str::<Value>(&state).unwrap()["threads"][id]["options"]["model"],
         "updated"
     );
-    let restarted = Server::bind(Core::new(home, registry()), Some(0))
-        .await
-        .unwrap();
+    let core = Core::new(home, registry());
+    let restarted = Server::bind(core.clone(), Some(0)).await.unwrap();
     let restarted_addr = restarted.address();
     let (stop, shutdown) = oneshot::channel();
     let serving = tokio::spawn(restarted.serve(async {
@@ -1580,6 +1581,33 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         .call("agents.options", json!({"agentId": "fake", "cwd": cwd}))
         .await;
     assert_eq!(fake.option_reads.load(Ordering::Relaxed), 1);
+
+    // An update brings remote access back even when it is not kept across ordinary restarts.
+    resumed
+        .call("settings.update", json!({"patch": {"remoteResume": false}}))
+        .await;
+    core.expect_restart(false);
+    drop(core);
+    stop.send(()).unwrap();
+    serving.await.unwrap().unwrap();
+    let updated = Server::bind(Core::new(reopen_home().await, registry()), Some(0))
+        .await
+        .unwrap();
+    let updated_addr = updated.address();
+    let (stop, shutdown) = oneshot::channel();
+    let serving = tokio::spawn(updated.serve(async {
+        let _ = shutdown.await;
+    }));
+    let mut after =
+        Client::connect(updated_addr, &session, &format!("http://{updated_addr}")).await;
+    after.call("app.hello", hello()).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while after.call("remote.status", json!({})).await["externalUrl"] != proxy_origin {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Remote access did not come back after an update");
     stop.send(()).unwrap();
     serving.await.unwrap().unwrap();
 }

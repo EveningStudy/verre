@@ -201,6 +201,15 @@ impl Sessions {
             .collect()
     }
 
+    /// Nothing is running, queued or waiting for an answer.
+    pub(crate) fn settled(&self) -> bool {
+        !self.has_active_work()
+            && self.snapshot().into_iter().all(|thread| {
+                let state = thread.state.lock().unwrap();
+                state.queue.is_empty() && !state.summary.open_question
+            })
+    }
+
     pub(crate) fn has_active_work(&self) -> bool {
         self.snapshot().into_iter().any(|thread| {
             let busy = matches!(
@@ -3422,7 +3431,8 @@ impl Sessions {
         let mut summary = new_summary("codex", id, id.into(), None);
         summary.status = status;
         let state = Timeline::new(summary);
-        self.insert(Arc::new(Thread::new(core, state)));
+        let thread = self.insert(Arc::new(Thread::new(core, state)));
+        thread.state.lock().unwrap().summary.status = status;
     }
 }
 

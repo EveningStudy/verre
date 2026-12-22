@@ -15,6 +15,8 @@ mod presence;
 mod push;
 mod rate_limits;
 pub mod registry;
+#[cfg(target_os = "linux")]
+pub mod self_update;
 pub mod server;
 pub mod service;
 mod sessions;

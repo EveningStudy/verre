@@ -437,6 +437,7 @@ jobs:
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
+          VERRE_UPDATER_PUBKEY: ${{ secrets.VERRE_UPDATER_PUBKEY }}
         run: cargo build --release -p verre-cli --features claude,codex,acp,antigravity-store --target ${{ matrix.target }}
 
       - name: Test on Alpine
@@ -446,6 +447,19 @@ jobs:
         run: |
           mkdir -p dist-release
           cp target/${{ matrix.target }}/release/verre dist-release/${{ matrix.asset }}
+
+      - name: Sign for the built-in updater (optional)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VERRE_UPDATER_PUBKEY: ${{ secrets.VERRE_UPDATER_PUBKEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ] || [ -z "$VERRE_UPDATER_PUBKEY" ]; then
+            echo "No updater key configured"
+            exit 0
+          fi
+          pnpm dlx @tauri-apps/cli@2.12.6 signer sign "dist-release/${{ matrix.asset }}"
+          test -s "dist-release/${{ matrix.asset }}.sig"
 
       - name: Upload release artifact
         uses: actions/upload-artifact@v6
@@ -480,8 +494,8 @@ jobs:
           sigs=$(find dist-release -maxdepth 1 -name '*.sig' -type f -size +0c | wc -l)
           count=$(find dist-release -maxdepth 1 -name '*' -type f -size +0c | wc -l)
           if [ "$UPDATER_EXPECTED" = "true" ]; then
-            if [ "$sigs" -ne 4 ] || [ "$count" -ne 18 ]; then
-              printf 'Expected 18 signed release assets with 4 signatures, found count=%s sigs=%s\n' "$count" "$sigs" >&2
+            if [ "$sigs" -ne 6 ] || [ "$count" -ne 20 ]; then
+              printf 'Expected 20 signed release assets with 6 signatures, found count=%s sigs=%s\n' "$count" "$sigs" >&2
               exit 1
             fi
           else
@@ -518,6 +532,8 @@ jobs:
                 "darwin-aarch64": pick(/^verre-updater-macos-arm64\.app\.tar\.gz$/),
                 "darwin-x86_64": pick(/^verre-updater-macos-x64\.app\.tar\.gz$/),
                 "linux-x86_64": pick(/^Verre-.*-linux-x64\.AppImage$/),
+                "linux-x86_64-cli": pick(/^verre-cli-linux-x64$/),
+                "linux-aarch64-cli": pick(/^verre-cli-linux-arm64$/),
               },
             };
             fs.writeFileSync(path.join(dir, "latest.json"), JSON.stringify(manifest, null, 2) + "\n");

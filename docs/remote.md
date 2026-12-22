@@ -79,7 +79,7 @@ Both sides need a compatible version, 0.7.13 or later. When they do not match, V
 
 **Phones connect to each host directly.** Open the host's own address on the phone and pair it there. A phone paired with your computer sees only your computer and cannot reach the hosts saved on it.
 
-**Regular or management code.** A regular code is enough to chat. A management code also lets the device browse host directories, add projects, enable or disable agents, and change the idle time, notifications and automatic titles. Adding a project makes it available to **all** paired devices, and automatic titles use the host agent's quota. Give a management code only to a device you trust; it requires HTTPS. Existing pairings keep their original permissions: to change them, revoke the pairing and pair again with a new code.
+**Regular or management code.** A regular code is enough to chat. A management code also lets the device browse host directories, add projects, enable or disable agents, change the idle time, notifications and automatic titles, and update Verre on the host. Adding a project makes it available to **all** paired devices, and automatic titles use the host agent's quota. Give a management code only to a device you trust; it requires HTTPS. Existing pairings keep their original permissions: to change them, revoke the pairing and pair again with a new code.
 
 ## Managing a headless host
 
@@ -120,6 +120,17 @@ sudo loginctl enable-linger "$USER"
 ```
 
 Agents are found on that `PATH`. Sign in to each agent once in a terminal on the server.
+
+### Updating a headless host
+
+The Linux CLI from the Releases page, 0.8.1 or later, can replace itself. Keep it in a folder its own user can write to, such as `~/.local/bin`; a copy in `/usr/local/bin` that belongs to root has to be updated by hand.
+
+- **By hand:** switch to the host in the desktop app, or open it from a device paired with a management code, and choose **Settings → About → Install & restart**.
+- **Automatically:** turn on **Update automatically** there. It is off by default, and each computer has its own switch.
+
+An automatic update waits until nothing is running, no question is waiting for an answer, no message is queued, and nobody has used Verre on that host for 10 minutes (30 while one of its windows is on screen). Either way Verre checks the download against its release key, starts the new binary once to see that it runs there, and only then replaces the old one, which stays next to it as `verre.old`. It restarts inside the same process, so systemd sees no exit. Each version is tried automatically at most once; what happened is in `~/.verre/logs/core.log`.
+
+To go back, stop Verre, rename `verre.old` to `verre`, and start it again.
 
 For the host-only actions, use an SSH tunnel. A browser on the host's own loopback address counts as the computer running Verre, so an SSH tunnel to the port given to `verre serve --port` gives a laptop full local access:
 

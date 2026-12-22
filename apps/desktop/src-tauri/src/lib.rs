@@ -264,8 +264,13 @@ fn core_window(
         .as_mut()
         .map(|theme| theme.borrow_and_update().clone())
         .unwrap_or_default();
+    let hidden = handle
+        .embedded_core
+        .upgrade()
+        .and_then(|core| core.window_hidden_before_update())
+        .unwrap_or_else(autostart::launched_at_login);
     let builder = window_builder(app, WebviewUrl::External(url), tag)
-        .visible(!autostart::launched_at_login())
+        .visible(!hidden)
         .theme(native_theme(initial_theme.theme.as_deref()));
     let builder = if let Some(background) = window_background(&initial_theme) {
         builder.background_color(background)

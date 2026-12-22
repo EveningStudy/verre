@@ -38,4 +38,9 @@ notificationsEnabled: boolean, notifications: NotificationSettings, voice: Voice
  * for a short title in an isolated side request and save it as the session's own name.
  * Each title is one extra model request on the user's account, so it is off by default.
  */
-autoTitle: boolean, };
+autoTitle: boolean, 
+/**
+ * Installs new releases of Verre by itself while nobody is using it. Works only where
+ * `AppInfo.selfUpdate` is true.
+ */
+autoUpdate: boolean, };

@@ -30,6 +30,7 @@ import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 
 import { client } from "~/api/client";
 import { hostId } from "~/api/hosts";
 import type {
+  AppInfo,
   AgentInfo,
   AgentSettings,
   BadgeClearMode,
@@ -112,6 +113,7 @@ import {
 import { activityOf, useHostName, useHosts } from "~/state/hosts";
 import { type SettingsSection, actions, switchHost, useCanManageHost, useIsLocalDesktop, useRemoteDevice, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
+import { checkUpdate, dismissUpdateConfirm, installUpdate, loadAutomatic, type Machine, managesUpdates, offeredUpdate, setAutomatic, useUpdates } from "~/state/updates";
 import { AgentIcon } from "../AgentIcon";
 import { HostTag } from "../HostSwitcher";
 import { FolderBrowser } from "../FolderBrowser";
@@ -165,7 +167,6 @@ const SECTION_OWNER: Partial<Record<SettingsSection, "host" | "device">> = {
   voice: "device",
   remote: "device",
   storage: "host",
-  about: "device",
 };
 
 function HostRowLabel({ children }: { children: ReactNode }) {
@@ -176,7 +177,7 @@ export function SettingsView({ section }: { section: SettingsSection }) {
   const t = useT();
   const drag = useWindowDragProps();
   const chromeClass = useHeaderChromeClass("main-full");
-  const updateAvailable = useStore((s) => !!s.updateCheck?.available);
+  const updateAvailable = useUpdates((s) => !!offeredUpdate(s));
   const host = useHostName();
   const owner = SECTION_OWNER[section];
   return (
@@ -2811,32 +2812,6 @@ function AboutSection() {
   const app = useStore((s) => s.device);
   const shown = useStore((s) => s.app);
   const host = useHostName();
-  const updateCheck = useStore((s) => s.updateCheck);
-  const updateChecking = useStore((s) => s.updateChecking);
-  const updateInstalling = useStore((s) => s.updateInstalling);
-  const updateConfirm = useStore((s) => s.updateConfirm);
-  const updateProgress = useStore((s) => s.updateProgress);
-  const remoteClient = app?.remoteClient ?? false;
-
-  const progressPercent =
-    updateProgress?.totalBytes && updateProgress.totalBytes > 0
-      ? Math.min(100, Math.round((updateProgress.downloadedBytes / updateProgress.totalBytes) * 100))
-      : 0;
-
-  const statusText = updateProgress?.error
-    ? updateProgress.error
-    : updateInstalling || (updateProgress && !updateProgress.done)
-      ? updateProgress?.stage === "installing"
-        ? t("update.installing")
-        : t("update.downloading", { percent: progressPercent })
-      : updateProgress?.stage === "restarting"
-        ? t("update.restarting")
-        : updateCheck?.available && updateCheck.latestVersion
-          ? t("update.available", { version: updateCheck.latestVersion })
-          : updateCheck
-            ? t("update.upToDate")
-            : t("update.notChecked");
-
   return (
     <section>
       <SectionTitle title={t("settings.about")} />
@@ -2844,79 +2819,114 @@ function AboutSection() {
         <Row label={t("settings.version")}>
           <span className="font-mono text-xs text-muted-foreground">{app?.version}</span>
         </Row>
-        <Row label={t("update.title")} hint={statusText}>
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={updateChecking || updateInstalling}
-              onClick={() => void actions.checkUpdate(false)}
-            >
-              {updateChecking ? <Spinner className="size-3.5" /> : <RefreshCwIcon className="size-3.5" />}
-              {updateChecking ? t("update.checking") : t("update.check")}
-            </Button>
-            {updateCheck?.available && !remoteClient ? (
-              <Button
-                size="sm"
-                disabled={updateInstalling}
-                onClick={() => void actions.installUpdate()}
-              >
-                {updateInstalling ? <Spinner className="size-3.5" /> : <DownloadIcon className="size-3.5" />}
-                {updateCheck.canAutoInstall ? t("update.installRestart") : t("update.downloadPage")}
-              </Button>
-            ) : null}
-          </div>
-        </Row>
-        {updateProgress && !updateProgress.done && updateProgress.stage === "downloading" ? (
-          <div className="px-4 py-2.5">
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-              <div className="h-full bg-primary transition-[width]" style={{ width: `${progressPercent}%` }} />
-            </div>
-          </div>
-        ) : null}
-        {updateCheck?.available && (updateCheck.notes || updateCheck.releaseUrl) ? (
-          <div className="px-4 py-3">
-            <div className="flex items-baseline justify-between gap-3">
-              <div className="text-sm font-medium text-foreground">
-                {t("update.whatsNew", { version: `v${updateCheck.latestVersion ?? ""}` })}
-              </div>
-              {updateCheck.releaseUrl ? (
-                <a
-                  href={updateCheck.releaseUrl}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-                >
-                  {t("update.viewRelease")}
-                  <ExternalLinkIcon aria-hidden className="size-3" />
-                </a>
-              ) : null}
-            </div>
-            {updateCheck.notes ? (
-              <div className="mt-2 max-h-72 overflow-y-auto pe-1">
-                <Markdown text={updateCheck.notes} fileRefs={false} className="text-sm leading-relaxed text-foreground/90" />
-              </div>
-            ) : null}
-          </div>
-        ) : null}
+        <MachineUpdates machine="device" info={app} />
         <Row label={t("settings.host")}>
           <span className="font-mono text-xs text-muted-foreground">
             {app?.hostname} · {app?.platform}
           </span>
         </Row>
-        {host && shown ? (
-          <Row label={host}>
-            <span className="font-mono text-xs text-muted-foreground">
-              Verre {shown.version} · {shown.hostname} · {shown.platform}
-            </span>
-          </Row>
-        ) : null}
         <Row label={t("settings.protocol")}>
           <span className="font-mono text-xs text-muted-foreground">v{app?.protocolVersion}</span>
         </Row>
       </Group>
-      {updateConfirm ? (
-        <Dialog open onOpenChange={(open) => !open && actions.dismissUpdateConfirm()}>
+      {host && shown ? (
+        <Group className="mt-4">
+          <Row label={<HostRowLabel>{t("settings.version")}</HostRowLabel>}>
+            <span className="font-mono text-xs text-muted-foreground">
+              {shown.version} · {shown.hostname} · {shown.platform}
+            </span>
+          </Row>
+          <MachineUpdates machine="host" info={shown} />
+        </Group>
+      ) : null}
+    </section>
+  );
+}
+
+function MachineUpdates({ machine, info }: { machine: Machine; info: AppInfo | null }) {
+  const t = useT();
+  const { check, checking, installing, confirm, progress, automatic } = useUpdates((s) => s[machine]);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => void loadAutomatic(machine), [machine]);
+
+  const manages = managesUpdates(info);
+  const newVersion = check?.available ? check.latestVersion : null;
+  // Only this computer can open the release page for the user; another machine has to replace itself.
+  const installable = !!newVersion && manages && (!!check?.canAutoInstall || !info?.remoteClient);
+  const percent = progress?.totalBytes ? Math.min(100, Math.round((progress.downloadedBytes / progress.totalBytes) * 100)) : 0;
+
+  const status = () => {
+    if (progress?.error) return progress.error;
+    if (progress?.stage === "restarting") return t("update.restarting");
+    if (progress?.stage === "installing") return t("update.installing");
+    if (installing) return t("update.downloading", { percent });
+    if (!check) return t("update.notChecked");
+    if (!newVersion) return t("update.upToDate");
+    const available = t("update.available", { version: newVersion });
+    return installable ? available : `${available} · ${t(manages ? "update.installThere" : "update.needsManage")}`;
+  };
+
+  return (
+    <>
+      <Row label={t("update.title")} hint={status()}>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button size="sm" variant="outline" disabled={checking || installing} onClick={() => void checkUpdate(machine)}>
+            {checking ? <Spinner className="size-3.5" /> : <RefreshCwIcon className="size-3.5" />}
+            {checking ? t("update.checking") : t("update.check")}
+          </Button>
+          {installable ? (
+            <Button size="sm" disabled={installing} onClick={() => void installUpdate(machine)}>
+              {installing ? <Spinner className="size-3.5" /> : <DownloadIcon className="size-3.5" />}
+              {check?.canAutoInstall ? t("update.installRestart") : t("update.downloadPage")}
+            </Button>
+          ) : null}
+        </div>
+      </Row>
+      {installing && progress?.stage === "downloading" ? (
+        <div className="px-4 py-2.5">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <div className="h-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
+          </div>
+        </div>
+      ) : null}
+      {newVersion && check && (check.notes || check.releaseUrl) ? (
+        <div className="px-4 py-3">
+          <div className="flex items-baseline justify-between gap-3">
+            <div className="text-sm font-medium text-foreground">{t("update.whatsNew", { version: `v${newVersion}` })}</div>
+            {check.releaseUrl ? (
+              <a
+                href={check.releaseUrl}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+              >
+                {t("update.viewRelease")}
+                <ExternalLinkIcon aria-hidden className="size-3" />
+              </a>
+            ) : null}
+          </div>
+          {check.notes ? (
+            <div className="mt-2 max-h-72 overflow-y-auto pe-1">
+              <Markdown text={check.notes} fileRefs={false} className="text-sm leading-relaxed text-foreground/90" />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {info?.selfUpdate && manages ? (
+        <Row label={t("update.automatic")} hint={t("update.automaticHint")}>
+          <Switch
+            aria-label={t("update.automatic")}
+            checked={automatic ?? false}
+            disabled={automatic === null || saving}
+            onCheckedChange={(on) => {
+              setSaving(true);
+              void setAutomatic(machine, on).finally(() => setSaving(false));
+            }}
+          />
+        </Row>
+      ) : null}
+      {confirm ? (
+        <Dialog open onOpenChange={(open) => !open && dismissUpdateConfirm(machine)}>
           <DialogPopup className="max-w-md">
             <div className="flex flex-col gap-4 p-5">
               <div className="flex flex-col gap-1.5 pe-8">
@@ -2924,16 +2934,10 @@ function AboutSection() {
                 <DialogDescription>{t("update.activeWorkBody")}</DialogDescription>
               </div>
               <div className="flex justify-end gap-2">
-                <Button variant="ghost" onClick={() => actions.dismissUpdateConfirm()}>
+                <Button variant="ghost" onClick={() => dismissUpdateConfirm(machine)}>
                   {t("common.cancel")}
                 </Button>
-                <Button
-                  variant="destructive"
-                  onClick={() => {
-                    actions.dismissUpdateConfirm();
-                    void actions.installUpdate(true);
-                  }}
-                >
+                <Button variant="destructive" onClick={() => void installUpdate(machine, true)}>
                   {t("update.activeWorkConfirm")}
                 </Button>
               </div>
@@ -2941,6 +2945,6 @@ function AboutSection() {
           </DialogPopup>
         </Dialog>
       ) : null}
-    </section>
+    </>
   );
 }

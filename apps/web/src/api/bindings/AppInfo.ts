@@ -22,4 +22,8 @@ remoteClient: boolean,
  * Why the search index on disk could not open. Verre then keeps it in memory, so search
  * and the session list are rebuilt on every launch.
  */
-indexError?: string, };
+indexError?: string, 
+/**
+ * This copy of Verre can replace itself with a newer signed release, so `autoUpdate` works.
+ */
+selfUpdate: boolean, };
