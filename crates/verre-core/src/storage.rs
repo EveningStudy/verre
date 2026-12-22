@@ -574,20 +574,22 @@ impl Index {
         }
         set_title(&tx, &thread.id, title)?;
         let own_link = parent(&tx, &thread.id).map_err(internal)?;
+        let mut relinked = HashSet::new();
         for id in affected {
-            relink(&tx, &id, &mut published, self.1).map_err(internal)?;
+            relink(&tx, &id, &mut relinked, self.1).map_err(internal)?;
         }
         // A child rejected because linking it would close a cycle through this thread may be
         // acceptable once this thread's own parent changes.
         if !calls_changed && parent(&tx, &thread.id).map_err(internal)? != own_link {
             for id in dependents(&tx, &thread.id)? {
-                relink(&tx, &id, &mut published, self.1).map_err(internal)?;
+                relink(&tx, &id, &mut relinked, self.1).map_err(internal)?;
             }
         }
+        published.extend(relinked.iter().cloned());
         let mut upserted = Vec::new();
         for id in published {
             let current = get(&tx, &id)?;
-            if id == thread.id && current == old {
+            if id == thread.id && !relinked.contains(&id) && current == old {
                 continue;
             }
             upserted.extend(current);
@@ -2168,5 +2170,123 @@ mod tests {
             "a whole transcript replaces everything"
         );
         assert_eq!(found(&index, "narwhal"), 0);
+    }
+
+    #[test]
+    fn indexing_parent_publishes_parent_when_child_link_gains_call_id() {
+        use serde_json::json;
+        use verre_proto::{ContentBlock, ItemKind, LinkConfidence, ToolCall, ToolKind, ToolStatus};
+
+        let index = Index::temporary();
+        let mut parent = crate::service::summary(
+            "antigravity",
+            verre_agent_api::SessionRecord {
+                native_id: "parent".into(),
+                title: "Parent".into(),
+                preview: None,
+                cwd: Some(Path::new("D:\\work").to_path_buf()),
+                created_at: Some(1_000),
+                updated_at: 2_000,
+                source: ThreadSource::Verre,
+                origin: Some("antigravity-cli acp".into()),
+                model: None,
+                resumable: true,
+                parent_native_id: None,
+                internal: false,
+            },
+        );
+        parent.live = true;
+        index.attached(&parent, &parent.title).unwrap();
+
+        let child = crate::service::summary(
+            "antigravity",
+            verre_agent_api::SessionRecord {
+                native_id: "child".into(),
+                title: "Reviewer".into(),
+                preview: None,
+                cwd: Some(Path::new("D:\\work").to_path_buf()),
+                created_at: Some(2_100),
+                updated_at: 2_500,
+                source: ThreadSource::Cli,
+                origin: Some("antigravity-cli".into()),
+                model: None,
+                resumable: true,
+                parent_native_id: Some("parent".into()),
+                internal: true,
+            },
+        );
+        index
+            .mark(&child, Some(&parent.id), "child-mark", &child.title)
+            .unwrap();
+        let child_prompt = "Review the PDF carefully";
+        let child_projection = Projection::from_items(
+            &child,
+            [(
+                "step-0",
+                &ItemKind::UserMessage {
+                    content: vec![ContentBlock::Text {
+                        text: child_prompt.into(),
+                    }],
+                },
+                Some(2_100),
+                Some("turn-0"),
+            )]
+            .into_iter(),
+            None,
+        );
+        index
+            .index(&child, Some("child-mark"), &child_projection, &child.title)
+            .unwrap();
+        assert_eq!(
+            index.children(&parent.id).unwrap(),
+            vec![(
+                child.id.clone(),
+                ThreadParent {
+                    thread_id: parent.id.clone(),
+                    call_id: None,
+                    confidence: LinkConfidence::Exact,
+                }
+            )]
+        );
+
+        let tool_kind = ItemKind::ToolCall(ToolCall {
+            call_id: "call_invoke".into(),
+            kind: ToolKind::Agent,
+            name: Some("invoke_subagent".into()),
+            title: "Run invoke_subagent".into(),
+            status: ToolStatus::Completed,
+            input: Some(json!({
+                "Role": "Reviewer",
+                "Prompt": child_prompt,
+                "TypeName": "self"
+            })),
+            output: None,
+            content: Vec::new(),
+            locations: Vec::new(),
+            child_thread_ids: Vec::new(),
+        });
+        let parent_projection = Projection::from_items(
+            &parent,
+            [("tool:call_invoke", &tool_kind, None, Some("turn-1"))].into_iter(),
+            None,
+        );
+        let changes = index
+            .index(&parent, None, &parent_projection, &parent.title)
+            .unwrap();
+        assert_eq!(
+            index.children(&parent.id).unwrap(),
+            vec![(
+                child.id.clone(),
+                ThreadParent {
+                    thread_id: parent.id.clone(),
+                    call_id: Some("call_invoke".into()),
+                    confidence: LinkConfidence::Exact,
+                }
+            )]
+        );
+        assert!(
+            changes.upserted.iter().any(|s| s.id == parent.id),
+            "parent must be published so open timelines refresh child_thread_ids"
+        );
     }
 }
