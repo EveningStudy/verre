@@ -141,19 +141,13 @@ pub(crate) fn read_native_settings(config_dir: Option<&Path>) -> NativeSettings 
         settings.fast_mode_per_session_opt_in = Some(per_session);
     }
     if let Some(models) = value["modelSettings"].as_object() {
-        for (model, options) in models {
-            let Some(value) = options.get("autoCompactWindow") else {
-                continue;
-            };
-            if let Some(window) = value.as_u64().filter(|n| *n >= 100_000) {
-                settings.compact_windows.insert(model.clone(), window);
-            } else if value != "auto" {
-                settings.warning.get_or_insert_with(|| format!(
-                    "Ignoring invalid modelSettings.autoCompactWindow in {}. Expected 'auto' or an integer of at least 100000.",
-                    path.display()
-                ));
-            }
-        }
+        settings.compact_windows = models
+            .iter()
+            .filter_map(|(model, options)| {
+                let window = options["autoCompactWindow"].as_u64()?;
+                (window >= 100_000).then(|| (model.clone(), window))
+            })
+            .collect();
     }
     if let Some(entries) = value.get("env").and_then(Value::as_object) {
         for (key, val) in entries {
@@ -246,13 +240,12 @@ mod tests {
             .as_array()
             .unwrap()
         {
-            let warns = value != "auto";
             let config = serde_json::json!({"modelSettings": {
                 "valid":{"autoCompactWindow":100000}, "empty":{}, "other":{"autoCompactWindow":value}
             }});
             fs::write(&file, config.to_string()).unwrap();
             let settings = read_native_settings(Some(dir.path()));
-            assert_eq!(settings.warning.is_some(), warns);
+            assert_eq!(settings.warning, None);
             assert_eq!(settings.compact_windows, [("valid".into(), 100_000)].into());
         }
     }

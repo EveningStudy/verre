@@ -1358,6 +1358,9 @@ impl State {
             let turn = usage_this_turn.get_or_insert_with(TokenUsage::default);
             turn.context_used = request.context_used;
             turn.context_window = request.context_window;
+        } else if let (Some(turn), Some(previous)) = (&mut usage_this_turn, &self.usage.last_turn) {
+            turn.context_used = previous.context_used;
+            turn.context_window = previous.context_window;
         }
         if let Some(last) = &usage_this_turn {
             events.push(self.update_usage(last.clone()));
@@ -1821,6 +1824,37 @@ mod tests {
         );
         assert_eq!(state.usage.last_turn.as_ref().unwrap().context_window, None);
         assert_eq!(state.usage.total.as_ref().unwrap().context_window, None);
+    }
+
+    #[test]
+    fn result_without_a_main_request_keeps_the_compacted_context() {
+        let mut state = State::default();
+        let mut events = Vec::new();
+        state.message(
+            &json!({"type":"assistant","message":{"model":"claude-opus-5","usage":{"input_tokens":230000}}}),
+            &mut events,
+        );
+        state.result(
+            &json!({"type":"result","usage":{"input_tokens":230000}}),
+            &mut events,
+        );
+        let mut last = state.usage.last_turn.clone().unwrap();
+        last.context_used = state
+            .context
+            .compacted(&json!({"compact_metadata":{"post_tokens":20000}}));
+        state.update_usage(last);
+        state.result(
+            &json!({"type":"result","usage":{"input_tokens":0,"output_tokens":900}}),
+            &mut events,
+        );
+        let last = state.usage.last_turn.as_ref().unwrap();
+        assert_eq!(last.output, Some(900));
+        assert_eq!(last.context_used, Some(20_000));
+        assert_eq!(last.context_window, Some(1_000_000));
+        assert_eq!(
+            state.usage.total.as_ref().unwrap().context_window,
+            Some(1_000_000)
+        );
     }
 
     #[test]
