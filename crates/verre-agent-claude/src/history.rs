@@ -14,9 +14,10 @@ use verre_proto::{rpc::ErrorCode, ContentBlock, ThreadSource, ThreadUsage, Token
 
 use crate::{
     bad_request,
+    context::{Context, Windows},
     events::{injected_user, synthetic_user, timestamp, user_content, Timeline},
     io_error,
-    session::{accumulate_usage, add_tokens, token_usage},
+    session::accumulate_usage,
     string,
 };
 
@@ -139,7 +140,7 @@ pub(crate) fn has_native_name(root: &Path, id: &str) -> Result<bool> {
     Ok(named)
 }
 
-pub(crate) fn read(root: &Path, id: &str) -> Result<Transcript> {
+pub(crate) fn read(root: &Path, id: &str, windows: Windows) -> Result<Transcript> {
     let path = locate(root, id)?.ok_or_else(not_found)?;
     let file = open_optional(&path)
         .map_err(io_error)?
@@ -149,6 +150,7 @@ pub(crate) fn read(root: &Path, id: &str) -> Result<Transcript> {
         rewound: rewound_rows(&path).map_err(io_error)?,
         ..HistoryTranscript::default()
     };
+    transcript.usage.context.windows = windows;
     transcript.read(file, None).map_err(io_error)?;
     let sidechains = path.with_extension("").join("subagents");
     let mut agents = Vec::new();
@@ -419,10 +421,19 @@ impl HistoryTranscript {
                     self.timeline
                         .message(&row, row_parent.as_deref(), &mut events)
                 }
-                Some("system") => self
-                    .timeline
-                    .notice(&row, row_parent.as_deref(), &mut events),
-                Some("result") if main => self.usage.result(&row),
+                Some("system") => {
+                    if main
+                        && matches!(
+                            string(&row, "subtype"),
+                            Some("compact_boundary" | "microcompact_boundary")
+                        )
+                    {
+                        self.usage.context.compacted(&row);
+                    }
+                    self.timeline
+                        .notice(&row, row_parent.as_deref(), &mut events);
+                }
+                Some("result") if main => self.usage.context.result(&row),
                 Some("attachment") => {
                     self.timeline
                         .queued_notification(&row, row_parent.as_deref(), &mut events);
@@ -488,45 +499,18 @@ impl HistoryTranscript {
 struct HistoryUsage {
     by_message: HashMap<String, TokenUsage>,
     without_id: TokenUsage,
-    last: Option<TokenUsage>,
-    model: Option<String>,
+    context: Context,
 }
 
 impl HistoryUsage {
     fn assistant(&mut self, row: &Value, main: bool) {
-        let message = &row["message"];
-        let model = string(message, "model");
-        if row["isSynthetic"] == true || model.is_some_and(|model| model.starts_with('<')) {
+        let Some(usage) = self.context.assistant(row, main) else {
             return;
-        }
-        let raw = &message["usage"];
-        let mut usage = token_usage(raw);
-        if usage == TokenUsage::default() {
-            return;
-        }
-        if main {
-            usage.context_used = add_tokens(usage.input, usage.output);
-            usage.context_window = [raw, message, row]
-                .into_iter()
-                .find_map(context_window)
-                .or_else(|| model.and_then(|model| default_context_window(model, usage.input)));
-            self.last = Some(usage.clone());
-            self.model = model.map(str::to_owned);
-        }
-        if let Some(id) = string(message, "id") {
+        };
+        if let Some(id) = string(&row["message"], "id") {
             self.by_message.insert(id.into(), usage);
         } else {
             self.without_id = accumulate_usage(&self.without_id, &usage);
-        }
-    }
-
-    fn result(&mut self, row: &Value) {
-        let window = context_window(row).or_else(|| {
-            let model = self.model.as_deref()?;
-            context_window(&row["modelUsage"][model])
-        });
-        if let (Some(last), Some(window)) = (&mut self.last, window) {
-            last.context_window = Some(window);
         }
     }
 
@@ -538,47 +522,18 @@ impl HistoryUsage {
                 accumulate_usage(&total, usage)
             });
         let total = (total != TokenUsage::default()).then(|| {
-            total.context_window = self.last.as_ref().and_then(|last| last.context_window);
+            total.context_window = self
+                .context
+                .last
+                .as_ref()
+                .and_then(|last| last.context_window);
             total
         });
         ThreadUsage {
-            last_turn: self.last,
+            last_turn: self.context.last,
             total,
             ..ThreadUsage::default()
         }
-    }
-}
-
-fn context_window(value: &Value) -> Option<u64> {
-    value["contextWindow"]
-        .as_u64()
-        .or_else(|| value["context_window"].as_u64())
-        .filter(|window| *window > 0)
-}
-
-fn default_context_window(model: &str, input: Option<u64>) -> Option<u64> {
-    match model {
-        "claude-opus-4-6" | "claude-sonnet-4-6" => {
-            Some(if input.is_some_and(|input| input > 200_000) {
-                1_000_000
-            } else {
-                200_000
-            })
-        }
-        "claude-opus-4-6[1m]"
-        | "claude-sonnet-4-6[1m]"
-        | "claude-opus-4-7"
-        | "claude-opus-4-8"
-        | "claude-opus-5"
-        | "claude-opus-5-5"
-        | "claude-sonnet-5"
-        | "claude-sonnet-5-5"
-        | "claude-haiku-5-5"
-        | "claude-fable-5-2" => Some(1_000_000),
-        "claude-opus-4-5-20251101" | "claude-sonnet-4-5-20250929" | "claude-haiku-4-5-20251001" => {
-            Some(200_000)
-        }
-        _ => None,
     }
 }
 
@@ -864,7 +819,7 @@ mod tests {
         let project = root.path().join("project");
         fs::create_dir(&project).unwrap();
         fs::write(project.join(format!("{id}.jsonl")), rows).unwrap();
-        read(root.path(), id).unwrap()
+        read(root.path(), id, Windows::default()).unwrap()
     }
 
     #[test]
@@ -1115,7 +1070,7 @@ mod tests {
             json!({"type":"assistant","uuid":"side","isSidechain":true,"message":{"content":[{"type":"text","text":"Side child"}]}}).to_string(),
         )
         .unwrap();
-        let transcript = read(root.path(), id).unwrap();
+        let transcript = read(root.path(), id, Windows::default()).unwrap();
         assert_eq!(texts(&transcript), ["First", "First answer"]);
         assert!(!transcript
             .items
@@ -1372,7 +1327,7 @@ mod tests {
         assert_eq!(record.updated_at, start + 2_500);
         assert_eq!(record.created_at, Some(start));
         assert_eq!(record.source, ThreadSource::Desktop);
-        let transcript = read(root.path(), id).unwrap();
+        let transcript = read(root.path(), id, Windows::default()).unwrap();
         assert!(!transcript
             .items
             .iter()
@@ -1398,6 +1353,95 @@ mod tests {
                 ItemKind::TurnEnd { stop_reason: StopReason::Error, .. },
             ] if text == "Failed to authenticate"
         ));
+    }
+
+    #[tokio::test]
+    async fn restored_context_uses_model_settings_and_reported_windows() {
+        use verre_agent_api::Agent;
+        let root = tempfile::tempdir().unwrap();
+        let projects = root.path().join("projects");
+        let project = projects.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let id = "01a07c95-7d45-7983-a759-ad414c92947e";
+        let path = project.join(format!("{id}.jsonl"));
+        let row = r#"{"type":"assistant","message":{"model":"custom","usage":{"cache_read_input_tokens":40,"input_tokens":5,"output_tokens":3}}}"#;
+        fs::write(&path, row).unwrap();
+        let agent = crate::ClaudeAgent::from_spec(None, projects);
+        for (value, expected) in [("0", None), ("bad", None), ("1000000", Some(1_000_000))] {
+            fs::write(
+                root.path().join("settings.json"),
+                json!({"env":{"CLAUDE_CODE_MAX_CONTEXT_TOKENS":value}}).to_string(),
+            )
+            .unwrap();
+            let usage = agent.read(id, None).await.unwrap().usage;
+            assert_eq!(usage.last_turn.as_ref().unwrap().context_used, Some(48));
+            assert_eq!(usage.last_turn.unwrap().context_window, expected);
+            assert_eq!(usage.total.unwrap().context_window, expected);
+        }
+        let settings = json!({
+            "env":{"CLAUDE_CODE_MAX_CONTEXT_TOKENS":"1000000"},
+            "modelSettings":{"provider/custom":{"autoCompactWindow":500000},
+                             "provider/custom-small":{"autoCompactWindow":250000}}
+        });
+        fs::write(root.path().join("settings.json"), settings.to_string()).unwrap();
+        let row = r#"{"type":"assistant","message":{"model":"provider/custom-small","usage":{"input_tokens":45000}}}"#;
+        let result =
+            r#"{"type":"result","modelUsage":{"provider/custom-small":{"contextWindow":1000000}}}"#;
+        for (rows, expected) in [
+            (row.to_owned(), 250_000),
+            (
+                format!("{row}\n{}", result.replace("1000000", "180000")),
+                180_000,
+            ),
+            (format!("{row}\n{result}"), 250_000),
+            (format!("{row}\n{result}\n{row}"), 250_000),
+            (
+                format!("{row}\n{result}\n{}", row.replace("-small", "")),
+                500_000,
+            ),
+            (row.replace("provider/", "other/"), 1_000_000),
+            (
+                row.replace("provider/custom-small", "claude-sonnet-4-6"),
+                200_000,
+            ),
+        ] {
+            fs::write(&path, rows).unwrap();
+            let usage = agent.read(id, None).await.unwrap().usage;
+            let last = usage.last_turn.unwrap();
+            assert_eq!(last.context_used, Some(45_000));
+            assert_eq!(last.context_window, Some(expected));
+            assert_eq!(usage.total.unwrap().context_window, Some(expected));
+        }
+    }
+
+    #[test]
+    fn reopening_after_compaction_uses_post_tokens_without_changing_totals() {
+        let rows = r#"{"type":"assistant","message":{"model":"custom","usage":{"input_tokens":230000,"contextWindow":250000}}}
+{"type":"system","subtype":"compact_boundary","compactMetadata":{"postTokens":20000}}
+{"type":"system","subtype":"compact_boundary","isSidechain":true,"compactMetadata":{"postTokens":1}}
+{"type":"system","subtype":"microcompact_boundary","compact_metadata":{"pre_tokens":22222}}
+"#;
+        let usage = read_fixture(rows).usage;
+        let last = usage.last_turn.unwrap();
+        assert_eq!(last.context_used, Some(20_000));
+        assert_eq!(last.context_window, Some(250_000));
+        assert_eq!(usage.total.unwrap().input, Some(230_000));
+    }
+
+    #[test]
+    fn retains_reported_window_only_for_matching_model() {
+        let rows = r#"{"type":"assistant","message":{"model":"custom","usage":{"input_tokens":5}}}
+{"type":"result","modelUsage":{"custom":{"contextWindow":250000},"aux":{"contextWindow":500}}}
+{"type":"assistant","message":{"model":"custom","usage":{"input_tokens":9,"contextWindow":0}}}
+"#;
+        let usage = read_fixture(rows).usage;
+        assert_eq!(usage.last_turn.unwrap().context_used, Some(9));
+        assert_eq!(usage.total.unwrap().context_window, Some(250_000));
+        let other = read_fixture(&format!(
+            "{rows}{}\n",
+            r#"{"type":"assistant","message":{"model":"unknown","usage":{"input_tokens":20}}}"#
+        ));
+        assert_eq!(other.usage.last_turn.unwrap().context_window, None);
     }
 
     #[test]

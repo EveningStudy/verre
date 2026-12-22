@@ -36,9 +36,29 @@ pub(crate) const HOST_SESSION_VARIABLES: &[&str] = &[
 #[derive(Debug, Default)]
 pub(crate) struct NativeSettings {
     pub(crate) env: BTreeMap<String, String>,
+    compact_windows: BTreeMap<String, u64>,
     pub(crate) fast_mode: Option<bool>,
     pub(crate) fast_mode_per_session_opt_in: Option<bool>,
     pub(crate) warning: Option<String>,
+}
+
+impl NativeSettings {
+    pub(crate) fn context_windows(&self, spec: &SpawnSpec) -> crate::context::Windows {
+        crate::context::Windows::new(self.context_window(spec), self.compact_windows.clone())
+    }
+
+    fn context_window(&self, spec: &SpawnSpec) -> Option<u64> {
+        const KEY: &str = "CLAUDE_CODE_MAX_CONTEXT_TOKENS";
+        let inherited = env::var(KEY).ok();
+        get_env_value(&spec.env, KEY)
+            .and_then(OsStr::to_str)
+            .or_else(|| get_settings_env(&self.env, KEY))
+            .or(inherited.as_deref())?
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|v| *v > 0)
+    }
 }
 
 pub(crate) fn env_key_matches(key: &OsStr, name: &str) -> bool {
@@ -119,6 +139,15 @@ pub(crate) fn read_native_settings(config_dir: Option<&Path>) -> NativeSettings 
         .and_then(Value::as_bool)
     {
         settings.fast_mode_per_session_opt_in = Some(per_session);
+    }
+    if let Some(models) = value["modelSettings"].as_object() {
+        settings.compact_windows = models
+            .iter()
+            .filter_map(|(model, options)| {
+                let window = options["autoCompactWindow"].as_u64()?;
+                (window >= 100_000).then(|| (model.clone(), window))
+            })
+            .collect();
     }
     if let Some(entries) = value.get("env").and_then(Value::as_object) {
         for (key, val) in entries {
@@ -202,6 +231,24 @@ pub(crate) fn prepare_spawn_env(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_model_compact_windows_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        for value in serde_json::json!(["auto", 99999, 0, "250000", null])
+            .as_array()
+            .unwrap()
+        {
+            let config = serde_json::json!({"modelSettings": {
+                "valid":{"autoCompactWindow":100000}, "empty":{}, "other":{"autoCompactWindow":value}
+            }});
+            fs::write(&file, config.to_string()).unwrap();
+            let settings = read_native_settings(Some(dir.path()));
+            assert_eq!(settings.warning, None);
+            assert_eq!(settings.compact_windows, [("valid".into(), 100_000)].into());
+        }
+    }
 
     #[test]
     fn entrypoint_precedence_and_host_session_scrub() {

@@ -20,6 +20,7 @@ use verre_proto::{
     AgentAuth, AgentCapabilities, AgentInfo, AgentKind, AuthState,
 };
 
+mod context;
 mod events;
 mod history;
 mod process_env;
@@ -398,13 +399,30 @@ impl Agent for ClaudeAgent {
     async fn read(&self, native_id: &str, _cwd: Option<&Path>) -> Result<Transcript> {
         let root = self.projects.clone();
         let id = native_id.to_owned();
-        disk(move || history::read(&root, &id)).await
+        let live = self.live(native_id);
+        let spec = self
+            .spec
+            .clone()
+            .unwrap_or_else(|| SpawnSpec::new("claude"));
+        disk(move || {
+            let windows = match live {
+                Some(session) => session.context_windows(),
+                None => {
+                    let dir = process_env::resolve_config_dir(&spec, &root);
+                    let settings = process_env::read_native_settings(dir.as_deref());
+                    settings.context_windows(&spec)
+                }
+            };
+            history::read(&root, &id, windows)
+        })
+        .await
     }
 
     async fn start(&self, req: StartRequest, sink: EventSink) -> Result<Arc<dyn Session>> {
         let session = self
             .launch(uuid()?, Some(req.cwd), LaunchMode::New, req.options, sink)
             .await?;
+        session.track_context();
         if let Err(error) = session.send(req.content).await {
             session.detach().await;
             return Err(error);
@@ -439,7 +457,9 @@ impl Agent for ClaudeAgent {
         options: BTreeMap<String, String>,
         sink: EventSink,
     ) -> Result<Arc<dyn Session>> {
-        Ok(self.resume(native_id, cwd, options, sink).await?)
+        let session = self.resume(native_id, cwd, options, sink).await?;
+        session.track_context();
+        Ok(session)
     }
 
     async fn fork(
@@ -464,7 +484,7 @@ impl Agent for ClaudeAgent {
                     "Claude session has no known working directory",
                 )
             })?;
-        Ok(self
+        let session = self
             .launch(
                 uuid()?,
                 Some(cwd),
@@ -475,7 +495,9 @@ impl Agent for ClaudeAgent {
                 BTreeMap::new(),
                 sink,
             )
-            .await?)
+            .await?;
+        session.track_context();
+        Ok(session)
     }
 
     /// Renames a live session through Claude's `rename_session` control request, or falls back to

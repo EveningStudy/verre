@@ -436,7 +436,7 @@ async fn test() {
         json!({"type":"user","uuid":"history-user","sessionId":ID,"cwd":original,"entrypoint":"sdk-cli","timestamp":"2026-11-23T00:00:00.100Z","message":{"content":"Initial title"}}),
         json!({"type":"summary","summary":"Generated summary"}),
         json!({"type":"custom-title","customTitle":"Own Title"}),
-        json!({"type":"assistant","uuid":ASSISTANT_ID,"message":{"id":"history-api","model":"haiku","content":[{"type":"tool_use","id":"call","name":"Agent","input":{}}]}}),
+        json!({"type":"assistant","uuid":ASSISTANT_ID,"message":{"id":"history-api","model":"haiku","usage":{"input_tokens":75000},"content":[{"type":"tool_use","id":"call","name":"Agent","input":{}}]}}),
         json!({"type":"user","uuid":"history-result","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"done"}]},"toolUseResult":{"agentId":"child"}}),
         json!({"type":"assistant","uuid":"history-inline","isSidechain":true,"agentId":"child","message":{"content":[{"type":"text","text":"inline"}]}}),
         json!({"type":"system","subtype":"compact_boundary","uuid":"compact"}),
@@ -546,12 +546,75 @@ async fn test() {
         assert_eq!(spawn["cwd"], json!(original));
         forked.detach().await;
     }
+    context_usage(temp.path()).await;
     rollback(&agent, temp.path(), &project).await;
     verre_entrypoint_history_and_native_fast_mode().await;
     agent.shutdown().await;
     println!(
         "fake Claude passed: no injection, streaming, permissions, interrupt, history, resume, fork, rewind, side questions, env & fastMode"
     );
+}
+
+async fn context_usage(root: &Path) {
+    let mut spec = SpawnSpec::new(env::current_exe().unwrap());
+    spec.env.insert("FAKE_CLAUDE_MODE".into(), "context".into());
+    let agent = ClaudeAgent::from_spec(Some(spec), root);
+    let history = agent.read(ID, None).await.unwrap();
+    assert_eq!(history.usage.last_turn.unwrap().context_used, Some(75_000));
+    let (sink, mut events) = unbounded_channel();
+    let resumed = agent.attach(ID, Some(root), sink).await.unwrap();
+    let live = next_context(&mut events, 80_000).await;
+    assert_eq!(live.context_window, Some(250_000));
+    resumed.set_option("model", "haiku").await.unwrap();
+    next_context(&mut events, 19_000).await;
+    let switched = next_context(&mut events, 20_000).await;
+    assert_eq!(switched.context_window, Some(200_000));
+    resumed.detach().await;
+
+    let (sink, mut events) = unbounded_channel();
+    let session = agent
+        .start(
+            StartRequest {
+                cwd: root.into(),
+                content: vec![text("ping")],
+                options: BTreeMap::new(),
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+    let delta = next_context(&mut events, 55).await;
+    assert_eq!(delta.input, Some(52));
+    let summary = next_context(&mut events, 80_000).await;
+    assert_eq!(summary.context_window, Some(250_000));
+    assert_eq!(summary.input, Some(900));
+    session.detach().await;
+
+    let (sink, mut events) = unbounded_channel();
+    let fork = agent.fork(ID, Some(root), None, sink).await.unwrap();
+    let initial = next_context(&mut events, 80_000).await;
+    assert_eq!(initial.context_window, Some(250_000));
+    fork.detach().await;
+}
+
+async fn next_context(
+    events: &mut UnboundedReceiver<SessionEvent>,
+    used: u64,
+) -> verre_proto::TokenUsage {
+    loop {
+        if let SessionEvent::Usage(usage) = next(events).await {
+            if let Some(last) = usage.last_turn {
+                assert_ne!(
+                    last.context_used,
+                    Some(199_999),
+                    "stale pre-compaction reply"
+                );
+                if last.context_used == Some(used) {
+                    return last;
+                }
+            }
+        }
+    }
 }
 
 async fn verre_entrypoint_history_and_native_fast_mode() {
@@ -928,6 +991,8 @@ fn fake(args: &[String]) {
     let mut folded = None;
     let mut checkpoint = Value::Null;
     let mut marker = None;
+    let mut switched = false;
+    let mut compacted = false;
     let mode = env::var("FAKE_CLAUDE_MODE").ok();
     assert!(env::var_os("CLAUDECODE").is_none());
     if mode.as_deref() == Some("native_fast_mode") {
@@ -967,6 +1032,28 @@ fn fake(args: &[String]) {
             "control_request" => {
                 let req = &row["request"];
                 let response = match req["subtype"].as_str().unwrap() {
+                    "initialize" if mode.as_deref() == Some("context") => {
+                        json!({"claude_code_version":"2.1.354", "commands":[], "models":[]})
+                    }
+                    "get_context_usage" if mode.as_deref() == Some("context") => {
+                        assert_eq!(
+                            req,
+                            &json!({"subtype":"get_context_usage","detail":"summary"})
+                        );
+                        if switched && !compacted {
+                            compacted = true;
+                            emit(
+                                json!({"type":"system","subtype":"compact_boundary","compact_metadata":{"post_tokens":19000}}),
+                            );
+                            json!({"model":"haiku","totalTokens":199999,"maxTokens":200000})
+                        } else if switched {
+                            json!({"model":"haiku","totalTokens":20000,"maxTokens":200000})
+                        } else if first && args[PREFIX.len()] == "--session-id" {
+                            json!({"model":"custom","totalTokens":5000,"maxTokens":250000})
+                        } else {
+                            json!({"model":"custom","totalTokens":80000,"maxTokens":250000,"autoCompactThreshold":220000})
+                        }
+                    }
                     "initialize" => {
                         assert_eq!(req, &json!({"subtype":"initialize"}));
                         if mode.as_deref() == Some("native_fast_mode") {
@@ -1022,6 +1109,7 @@ fn fake(args: &[String]) {
                     },
                     "set_model" => {
                         assert_eq!(req["model"], "haiku");
+                        switched = true;
                         json!({})
                     }
                     "set_permission_mode" => {
@@ -1138,6 +1226,25 @@ fn fake(args: &[String]) {
                         }
                     }));
                 }
+            }
+            "user" if mode.as_deref() == Some("context") => {
+                first = false;
+                emit(row);
+                stream(
+                    json!({"type":"message_start","message":{"id":"msg","model":"custom","usage":{"input_tokens":30}}}),
+                );
+                emit(
+                    json!({"type":"assistant","message":{"id":"msg","model":"custom","usage":{"input_tokens":30}}}),
+                );
+                stream(
+                    json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},
+                    "usage":{"input_tokens":12,"cache_read_input_tokens":40,"output_tokens":3}}),
+                );
+                stream(json!({"type":"message_stop"}));
+                emit(
+                    json!({"type":"result","subtype":"success","usage":{"input_tokens":900},
+                    "modelUsage":{"custom":{"contextWindow":1000000,"inputTokens":900}}}),
+                );
             }
             "user" if mode.as_deref() == Some("native_fast_mode") => {
                 emit(row);
