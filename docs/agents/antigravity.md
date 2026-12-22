@@ -6,7 +6,7 @@ Verre starts the unmodified Antigravity CLI that is installed on the machine as 
 
 This is the integration Google documents for ACP clients ("Any ACP client can launch Antigravity CLI", <https://antigravity.google/docs/ide/extensions/acp/>) and the same path Zed, JetBrains IDEs and T3 Code use.
 
-ACP carries no account quota. Since Antigravity CLI 1.5.22, Verre reads it with the CLI's own `agy usage --json`, which queries the account without starting a conversation or spending quota. Verre runs it when it detects agents and again at most every 30 seconds after a turn ends. Each model group's 5-hour and weekly buckets appear as limits such as `Gemini Models (5h)`.
+ACP carries no account quota. Since Antigravity CLI 1.5.22, Verre reads it with the CLI's own `agy usage --json` (with `--log-file` pointed at the null device, so no log is left per run), which queries the account without starting a conversation or spending quota. Verre runs it when it detects agents and again at most every 30 seconds after a turn ends. Each model group's 5-hour and weekly buckets appear as limits such as `Gemini Models (5h)`.
 
 ACP gives Antigravity no session delete either. Its CLI has one, `agy conversations clean --yes <id>`, and Verre's Delete runs exactly that. On Windows a running `agy` keeps the files of the conversations it opened locked, so Verre first stops its own Antigravity runtime when no other conversation is open in it. If another Antigravity window still has the conversation open, the delete fails and says so.
 
