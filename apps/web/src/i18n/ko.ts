@@ -243,6 +243,7 @@ export const ko: Record<MessageKey, string> = {
   "composer.moreOptions": "추가 옵션",
   "composer.loadOptions": "옵션…",
   "composer.modelUnavailable": "이전 모델을 사용할 수 없습니다. 옵션을 불러오거나 기본 모델을 사용하세요.",
+  "composer.modelWithdrawn": "{agent} 목록에 마지막으로 사용한 모델이 더 이상 없습니다. 다른 모델을 선택하거나 기본 모델을 사용하세요.",
   "composer.useDefaultModel": "기본 모델 사용",
   "composer.resetDefault": "기본값으로 재설정",
 

@@ -232,6 +232,10 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const savedModel = modelMemory && (modelMemory.model ?? modelMemory.options?.[model?.id ?? "model"]);
   const missingModel = !!savedModel && model?.currentValue !== savedModel && defaultModelAcceptedFor !== optionContext;
 
+  const missingModelMessage = model && savedModel && !model.choices.some((choice) => choice.value === savedModel)
+    ? t("composer.modelWithdrawn", { agent: agent?.name ?? "" })
+    : t("composer.modelUnavailable");
+
   const prepareOptions = () => {
     if (!agent) return;
     const seq = ++reqSeqRef.current;
@@ -281,7 +285,11 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           return;
         }
         const applied = result.options.find((option) => option.id === optionId);
-        if (result.needsSession || applied?.currentValue !== value) throw new Error(t("composer.modelUnavailable"));
+        if (result.needsSession || !applied) throw new Error(t("composer.modelUnavailable"));
+        if (applied.currentValue !== value) {
+          toast.error(t("composer.modelWithdrawn", { agent: agent.name }));
+          return hydrateLoadedOptions(agent.id, effectiveCwd, realProjectCwd, result, seq);
+        }
         setDefaultModelAcceptedFor(null);
         rememberAgentOption(agent.id, realProjectCwd, changed, value, defaults[optionId], value, bypassMemoryScope);
         setBaseOptions(result.options);
@@ -336,7 +344,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
     : unknownFolder ? t("remote.knownProject")
       : missingFolder ? t("sidebar.missing")
         : loadingOptions || optionsReadyFor !== optionContext ? t("common.loading")
-          : missingModel ? t("composer.modelUnavailable") : null;
+          : missingModel ? missingModelMessage : null;
   const agentName = agent?.name ?? "";
   const sidebarCollapsed = useSidebarCollapsed();
   const integratedTitleBar = useIntegratedTitleBar();
@@ -437,7 +445,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
               {missingModel && !loadingOptions && !needsSignIn ? (
                 <button
                   type="button"
-                  title={t("composer.modelUnavailable")}
+                  title={missingModelMessage}
                   onClick={() => setDefaultModelAcceptedFor(optionContext)}
                   className={composerControlClass}
                 >

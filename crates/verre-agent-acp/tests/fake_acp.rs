@@ -2069,8 +2069,13 @@ async fn suites() {
         .await
         .unwrap();
     assert!(pro.options.iter().any(|o| o.id == "effortLevel"));
+    let retired = dynamic
+        .prepare_options(None, &BTreeMap::from([("model".into(), "retired".into())]))
+        .await
+        .unwrap();
+    assert_eq!(retired.options, base.options);
 
-    let (sink, _events) = mpsc::unbounded_channel();
+    let (sink, mut events) = mpsc::unbounded_channel();
     let rejected = dynamic
         .start(
             StartRequest {
@@ -2082,6 +2087,13 @@ async fn suites() {
         )
         .await;
     assert!(matches!(rejected, Err(error) if error.code == ErrorCode::BadRequest));
+    let mut offered = None;
+    while let Ok(event) = events.try_recv() {
+        if let SessionEvent::Options(options) = event {
+            offered = Some(options);
+        }
+    }
+    assert_eq!(offered.unwrap(), base.options);
     let log = dynamic.wire_log().await.unwrap().snapshot();
     assert!(!log
         .iter()

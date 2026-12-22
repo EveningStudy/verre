@@ -238,6 +238,16 @@ impl AcpSession {
         });
     }
 
+    /// Reports what the session offered at its start, for a caller that will not get the session.
+    pub fn report_initial_options(&self) {
+        if let Some(initial) = self.initial_options.get() {
+            self.state
+                .lock()
+                .unwrap()
+                .emit(SessionEvent::Options(initial.options.clone()));
+        }
+    }
+
     async fn submit_prompt(
         self: &Arc<Self>,
         params: Value,

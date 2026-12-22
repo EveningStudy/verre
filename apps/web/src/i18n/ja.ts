@@ -243,6 +243,7 @@ export const ja: Record<MessageKey, string> = {
   "composer.moreOptions": "その他のオプション",
   "composer.loadOptions": "オプション…",
   "composer.modelUnavailable": "前回のモデルは利用できません。オプションを読み込むか既定のモデルを使用してください。",
+  "composer.modelWithdrawn": "前回使用したモデルは {agent} の一覧にありません。別のモデルを選ぶか既定のモデルを使用してください。",
   "composer.useDefaultModel": "既定のモデルを使用",
   "composer.resetDefault": "デフォルトに戻す",
 

@@ -243,6 +243,7 @@ export const zh: Record<MessageKey, string> = {
   "composer.moreOptions": "更多选项",
   "composer.loadOptions": "选项…",
   "composer.modelUnavailable": "上次选择的模型暂不可用。请加载选项，或者选用代理默认模型。",
+  "composer.modelWithdrawn": "{agent} 已不再提供上次使用的模型。请换一个模型，或使用默认模型。",
   "composer.useDefaultModel": "使用默认模型",
   "composer.resetDefault": "恢复默认",
 

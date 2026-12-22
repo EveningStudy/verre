@@ -241,6 +241,7 @@ export const en = {
   "composer.moreOptions": "More options",
   "composer.loadOptions": "Options…",
   "composer.modelUnavailable": "The previous model is unavailable. Load options or choose the agent default.",
+  "composer.modelWithdrawn": "{agent} no longer lists the model you last used. Choose another or use its default.",
   "composer.useDefaultModel": "Use default model",
   "composer.resetDefault": "Reset to default",
 

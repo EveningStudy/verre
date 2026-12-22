@@ -243,6 +243,7 @@ export const es: Record<MessageKey, string> = {
   "composer.moreOptions": "Más opciones",
   "composer.loadOptions": "Opciones…",
   "composer.modelUnavailable": "El modelo anterior no está disponible. Carga las opciones o usa el modelo predeterminado.",
+  "composer.modelWithdrawn": "{agent} ya no ofrece el último modelo que usaste. Elige otro o usa el predeterminado.",
   "composer.useDefaultModel": "Usar modelo predeterminado",
   "composer.resetDefault": "Restablecer valores",
 

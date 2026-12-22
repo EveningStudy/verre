@@ -445,8 +445,8 @@ impl Core {
         } else {
             crate::files::directory(Path::new(&params.cwd))?
         };
-        let (sink, events) = mpsc::unbounded_channel();
-        let session = self
+        let (sink, mut events) = mpsc::unbounded_channel();
+        let started = self
             .user_agent_call_on(&registry, &params.agent_id, || {
                 agent.start(
                     StartRequest {
@@ -457,8 +457,28 @@ impl Core {
                     sink.clone(),
                 )
             })
-            .await?;
+            .await;
         drop(sink);
+        let session = match started {
+            Ok(session) => session,
+            Err(error) => {
+                let mut offered = None;
+                while let Ok(event) = events.try_recv() {
+                    if let SessionEvent::Options(options) = event {
+                        offered = Some(options);
+                    }
+                }
+                if let Some(options) = offered.filter(|options| {
+                    params
+                        .options
+                        .iter()
+                        .any(|(id, value)| !offers_choice(options, id, value))
+                }) {
+                    self.remember_refusal(&params.agent_id, &cwd, options).await;
+                }
+                return Err(error);
+            }
+        };
         if session.native_id().is_empty() {
             session.detach().await;
             return Err(internal("Agent returned an empty native session id"));
@@ -2942,12 +2962,20 @@ impl Timeline {
 }
 
 /// Whether `options` are `before` with some options missing and none of their own, as an agent
-/// that lost its backend reports them. A catalog that changed brings options of its own, so it
-/// is remembered as reported.
+/// that lost its backend reports them. Such an agent has no models to offer: a list with models,
+/// or with options of its own, is what the account has now and is remembered as reported.
 pub(crate) fn offers_fewer(options: &[ConfigOption], before: &[ConfigOption]) -> bool {
     let has = |options: &[ConfigOption], id: &str| options.iter().any(|option| option.id == id);
-    before.iter().any(|old| !has(options, &old.id))
+    models(options).next().is_none()
+        && before.iter().any(|old| !has(options, &old.id))
         && options.iter().all(|option| has(before, &option.id))
+}
+
+pub(crate) fn models(options: &[ConfigOption]) -> impl Iterator<Item = &str> {
+    options
+        .iter()
+        .filter(|option| option.category == ConfigCategory::Model)
+        .flat_map(|option| option.choices.iter().map(|choice| choice.value.as_str()))
 }
 
 /// Whether `options` show `value` as the model; an agent that lost its backend offers no models.
@@ -3954,9 +3982,16 @@ mod tests {
         assert_eq!(remembered(&core), all);
         thread.handle(
             generation,
-            SessionEvent::Options(options(&["model", "mode"], "pro")),
+            SessionEvent::Options(options(&["thought_level", "mode"], "")),
         );
         assert_eq!(remembered(&core), all);
+
+        // Models show that the agent has its backend, so the options missing next to them are gone.
+        thread.handle(
+            generation,
+            SessionEvent::Options(options(&["model", "mode"], "pro")),
+        );
+        assert_eq!(remembered(&core), ["model", "mode"]);
     }
 
     #[tokio::test]
@@ -4114,7 +4149,7 @@ mod tests {
             .set_thread_options("antigravity:c1", &options(&all, "pro"))
             .unwrap();
         let (thread, generation) = attached(&core);
-        let two = options(&["model", "mode"], "pro");
+        let two = options(&["thought_level", "mode"], "");
         thread.handle(generation, SessionEvent::Options(two.clone()));
         assert_eq!(remembered(&core), all);
         let _ = thread.state.lock().unwrap().vouch_confirmed(generation);

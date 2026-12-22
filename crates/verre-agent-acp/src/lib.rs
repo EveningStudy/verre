@@ -1248,7 +1248,9 @@ impl Agent for AcpAgent {
                 }) {
                     return Err(AgentError::new(
                         ErrorCode::BadRequest,
-                        format!("The agent did not apply {id}={value}. Load the available options and try again"),
+                        format!(
+                            "The agent did not apply {id}={value}. Choose another and send again"
+                        ),
                     ));
                 }
                 Ok(())
@@ -1256,6 +1258,7 @@ impl Agent for AcpAgent {
         match applied {
             Ok(()) => {}
             Err(error) => {
+                session.report_initial_options();
                 // Prompt has not been sent yet; clean up the empty native session when supported.
                 let _lifecycle = runtime.connection.lifecycle.lock().await;
                 runtime.discard_prepared(session).await;
@@ -1648,8 +1651,18 @@ async fn apply_options(
             }
         }
     }
+    let offered = session.options().options;
     for (id, value) in desired {
-        target.insert(id.clone(), value.clone());
+        // A model that is gone leaves the initial one to be restored.
+        let gone = offered.iter().any(|option| {
+            option.id == *id
+                && option.category == verre_proto::ConfigCategory::Model
+                && !option.choices.is_empty()
+                && !option.choices.iter().any(|choice| choice.value == *value)
+        });
+        if !gone {
+            target.insert(id.clone(), value.clone());
+        }
     }
     if target.is_empty() {
         return Ok(());
