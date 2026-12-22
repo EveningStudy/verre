@@ -434,6 +434,7 @@ impl FakeSession {
                         },
                     ],
                 },
+                blocking: true,
                 resolution: None,
             }),
         );

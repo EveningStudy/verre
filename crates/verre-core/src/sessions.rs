@@ -76,7 +76,12 @@ struct Timeline {
     last_access: Instant,
     raw_saved_at: Option<Instant>,
     status: ThreadStatus,
+    /// Requests the agent waits on.
     pending: HashMap<String, usize>,
+    /// Open questions the agent does not wait on. They outlive their turn and session.
+    questions: HashMap<String, usize>,
+    /// Answers to `questions` on their way to the agent, whose user messages settle nothing else.
+    sent_answers: Vec<Vec<ContentBlock>>,
     queue: VecDeque<QueuedMessage>,
     queue_seq: u64,
     accepted_sends: VecDeque<(String, String)>,
@@ -1122,6 +1127,11 @@ impl Thread {
             }
             SessionEvent::Item(draft) => {
                 state.session_items = true;
+                if let ItemKind::UserMessage { content } = &draft.kind {
+                    if !state.by_id.contains_key(&draft.id) {
+                        state.settle_questions(&core, content);
+                    }
+                }
                 state.index_dirty |= matches!(
                     draft.kind,
                     ItemKind::UserMessage { .. }
@@ -1790,6 +1800,13 @@ impl Thread {
     }
 
     pub(crate) async fn respond(self: &Arc<Self>, params: ThreadRespondParams) -> Result<()> {
+        if let Some(index) = self.take_question(&params.request_id) {
+            let thread = self.clone();
+            // A client that disconnects meanwhile must not leave the question claimed.
+            return tokio::spawn(async move { thread.answer_question(index, params).await })
+                .await
+                .map_err(internal)?;
+        }
         let _operation = self.operations.lock().await;
         let (session, generation) = {
             let state = self.state.lock().unwrap();
@@ -1823,6 +1840,71 @@ impl Thread {
             tokio::spawn(async move { thread.send_queued().await });
         }
         Ok(())
+    }
+
+    /// Claims an open question, so nothing else settles it while its answer is on its way.
+    fn take_question(&self, id: &str) -> Option<usize> {
+        self.state.lock().unwrap().questions.remove(id)
+    }
+
+    /// Sends the answer to a question the agent did not wait on as the user's next message.
+    async fn answer_question(
+        self: &Arc<Self>,
+        index: usize,
+        params: ThreadRespondParams,
+    ) -> Result<()> {
+        let core = self.core();
+        let ThreadRespondParams {
+            thread_id,
+            request_id,
+            resolution,
+        } = params;
+        let content = {
+            let mut state = self.state.lock().unwrap();
+            let content = match (&state.items[index].kind, &resolution) {
+                (_, RequestResolution::Cancelled) => Ok(None),
+                (
+                    ItemKind::Request(InteractionRequest {
+                        body: RequestBody::Questions { questions },
+                        ..
+                    }),
+                    RequestResolution::Answered { answers },
+                ) => answer_text(questions, answers)
+                    .map(|text| Some(vec![ContentBlock::Text { text }])),
+                _ => Err(bad_request("Resolution does not match the question")),
+            };
+            if let Ok(Some(content)) = &content {
+                state.sent_answers.push(content.clone());
+            }
+            content
+        };
+        let sent = match content {
+            Ok(Some(content)) => {
+                let sent = self.send(content.clone(), None).await;
+                if sent.is_err() {
+                    let mut state = self.state.lock().unwrap();
+                    state.sent_answers.retain(|answer| *answer != content);
+                }
+                sent.map(|_| core.wake_archived_thread(&thread_id))
+            }
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        };
+        let mut state = self.state.lock().unwrap();
+        // The timeline may have been rebuilt from history without the question meanwhile.
+        if state.items.get(index).is_some_and(|item| {
+            matches!(&item.kind, ItemKind::Request(request) if request.request_id == request_id)
+        }) {
+            state.questions.insert(request_id.clone(), index);
+        }
+        if sent.is_ok() {
+            if let Some(event) = state.resolve(&request_id, resolution) {
+                state.emit(&core, event);
+            }
+        }
+        state.update_status();
+        state.changed_without_bump(&core);
+        sent
     }
 
     pub(crate) fn set_native_title(&self, title: String) {
@@ -2230,6 +2312,8 @@ impl Timeline {
             last_access: Instant::now(),
             raw_saved_at: None,
             pending: HashMap::new(),
+            questions: HashMap::new(),
+            sent_answers: Vec::new(),
             queue: VecDeque::new(),
             queue_seq: 0,
             accepted_sends: VecDeque::new(),
@@ -2361,6 +2445,7 @@ impl Timeline {
         self.items.clear();
         self.by_id.clear();
         self.pending.clear();
+        self.questions.clear();
         self.native_children.clear();
         self.native_user_ids.clear();
         self.confirmed_turn_ends.clear();
@@ -2765,10 +2850,15 @@ impl Timeline {
             }
         }
         if let ItemKind::Request(request) = &item.kind {
-            if request.resolution.is_none() {
-                self.pending.insert(request.request_id.clone(), index);
+            let open = if request.blocking {
+                &mut self.pending
             } else {
-                self.pending.remove(&request.request_id);
+                &mut self.questions
+            };
+            if request.resolution.is_none() {
+                open.insert(request.request_id.clone(), index);
+            } else {
+                open.remove(&request.request_id);
             }
         }
         if index == next {
@@ -2846,7 +2936,11 @@ impl Timeline {
     }
 
     fn resolve(&mut self, id: &str, resolution: RequestResolution) -> Option<ThreadEvent> {
-        let item = &mut self.items[self.pending.remove(id)?];
+        let index = self
+            .pending
+            .remove(id)
+            .or_else(|| self.questions.remove(id))?;
+        let item = &mut self.items[index];
         if let ItemKind::Request(request) = &mut item.kind {
             request.resolution = Some(resolution);
         }
@@ -2865,6 +2959,24 @@ impl Timeline {
             .collect();
         for request in requests {
             if let Some(event) = self.resolve(&request, RequestResolution::Cancelled) {
+                self.emit(core, event);
+            }
+        }
+    }
+
+    /// A message the user typed is the reply to every question still open, unless it carries the
+    /// answer to one of them.
+    fn settle_questions(&mut self, core: &Core, content: &[ContentBlock]) {
+        if let Some(index) = self.sent_answers.iter().position(|sent| sent == content) {
+            self.sent_answers.remove(index);
+            return;
+        }
+        let open: Vec<_> = self.questions.keys().cloned().collect();
+        for id in open {
+            let resolution = RequestResolution::Answered {
+                answers: BTreeMap::new(),
+            };
+            if let Some(event) = self.resolve(&id, resolution) {
                 self.emit(core, event);
             }
         }
@@ -2914,7 +3026,8 @@ impl Timeline {
         if self.status != ThreadStatus::Error {
             self.summary.unseen_failure_id = None;
         }
-        self.summary.status = if self.pending.is_empty() {
+        let asking = self.status == ThreadStatus::Running && !self.questions.is_empty();
+        self.summary.status = if self.pending.is_empty() && !asking {
             self.status
         } else {
             ThreadStatus::AwaitingInput
@@ -2959,6 +3072,32 @@ impl Timeline {
         );
         core.thread_changed(self.summary.clone());
     }
+}
+
+/// The message that answers `questions`: the answer alone for one question, and each question
+/// with its answer for several.
+fn answer_text(questions: &[Question], answers: &BTreeMap<String, Vec<String>>) -> Result<String> {
+    if answers
+        .keys()
+        .any(|id| !questions.iter().any(|question| question.id == *id))
+    {
+        return Err(bad_request("Unknown question id"));
+    }
+    let replies: Vec<_> = questions
+        .iter()
+        .filter_map(|question| {
+            let answer = answers.get(&question.id)?.join(", ");
+            let answer = answer.trim();
+            (!answer.is_empty()).then(|| match questions {
+                [_] => answer.to_owned(),
+                _ => format!("{}\n{answer}", question.text),
+            })
+        })
+        .collect();
+    if replies.is_empty() {
+        return Err(bad_request("Answer at least one question"));
+    }
+    Ok(replies.join("\n\n"))
 }
 
 /// Whether `options` are `before` with some options missing and none of their own, as an agent
@@ -3879,6 +4018,254 @@ mod tests {
                 .unwrap()
             })
             .collect()
+    }
+
+    /// An agent that takes messages while it works, and echoes them like a live session.
+    #[derive(Default)]
+    struct Asker {
+        sent: Mutex<Vec<String>>,
+        refuse: std::sync::atomic::AtomicBool,
+        thread: Mutex<Option<(std::sync::Weak<Thread>, u64)>>,
+    }
+
+    #[verre_agent_api::async_trait]
+    impl Session for Asker {
+        fn native_id(&self) -> &str {
+            "c1"
+        }
+        async fn send(&self, content: Vec<ContentBlock>) -> Result<()> {
+            if self.refuse.load(Ordering::Relaxed) {
+                return Err(internal("refused"));
+            }
+            let [ContentBlock::Text { text }] = content.as_slice() else {
+                panic!("expected one text block");
+            };
+            let mut sent = self.sent.lock().unwrap();
+            sent.push(text.clone());
+            let (thread, generation) = self.thread.lock().unwrap().clone().unwrap();
+            thread.upgrade().unwrap().handle(
+                generation,
+                SessionEvent::Item(user(&format!("sent-{}", sent.len()), None, text)),
+            );
+            Ok(())
+        }
+        async fn interrupt(&self) -> Result<()> {
+            Ok(())
+        }
+        async fn set_option(&self, _: &str, _: &str) -> Result<Vec<ConfigOption>> {
+            unreachable!()
+        }
+        async fn respond(&self, _: &str, _: RequestResolution) -> Result<()> {
+            panic!("the agent does not wait for these answers")
+        }
+        async fn detach(&self) {}
+        fn wire_log(&self) -> Arc<verre_agent_api::WireLog> {
+            Arc::new(verre_agent_api::WireLog::new(1024))
+        }
+    }
+
+    #[verre_agent_api::async_trait]
+    impl verre_agent_api::Agent for Asker {
+        fn id(&self) -> &str {
+            "codex"
+        }
+        fn snapshot(&self) -> Option<AgentInfo> {
+            let mut info = crate::registry::disabled_info("codex");
+            info.installed = true;
+            info.capabilities.mid_turn_input = true;
+            Some(info)
+        }
+        async fn info(&self) -> AgentInfo {
+            self.snapshot().unwrap()
+        }
+        async fn authenticate(&self, _: &str) -> Result<AuthenticateResult> {
+            unreachable!()
+        }
+        async fn options(
+            &self,
+            _: Option<&Path>,
+            _: &BTreeMap<String, String>,
+        ) -> Result<verre_agent_api::AgentOptions> {
+            unreachable!()
+        }
+        async fn list(&self, _: Option<String>) -> Result<verre_agent_api::SessionPage> {
+            unreachable!()
+        }
+        async fn read(&self, _: &str, _: Option<&Path>) -> Result<Transcript> {
+            unreachable!()
+        }
+        async fn start(
+            &self,
+            _: StartRequest,
+            _: verre_agent_api::EventSink,
+        ) -> Result<Arc<dyn Session>> {
+            unreachable!()
+        }
+        async fn attach(
+            &self,
+            _: &str,
+            _: Option<&Path>,
+            _: verre_agent_api::EventSink,
+        ) -> Result<Arc<dyn Session>> {
+            unreachable!()
+        }
+        async fn shutdown(&self) {}
+    }
+
+    /// A running thread whose agent asked `ids` without waiting, each a request with two questions.
+    fn asking(ids: &[&str]) -> (tempfile::TempDir, Arc<Core>, Arc<Thread>, Arc<Asker>) {
+        let root = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let registry = crate::registry::Registry::new([
+            Arc::new(Asker::default()) as Arc<dyn verre_agent_api::Agent>
+        ])
+        .unwrap();
+        let core = Core::new(home, registry);
+        let session = Arc::new(Asker::default());
+        let mut state = Timeline::new(new_summary("codex", "c1", "c1".into(), None));
+        state.session = Some(session.clone());
+        state.summary.live = true;
+        let thread = Arc::new(Thread::new(&core, state));
+        *session.thread.lock().unwrap() = Some((Arc::downgrade(&thread), 0));
+        thread.handle(0, SessionEvent::Status(ThreadStatus::Running));
+        for id in ids {
+            let questions = ["Which branch?", "Push it?"]
+                .iter()
+                .enumerate()
+                .map(|(index, text)| Question {
+                    id: index.to_string(),
+                    header: None,
+                    text: (*text).into(),
+                    choices: Vec::new(),
+                    multi_select: false,
+                    allow_free_text: true,
+                    required: true,
+                })
+                .collect();
+            thread.handle(
+                0,
+                SessionEvent::Item(ItemDraft {
+                    id: (*id).into(),
+                    ts: None,
+                    turn_id: Some("t1".into()),
+                    kind: ItemKind::Request(InteractionRequest {
+                        request_id: (*id).into(),
+                        call_id: None,
+                        title: "Question".into(),
+                        detail: None,
+                        body: RequestBody::Questions { questions },
+                        blocking: false,
+                        resolution: None,
+                    }),
+                }),
+            );
+        }
+        (root, core, thread, session)
+    }
+
+    fn answered(answers: &[(&str, &str)]) -> RequestResolution {
+        RequestResolution::Answered {
+            answers: answers
+                .iter()
+                .map(|(id, answer)| ((*id).into(), vec![(*answer).into()]))
+                .collect(),
+        }
+    }
+
+    async fn reply(thread: &Arc<Thread>, id: &str, resolution: RequestResolution) -> Result<()> {
+        thread
+            .respond(ThreadRespondParams {
+                thread_id: "codex:c1".into(),
+                request_id: id.into(),
+                resolution,
+            })
+            .await
+    }
+
+    fn status(thread: &Thread) -> ThreadStatus {
+        thread.state.lock().unwrap().summary.status
+    }
+
+    fn resolution(thread: &Thread, id: &str) -> Option<RequestResolution> {
+        let state = thread.state.lock().unwrap();
+        match &state.items[state.by_id[id]].kind {
+            ItemKind::Request(request) => request.resolution.clone(),
+            _ => panic!("expected a request"),
+        }
+    }
+
+    #[tokio::test]
+    async fn answering_a_question_the_agent_does_not_wait_on_sends_a_message() {
+        let (_root, _core, thread, session) = asking(&["a", "b"]);
+        assert_eq!(status(&thread), ThreadStatus::AwaitingInput);
+        assert!(reply(&thread, "a", answered(&[("9", "main")]))
+            .await
+            .is_err());
+        assert!(reply(&thread, "a", answered(&[])).await.is_err());
+        assert_eq!(resolution(&thread, "a"), None);
+
+        let answer = answered(&[("0", "main"), ("1", "yes")]);
+        reply(&thread, "a", answer.clone()).await.unwrap();
+        assert_eq!(
+            *session.sent.lock().unwrap(),
+            ["Which branch?\nmain\n\nPush it?\nyes"]
+        );
+        assert_eq!(resolution(&thread, "a"), Some(answer));
+        assert_eq!(resolution(&thread, "b"), None, "the other stays open");
+        assert_eq!(status(&thread), ThreadStatus::AwaitingInput);
+        assert!(reply(&thread, "a", answered(&[("0", "dev")]))
+            .await
+            .is_err());
+
+        reply(&thread, "b", RequestResolution::Cancelled)
+            .await
+            .unwrap();
+        assert_eq!(session.sent.lock().unwrap().len(), 1);
+        assert_eq!(status(&thread), ThreadStatus::Running);
+    }
+
+    #[tokio::test]
+    async fn an_open_question_outlives_its_turn_without_keeping_the_thread_busy() {
+        let (_root, _core, thread, session) = asking(&["a"]);
+        confirm(&thread, 0, "t1", StopReason::EndTurn);
+        assert_eq!(status(&thread), ThreadStatus::Idle);
+        assert!(!thread.state.lock().unwrap().active());
+        assert_eq!(resolution(&thread, "a"), None);
+
+        session.refuse.store(true, Ordering::Relaxed);
+        let answer = answered(&[("0", "main")]);
+        assert!(reply(&thread, "a", answer.clone()).await.is_err());
+        assert_eq!(
+            resolution(&thread, "a"),
+            None,
+            "a failed answer can be retried"
+        );
+        session.refuse.store(false, Ordering::Relaxed);
+        reply(&thread, "a", answer.clone()).await.unwrap();
+        assert_eq!(resolution(&thread, "a"), Some(answer));
+    }
+
+    #[tokio::test]
+    async fn a_typed_message_settles_open_questions() {
+        let (_root, _core, thread, session) = asking(&["a", "b"]);
+        let content = vec![ContentBlock::Text { text: "go".into() }];
+        thread.send(content, None).await.unwrap();
+        assert_eq!(*session.sent.lock().unwrap(), ["go"]);
+        for id in ["a", "b"] {
+            assert_eq!(resolution(&thread, id), Some(answered(&[])));
+        }
+        assert_eq!(status(&thread), ThreadStatus::Running);
+    }
+
+    #[test]
+    fn one_question_is_answered_without_repeating_it() {
+        let question: Question = serde_json::from_value(serde_json::json!({
+            "id": "0", "text": "Which branch?", "choices": [], "multiSelect": false,
+            "allowFreeText": true
+        }))
+        .unwrap();
+        let answers = BTreeMap::from([("0".to_owned(), vec![" main ".to_owned()])]);
+        assert_eq!(answer_text(&[question], &answers).unwrap(), "main");
     }
 
     fn remembered(core: &Core) -> Vec<String> {

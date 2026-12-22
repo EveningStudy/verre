@@ -385,6 +385,7 @@ export class MockTransport implements Transport {
           { id: "reject", label: "Reject", kind: "reject_once" },
         ],
       },
+      blocking: true,
       resolution: null,
     } satisfies ItemOf<"request">);
     this.updateSummary(thread, { status: "awaiting_input" });

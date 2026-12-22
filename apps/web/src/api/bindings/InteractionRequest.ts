@@ -3,10 +3,15 @@ import type { RequestBody } from "./RequestBody";
 import type { RequestResolution } from "./RequestResolution";
 
 /**
- * Something the agent is waiting on the user for. Stays in the timeline after it is resolved.
+ * Something the agent asks of the user. Stays in the timeline after it is resolved.
  */
 export type InteractionRequest = { requestId: string, 
 /**
  * The tool call this request is about, when there is one.
  */
-callId: string | null, title: string, detail: string | null, body: RequestBody, resolution: RequestResolution | null, };
+callId: string | null, title: string, detail: string | null, body: RequestBody, 
+/**
+ * Whether the agent waits for the answer. When false it keeps working, the answer goes out
+ * as a user message, and the request can still be answered after the turn ends.
+ */
+blocking: boolean, resolution: RequestResolution | null, };

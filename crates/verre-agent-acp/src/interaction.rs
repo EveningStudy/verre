@@ -139,6 +139,7 @@ impl Interaction {
                 title,
                 detail,
                 body,
+                blocking: true,
                 resolution: None,
             },
         ))

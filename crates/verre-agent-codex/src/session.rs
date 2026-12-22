@@ -430,7 +430,13 @@ impl Live {
                 self.emit(SessionEvent::Usage(state.usage.clone()));
             }
             "item/started" | "item/completed" => {
-                self.item_update(&mut state, &params["item"], turn, method == "item/started")
+                let started = method == "item/started";
+                self.item_update(&mut state, &params["item"], turn, started);
+                if !started {
+                    if let Some(questions) = interaction::async_questions(&params["item"], turn) {
+                        self.emit(SessionEvent::Item(questions));
+                    }
+                }
             }
             "item/agentMessage/delta" => self.message_delta(&mut state, params, turn),
             "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {

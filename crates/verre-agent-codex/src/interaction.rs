@@ -208,6 +208,7 @@ impl Pending {
                     title: title.into(),
                     detail,
                     body,
+                    blocking: true,
                     resolution: None,
                 }),
             },
@@ -271,6 +272,54 @@ impl Pending {
         }
         self.item
     }
+}
+
+/// The questions Codex attached to a message with `request_user_input_async`. It keeps working and
+/// takes the answer as the next user message.
+pub(crate) fn async_questions(message: &Value, turn: Option<&str>) -> Option<ItemDraft> {
+    if message["type"] != "agentMessage" {
+        return None;
+    }
+    let questions: Vec<_> = array(&message["questions"])
+        .iter()
+        .enumerate()
+        .filter_map(|(index, raw)| {
+            Some(Question {
+                id: index.to_string(),
+                header: None,
+                text: string(raw, "title")?,
+                choices: array(&raw["options"])
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|label| QuestionChoice {
+                        label: label.into(),
+                        description: None,
+                    })
+                    .collect(),
+                multi_select: false,
+                allow_free_text: true,
+                required: true,
+            })
+        })
+        .collect();
+    if questions.is_empty() {
+        return None;
+    }
+    let id = format!("{}:questions", message["id"].as_str()?);
+    Some(ItemDraft {
+        id: id.clone(),
+        ts: None,
+        turn_id: turn.map(str::to_owned),
+        kind: ItemKind::Request(InteractionRequest {
+            request_id: id,
+            call_id: None,
+            title: "Codex has a question".into(),
+            detail: None,
+            body: RequestBody::Questions { questions },
+            blocking: false,
+            resolution: None,
+        }),
+    })
 }
 
 fn approvals(decisions: Vec<Value>) -> (RequestBody, Response) {

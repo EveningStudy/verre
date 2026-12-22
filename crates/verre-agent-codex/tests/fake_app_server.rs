@@ -294,6 +294,13 @@ fn app_server() {
                         {"type": "text", "text": "steer exactly", "text_elements": []},
                     ]})
                 );
+                send(event(
+                    "item/completed",
+                    json!({"threadId": "thread-1", "turnId": "turn-1", "item":
+                    {"type": "agentMessage", "id": "ask", "text": "Which branch?\n- main\n- dev",
+                        "delivery": "async",
+                        "questions": [{"title": "Which branch?", "options": ["main", "dev"]}, {"title": "Why?", "options": null}]}}),
+                ));
                 json!({"turnId": "turn-1"})
             }
             "turn/interrupt" => {
@@ -780,6 +787,27 @@ async fn test_adapter() {
         "Waiting for approval."
     );
     first.send(vec![text("steer exactly")]).await.unwrap();
+    let mut asked = false;
+    let question = loop {
+        match recv(&mut events).await {
+            SessionEvent::Item(item) => match item.kind {
+                ItemKind::AgentMessage { text, .. } => asked |= text.starts_with("Which branch?"),
+                ItemKind::Request(request) => break request,
+                _ => {}
+            },
+            SessionEvent::Status(status) => assert_ne!(status, ThreadStatus::AwaitingInput),
+            _ => {}
+        }
+    };
+    assert!(asked, "the question also stays readable as a message");
+    assert!(!question.blocking);
+    let RequestBody::Questions { questions } = question.body else {
+        panic!("expected questions");
+    };
+    assert_eq!(questions[0].text, "Which branch?");
+    assert_eq!(questions[0].choices[1].label, "dev");
+    assert!(questions[0].allow_free_text);
+    assert!(questions[1].choices.is_empty());
     first.interrupt().await.unwrap();
     let mut merged_usage = false;
     loop {

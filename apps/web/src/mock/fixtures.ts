@@ -492,6 +492,7 @@ function mainThread(): MockThread {
           { id: "denied", label: "No, tell Codex what to do differently", kind: "reject_once" },
         ],
       },
+      blocking: true,
       resolution: { type: "selected", optionId: "approved" },
     })
     .tool({
@@ -799,6 +800,7 @@ function pendingThread(): MockThread {
           { id: "reject-once", label: "Reject", kind: "reject_once" },
         ],
       },
+      blocking: true,
       resolution: null,
     });
   return {
@@ -872,6 +874,7 @@ function questionThread(): MockThread {
           },
         ],
       },
+      blocking: true,
       resolution: null,
     });
   return {

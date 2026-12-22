@@ -73,6 +73,7 @@ The native protocol of the Codex desktop app and IDE extension. One long-lived p
 - New thread: `thread/start` with `cwd` only. Model, reasoning effort, approval policy and sandbox are sent only when the user changed them. Never send `baseInstructions`, `developerInstructions`, dynamic tools or config overrides.
 - Turn: `turn/start`; while running, a new message uses `turn/steer`; stop is `turn/interrupt`.
 - Server requests (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `item/tool/requestUserInput`, `mcpServer/elicitation/request`) become `InteractionRequest` items.
+- Questions Codex asks without waiting (`request_user_input_async`) arrive as `questions` on a completed `agentMessage`. The message stays in the timeline and an `InteractionRequest` with `blocking: false` follows it.
 - History: local inventory and native `thread/turns/list` and `thread/items/list`. Continue with `thread/resume`.
 - Options: `model/list` (models and their reasoning efforts), the collaboration/approval presets the server reports. Account: `account/read`, `account/login/*`, `account/rateLimits/read`.
 - Mentions: `skills/list` fills the composer's `@` menu. A chosen skill is inserted as `$name` text, which Codex resolves itself; a name shared by several skills is inserted as `[$name](path)`. Mentioned files stay as paths in the text, because Codex's structured `mention` input selects skills, plugins and apps, not files.
