@@ -218,6 +218,7 @@ export const zhHant: Record<MessageKey, string> = {
   "composer.slashCommand": "斜線命令",
   "composer.imageTooLarge": "單張圖片最大 20 MB，一則訊息中的圖片合計最大 24 MB。",
   "composer.imageType": "只能加入 PNG、JPEG、GIF 和 WebP 圖片。",
+  "composer.imageUpload": "圖片上傳失敗。請檢查連線後再傳送一次。",
   "composer.noImages": "{agent} 不支援圖片",
   "composer.filesNeedDesktop": "非圖片檔案需從本機桌面端新增。Verre 會以 @路徑 的形式傳給代理。",
   "composer.files": "檔案",

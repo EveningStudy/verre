@@ -218,6 +218,7 @@ export const ja: Record<MessageKey, string> = {
   "composer.slashCommand": "スラッシュコマンド",
   "composer.imageTooLarge": "画像は 1 枚 20 MB、1 件のメッセージで合計 24 MB までです。",
   "composer.imageType": "添付できる画像は PNG、JPEG、GIF、WebP のみです。",
+  "composer.imageUpload": "画像をアップロードできませんでした。接続を確認して、もう一度送信してください。",
   "composer.noImages": "{agent} は画像に対応していません",
   "composer.filesNeedDesktop": "その他のファイルはこのマシンのデスクトップアプリから追加してください。Verre は @パス としてエージェントに渡します。",
   "composer.files": "ファイル",

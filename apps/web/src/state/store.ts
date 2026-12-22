@@ -100,9 +100,9 @@ const isFinalRejection = (error: unknown): error is AttachmentError =>
   error instanceof AttachmentError && (error.reason === "tooLarge" || error.reason === "notImage");
 
 export function attachmentErrorMessage(error: unknown) {
-  if (!isFinalRejection(error)) return errorMessage(error);
-  const lang = resolvedLanguage(usePrefs.getState().language);
-  return translate(lang, error.reason === "tooLarge" ? "composer.imageTooLarge" : "composer.imageType");
+  const keys = { tooLarge: "composer.imageTooLarge", notImage: "composer.imageType", network: "composer.imageUpload" } as const;
+  if (!(error instanceof AttachmentError) || !(error.reason in keys)) return errorMessage(error);
+  return translate(resolvedLanguage(usePrefs.getState().language), keys[error.reason as keyof typeof keys]);
 }
 
 let attachmentSeq = 0;

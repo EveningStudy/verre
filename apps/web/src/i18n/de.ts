@@ -218,6 +218,7 @@ export const de: Record<MessageKey, string> = {
   "composer.slashCommand": "Slash-Befehl",
   "composer.imageTooLarge": "Bilder dürfen je 20 MB und zusammen 24 MB pro Nachricht groß sein.",
   "composer.imageType": "Nur PNG-, JPEG-, GIF- und WebP-Bilder können angehängt werden.",
+  "composer.imageUpload": "Das Bild konnte nicht hochgeladen werden. Prüfe die Verbindung und sende erneut.",
   "composer.noImages": "{agent} unterstützt keine Bilder",
   "composer.filesNeedDesktop": "Andere Dateien über die Desktop-App auf diesem Rechner hinzufügen. Verre übergibt sie als @Pfad.",
   "composer.files": "Dateien",

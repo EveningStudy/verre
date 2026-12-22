@@ -218,6 +218,7 @@ export const ko: Record<MessageKey, string> = {
   "composer.slashCommand": "슬래시 명령",
   "composer.imageTooLarge": "이미지는 한 장에 20 MB, 메시지 하나에 총 24 MB까지 첨부할 수 있습니다.",
   "composer.imageType": "PNG, JPEG, GIF, WebP 이미지만 첨부할 수 있습니다.",
+  "composer.imageUpload": "이미지를 업로드하지 못했습니다. 연결을 확인한 후 다시 보내세요.",
   "composer.noImages": "{agent}은(는) 이미지를 지원하지 않습니다",
   "composer.filesNeedDesktop": "기타 파일은 이 기기의 데스크톱 앱에서 추가하세요. Verre가 @경로 형태로 에이전트에 전달합니다.",
   "composer.files": "파일",

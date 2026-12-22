@@ -218,6 +218,7 @@ export const es: Record<MessageKey, string> = {
   "composer.slashCommand": "Comando barra",
   "composer.imageTooLarge": "Cada imagen puede ocupar hasta 20 MB, y 24 MB en total por mensaje.",
   "composer.imageType": "Solo se pueden adjuntar imágenes PNG, JPEG, GIF y WebP.",
+  "composer.imageUpload": "No se pudo subir la imagen. Comprueba la conexión y vuelve a enviar.",
   "composer.noImages": "{agent} no admite imágenes",
   "composer.filesNeedDesktop": "Añade otros archivos desde la app de escritorio en esta máquina. Verre los pasa al agente como menciones @ruta.",
   "composer.files": "Archivos",

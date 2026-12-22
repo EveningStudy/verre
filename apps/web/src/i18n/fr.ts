@@ -218,6 +218,7 @@ export const fr: Record<MessageKey, string> = {
   "composer.slashCommand": "Commande slash",
   "composer.imageTooLarge": "Chaque image peut faire jusqu’à 20 Mo, et 24 Mo au total par message.",
   "composer.imageType": "Seules les images PNG, JPEG, GIF et WebP peuvent être jointes.",
+  "composer.imageUpload": "Impossible d’envoyer l’image. Vérifiez la connexion, puis renvoyez le message.",
   "composer.noImages": "{agent} n’accepte pas les images",
   "composer.filesNeedDesktop": "Ajoutez les autres fichiers depuis l’app bureau sur cette machine. Verre les transmet comme mentions @chemin.",
   "composer.files": "Fichiers",

@@ -216,6 +216,7 @@ export const en = {
   "composer.slashCommand": "Slash command",
   "composer.imageTooLarge": "Images can be up to 20 MB each and 24 MB together in one message.",
   "composer.imageType": "Only PNG, JPEG, GIF and WebP images can be attached.",
+  "composer.imageUpload": "Couldn’t upload the image. Check the connection, then send again.",
   "composer.noImages": "{agent} does not accept images",
   "composer.filesNeedDesktop": "Add other files from the desktop app on this machine. Verre passes them to the agent as @path mentions.",
   "composer.files": "Files",
