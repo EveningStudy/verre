@@ -6,7 +6,7 @@ use std::{
 };
 
 use serde_json::{json, Value};
-use tokio::sync::{oneshot, Mutex as AsyncMutex};
+use tokio::sync::{oneshot, watch, Mutex as AsyncMutex};
 use verre_agent_api::{
     async_trait,
     process::{Process, SpawnSpec, Stdout},
@@ -20,7 +20,12 @@ use verre_proto::{
     TokenUsage,
 };
 
-use crate::{bad_request, events::Timeline, history, io_error, string, uuid};
+use crate::{
+    bad_request,
+    context::{Context, Windows},
+    events::Timeline,
+    history, io_error, string, uuid,
+};
 
 const DISABLE_CHECKPOINTING: &str = "CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING";
 const ENABLE_CHECKPOINTING: &str = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING";
@@ -53,6 +58,8 @@ struct State {
     native_fast_enabled: bool,
     commands: Vec<SlashCommand>,
     usage: ThreadUsage,
+    context: Context,
+    context_refresh: Option<watch::Sender<bool>>,
     has_native_title: bool,
 }
 
@@ -100,6 +107,7 @@ impl ClaudeSession {
         }
         let native_fast_mode_candidate =
             native.fast_mode == Some(true) && native.fast_mode_per_session_opt_in != Some(true);
+        let windows = native.context_windows(&spec);
         let settings_warning = native.warning;
         let extra_args = std::mem::take(&mut spec.args);
         spec.args.extend(
@@ -172,7 +180,7 @@ impl ClaudeSession {
         }
         let (process, stdout) = Process::spawn(spec, wire_log)
             .map_err(|error| AgentError::new(ErrorCode::AgentUnavailable, error.to_string()))?;
-        let state = State {
+        let mut state = State {
             model: choices
                 .get("model")
                 .cloned()
@@ -183,6 +191,7 @@ impl ClaudeSession {
             native_fast_mode_candidate,
             ..State::default()
         };
+        state.context.windows = windows;
         let session = Arc::new(Self {
             id,
             process,
@@ -192,6 +201,71 @@ impl ClaudeSession {
         });
         tokio::spawn(Self::receive(Arc::downgrade(&session), stdout));
         Ok(session)
+    }
+
+    pub(crate) fn context_windows(&self) -> Windows {
+        self.state.lock().unwrap().context.windows.clone()
+    }
+
+    pub(crate) fn track_context(self: &Arc<Self>) {
+        let mut state = self.state.lock().unwrap();
+        if !supports_context_summary(&state.initialize) {
+            self.process.wire_log().record(
+                verre_proto::RawDirection::Stderr,
+                "Claude context summaries unavailable for this version. Using message usage."
+                    .into(),
+            );
+            return;
+        }
+        let (tx, mut rx) = watch::channel(true);
+        state.context_refresh = Some(tx);
+        rx.mark_changed();
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut warned = false;
+            while rx.changed().await.is_ok() {
+                if !*rx.borrow_and_update() {
+                    continue;
+                }
+                let Some(session) = weak.upgrade() else { break };
+                let reply = session
+                    .control(
+                        json!({"subtype":"get_context_usage","detail":"summary"}),
+                        Duration::from_secs(15),
+                    )
+                    .await;
+                let mut state = session.state.lock().unwrap();
+                if state.closed {
+                    break;
+                }
+                if reply
+                    .as_ref()
+                    .is_err_and(|err| err.message.starts_with("Unsupported control request"))
+                {
+                    state.context_refresh = None;
+                    session.process.wire_log().record(
+                        verre_proto::RawDirection::Stderr,
+                        "Claude does not support get_context_usage. Using message usage.".into(),
+                    );
+                    break;
+                }
+                if rx.has_changed().unwrap_or(true) {
+                    continue;
+                }
+                let last = state.usage.last_turn.clone().unwrap_or_default();
+                if let Some(usage) = reply
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| state.context.summary(r, last))
+                {
+                    session.emit(state.update_usage(usage));
+                } else if !warned {
+                    warned = true;
+                    session.process.wire_log().record(verre_proto::RawDirection::Stderr,
+                        "Claude get_context_usage failed or returned invalid data. Using message usage.".into());
+                }
+            }
+        });
     }
 
     pub async fn initialize(&self) -> Result<()> {
@@ -542,9 +616,22 @@ impl ClaudeSession {
                 Some("assistant" | "user") => state.message(row, &mut events),
                 Some("stream_event") => {
                     state.match_prompt(row);
+                    if main_message(row) {
+                        if let Some(usage) = state.context.stream(&row["event"]) {
+                            events.push(state.update_usage(usage));
+                            // Invalidate older replies now, but let the final result trigger its own query.
+                            state.refresh_context(
+                                row["event"]["delta"]["stop_reason"] != "end_turn",
+                            );
+                        }
+                    }
                     state.timeline.stream(row, &mut events);
                 }
-                Some("result") => state.result(row, &mut events),
+                Some("result") if main_message(row) => {
+                    state.result(row, &mut events);
+                    state.refresh_context(true);
+                }
+                Some("result") => {}
                 Some("system") => match string(row, "subtype") {
                     Some("init") => {
                         if let Some(model) = string(row, "model") {
@@ -586,9 +673,22 @@ impl ClaudeSession {
                             events.push(SessionEvent::Title(title.into()));
                         }
                     }
-                    _ => state
-                        .timeline
-                        .notice(row, string(row, "parent_tool_use_id"), &mut events),
+                    kind => {
+                        if matches!(kind, Some("compact_boundary" | "microcompact_boundary"))
+                            && main_message(row)
+                        {
+                            if let (Some(used), Some(mut last)) =
+                                (state.context.compacted(row), state.usage.last_turn.clone())
+                            {
+                                last.context_used = Some(used);
+                                events.push(state.update_usage(last));
+                            }
+                            state.refresh_context(true);
+                        }
+                        state
+                            .timeline
+                            .notice(row, string(row, "parent_tool_use_id"), &mut events);
+                    }
                 },
                 Some("rate_limit_event") => state.rate_limit(row, &mut events),
                 Some("auth_status") if row["error"].is_string() => {
@@ -745,6 +845,7 @@ impl Session for ClaudeSession {
             "model" => {
                 value.clone_into(&mut state.model);
                 self.emit(SessionEvent::Model(Some(value.to_owned())));
+                state.refresh_context(true);
             }
             "mode" => value.clone_into(&mut state.mode),
             "effort" => value.clone_into(&mut state.effort),
@@ -856,7 +957,17 @@ impl Session for ClaudeSession {
     }
 }
 
+fn main_message(row: &Value) -> bool {
+    row["parent_tool_use_id"].is_null() && row["isSidechain"] != true
+}
+
 impl State {
+    fn refresh_context(&self, query: bool) {
+        if let Some(refresh) = &self.context_refresh {
+            let _ = refresh.send(query);
+        }
+    }
+
     fn status(&self) -> ThreadStatus {
         if !self.permissions.is_empty() {
             ThreadStatus::AwaitingInput
@@ -869,6 +980,14 @@ impl State {
 
     fn message(&mut self, row: &Value, events: &mut Vec<SessionEvent>) {
         self.match_prompt(row);
+        if row["type"] == "assistant" && main_message(row) {
+            if let Some(usage) = self.context.assistant(row, true) {
+                if !self.context.streaming() {
+                    events.push(self.update_usage(usage));
+                    self.refresh_context(true);
+                }
+            }
+        }
         self.timeline
             .message(row, string(row, "parent_tool_use_id"), events);
         if row["error"] == "authentication_failed" {
@@ -1163,6 +1282,14 @@ impl State {
         }
     }
 
+    fn update_usage(&mut self, last: TokenUsage) -> SessionEvent {
+        if let Some(total) = &mut self.usage.total {
+            total.context_window = last.context_window;
+        }
+        self.usage.last_turn = Some(last);
+        SessionEvent::Usage(self.usage.clone())
+    }
+
     fn result(&mut self, row: &Value, events: &mut Vec<SessionEvent>) {
         if let Some(state) = row.get("fast_mode_state").filter(|state| state.is_string()) {
             let fast_before = self.fast_mode_report();
@@ -1194,7 +1321,8 @@ impl State {
         let confirmed = !self.prompts.is_empty()
             && row["subtype"] == "success"
             && !matches!(reason, StopReason::Error | StopReason::Cancelled);
-        let usage_this_turn = row["usage"].as_object().map(|_| token_usage(&row["usage"]));
+        self.context.result(row);
+        let mut usage_this_turn = row["usage"].as_object().map(|_| token_usage(&row["usage"]));
         let total = row["modelUsage"]
             .as_object()
             .filter(|models| !models.is_empty())
@@ -1225,9 +1353,15 @@ impl State {
                     turn,
                 ))
             });
-            if usage_this_turn.is_some() {
-                self.usage.last_turn.clone_from(&usage_this_turn);
-            }
+        }
+        if let Some(request) = self.context.last.take() {
+            let turn = usage_this_turn.get_or_insert_with(TokenUsage::default);
+            turn.context_used = request.context_used;
+            turn.context_window = request.context_window;
+        }
+        if let Some(last) = &usage_this_turn {
+            events.push(self.update_usage(last.clone()));
+        } else if self.usage.total.is_some() {
             events.push(SessionEvent::Usage(self.usage.clone()));
         }
         let assistant_uuid = self.timeline.take_last_assistant_uuid();
@@ -1470,6 +1604,16 @@ fn fast(speed: &str) -> Result<bool> {
     }
 }
 
+// Agent SDK 0.3.257 (Claude Code 2.1.257) added summary detail without token-count requests.
+fn supports_context_summary(initialize: &Value) -> bool {
+    let Some(version) = string(initialize, "claude_code_version") else {
+        return false;
+    };
+    let mut parts = version.split('.').map(str::parse::<u32>);
+    matches!((parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch)), None) if (major, minor, patch) >= (2, 1, 257))
+}
+
 /// Native fast-mode opt-in is enabled only when Claude's merged `effective` settings have
 /// `fastMode: true`, `fastModePerSessionOptIn` is not `true`, and `userSettings` or
 /// `policySettings` explicitly enabled `fastMode: true` (so an untrusted repo cannot opt in,
@@ -1571,6 +1715,113 @@ pub(crate) fn add_tokens(left: Option<u64>, right: Option<u64>) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_query_versions_with_local_context_summaries() {
+        for (version, expected) in [
+            ("2.1.256", false),
+            ("2.1.257", true),
+            ("2.1.354", true),
+            ("2.2.0", true),
+            ("2.1.257-beta", false),
+            ("2.1", false),
+            ("unknown", false),
+        ] {
+            assert_eq!(
+                supports_context_summary(&json!({"claude_code_version":version})),
+                expected
+            );
+        }
+        assert!(!supports_context_summary(&Value::Null));
+    }
+
+    #[test]
+    fn summary_supersedes_config_and_result_but_only_for_its_model() {
+        let mut context = Context::default();
+        context.windows = Windows::new(Some(1_000_000), [("custom".into(), 150_000)].into());
+        let summary = json!({"model":"custom", "totalTokens":49000, "maxTokens":250000, "autoCompactThreshold":220000});
+        let last = context.summary(&summary, TokenUsage::default()).unwrap();
+        assert_eq!(
+            (last.context_used, last.context_window),
+            (Some(49_000), Some(250_000))
+        );
+        for bad in [
+            json!({"totalTokens":12,"maxTokens":0,"model":"custom"}),
+            json!({"model":"custom","maxTokens":123456}),
+            json!({"model":"","maxTokens":123456,"totalTokens":12}),
+        ] {
+            assert!(context.summary(&bad, last.clone()).is_none());
+        }
+        let start = json!({"type":"message_start","message":{"model":"custom","usage":{"input_tokens":100,"cache_read_input_tokens":40}}});
+        let delta = json!({"type":"message_delta","usage":{"output_tokens":5}});
+        assert!(context.stream(&delta).is_none());
+        context.stream(&start);
+        assert!(context
+            .stream(&json!({"type":"message_delta","usage":{}}))
+            .is_none());
+        let usage = context.stream(&delta).unwrap();
+        assert_eq!(usage.context_used, Some(145));
+        assert_eq!(usage.context_window, Some(250_000));
+        context.result(&json!({"modelUsage":{"custom":{"contextWindow":1000000}}}));
+        assert_eq!(context.last.as_ref().unwrap().context_window, Some(250_000));
+        assert!(context.stream(&delta).is_none());
+        let other = context
+            .assistant(
+                &json!({"message":{"model":"other","usage":{"input_tokens":100}}}),
+                true,
+            )
+            .unwrap();
+        assert_eq!(other.context_window, Some(1_000_000));
+    }
+
+    #[test]
+    fn context_tracks_the_main_request_not_cumulative_usage() {
+        let mut state = State::default();
+        let mut events = Vec::new();
+        let main = json!({"type":"assistant","message":{"model":"provider/custom",
+            "usage":{"input_tokens":12,"cache_read_input_tokens":40,"output_tokens":3}}});
+        state.message(&main, &mut events);
+        state.message(
+            &json!({"type":"assistant","parent_tool_use_id":"task",
+            "message":{"model":"other","usage":{"input_tokens":700}}}),
+            &mut events,
+        );
+        state.result(
+            &json!({"type":"result","usage":{"input_tokens":900},
+            "modelUsage":{"other":{"contextWindow":1000,"inputTokens":700},
+                          "provider/custom":{"contextWindow":250000,"inputTokens":200}}}),
+            &mut events,
+        );
+        let last = state.usage.last_turn.as_ref().unwrap();
+        assert_eq!(last.context_used, Some(55));
+        assert_eq!(last.context_window, Some(250_000));
+        assert_eq!(last.input, Some(900));
+        assert_eq!(state.usage.total.as_ref().unwrap().input, Some(900));
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Item(item)
+            if matches!(&item.kind, ItemKind::TurnEnd {usage: Some(u), ..} if u == last))));
+        state.message(&main, &mut events);
+        assert_eq!(
+            state.usage.last_turn.as_ref().unwrap().context_window,
+            Some(250_000)
+        );
+        state.result(
+            &json!({"modelUsage":{"provider/custom":{"contextWindow":1000000}}}),
+            &mut events,
+        );
+        assert_eq!(
+            state.usage.last_turn.as_ref().unwrap().context_window,
+            Some(1_000_000)
+        );
+        state.message(
+            &json!({"type":"assistant","message":{"model":"new",
+            "usage":{"input_tokens":25}}}),
+            &mut events,
+        );
+        assert_eq!(state.usage.last_turn.as_ref().unwrap().context_window, None);
+        assert_eq!(state.usage.total.as_ref().unwrap().context_window, None);
+    }
 
     #[test]
     fn rate_limit_reads_every_unified_window() {
