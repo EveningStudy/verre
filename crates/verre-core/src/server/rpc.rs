@@ -12,7 +12,7 @@ use verre_proto::{rpc::*, ContentBlock, PROTOCOL_VERSION};
 
 use super::{
     auth::{self, Client},
-    HttpState,
+    hosts, HttpState,
 };
 use crate::{
     attachments, bad_request, files, internal,
@@ -117,7 +117,11 @@ fn client_message_key(
 
 impl Connection {
     pub(super) fn accepts(&mut self, event: &ServerEvent) -> bool {
-        if !self.hello || (self.remote && matches!(event, ServerEvent::AppNavigate { .. })) {
+        let local_only = matches!(
+            event,
+            ServerEvent::AppNavigate { .. } | ServerEvent::HostsUpdated { .. }
+        );
+        if !self.hello || (self.remote && local_only) {
             return false;
         }
         if let ServerEvent::Thread { thread_id, seq, .. } = event {
@@ -605,6 +609,34 @@ async fn call(
             let params: RemoteRevokeParams = parse(params)?;
             output(auth::revoke(state, client, &params.device_id)?)
         }
+        "hosts.list" => {
+            client.desktop()?;
+            output(HostsResult {
+                hosts: hosts::list(&core.home),
+            })
+        }
+        "hosts.add" => {
+            client.desktop()?;
+            let params: HostAddParams = parse(params)?;
+            output(hosts::add(state, &params.address, &params.code).await?)
+        }
+        "hosts.rename" => {
+            client.desktop()?;
+            let params: HostRenameParams = parse(params)?;
+            output(hosts::rename(state, &params.id, &params.name)?)
+        }
+        "hosts.remove" => {
+            client.desktop()?;
+            let params: HostIdParams = parse(params)?;
+            output(HostRemoveResult {
+                revoked: hosts::remove(state, &params.id).await?,
+            })
+        }
+        "hosts.check" => {
+            client.desktop()?;
+            let params: HostIdParams = parse(params)?;
+            output(hosts::check(state, &params.id).await?)
+        }
         "voice.status" => output(core.voice_status()?),
         "voice.install" => {
             client.desktop()?;
@@ -666,6 +698,7 @@ fn management_patch(patch: &Value) -> bool {
     patch.as_object().is_some_and(|fields| {
         fields.iter().all(|(key, value)| match key.as_str() {
             "idleReleaseMinutes" => value.is_u64(),
+            "autoTitle" => value.is_boolean(),
             "notifications" => value.is_object(),
             "agents" => value.as_object().is_some_and(|agents| {
                 agents.values().all(|agent| {
@@ -689,6 +722,7 @@ fn management_never_accepts_launch_configuration() {
         &json!({"agents":{"test":{"enabled":true,"env":{}}}})
     ));
     assert!(!management_patch(&json!({"agents":{"test":null}})));
+    assert!(management_patch(&json!({"autoTitle":true})));
     assert!(!management_patch(&json!({"customAcpAgents":[]})));
     assert!(!management_patch(
         &json!({"idleReleaseMinutes":5, "port":5})

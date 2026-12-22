@@ -670,7 +670,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     exercise_attachments(addr, cwd, &session, &remote_auth, &mut first).await;
     let spare = path.join("spare-project");
     fs::create_dir(&spare).unwrap();
-    navigator.emit_navigate("fake:clicked".into());
+    navigator.emit_navigate("fake:clicked".into(), None);
     drop(navigator);
     let added = first.call("projects.add", json!({"path": spare})).await["path"].clone();
     let listed = |projects: &Value| {

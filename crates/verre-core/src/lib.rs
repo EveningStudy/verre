@@ -7,6 +7,7 @@ mod attachments;
 pub mod files;
 mod history;
 pub mod home;
+mod hostname;
 mod links;
 mod locations;
 mod manage;
@@ -22,6 +23,7 @@ pub mod updater;
 mod voice;
 pub mod workspace;
 
+pub use hostname::hostname;
 pub use service::{Core, WindowTheme};
 
 fn internal(error: impl std::fmt::Display) -> AgentError {

@@ -174,8 +174,8 @@ impl Core {
         self.notify_tx.subscribe()
     }
 
-    pub fn emit_navigate(&self, thread_id: String) {
-        self.publish(ServerEvent::AppNavigate { thread_id });
+    pub fn emit_navigate(&self, thread_id: String, host_id: Option<String>) {
+        self.publish(ServerEvent::AppNavigate { thread_id, host_id });
     }
 
     pub(crate) fn set_badge(&self, params: BadgeParams) {
@@ -582,9 +582,7 @@ impl Core {
             version: env!("CARGO_PKG_VERSION").into(),
             protocol_version: PROTOCOL_VERSION,
             platform: std::env::consts::OS.into(),
-            hostname: std::env::var("COMPUTERNAME")
-                .or_else(|_| std::env::var("HOSTNAME"))
-                .unwrap_or_else(|_| "localhost".into()),
+            hostname: crate::hostname(),
             home_dir: self.home.user_home().to_string_lossy().into_owned(),
             data_dir: files::normalize(self.home.root())
                 .to_string_lossy()
@@ -3014,6 +3012,7 @@ mod tests {
             title: "Finished".into(),
             body: "Done".into(),
             thread_id: Some("devin:stored".into()),
+            host_id: None,
         };
         core.notify(params.clone());
         assert_eq!(
@@ -3053,9 +3052,9 @@ mod tests {
             Err(broadcast::error::TryRecvError::Empty)
         ));
         let mut events = core.events.subscribe();
-        core.emit_navigate("devin:stored".into());
+        core.emit_navigate("devin:stored".into(), Some("host".into()));
         assert!(
-            matches!(&*events.try_recv().unwrap(), ServerEvent::AppNavigate { thread_id } if thread_id == "devin:stored")
+            matches!(&*events.try_recv().unwrap(), ServerEvent::AppNavigate { thread_id, host_id: Some(host) } if thread_id == "devin:stored" && host == "host")
         );
     }
 

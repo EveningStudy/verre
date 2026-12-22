@@ -18,7 +18,7 @@ use verre_proto::{
     RateLimit, RawEntry,
 };
 
-use crate::{internal, now};
+use crate::{internal, not_found, now};
 
 const RAW_KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const RAW_TOTAL: u64 = 32 * 1024 * 1024;
@@ -56,6 +56,20 @@ pub(crate) struct State {
     pub push_key: Option<String>,
     #[serde(skip_serializing_if = "Locations::is_default")]
     pub locations: Locations,
+    /// Other machines this one is paired with, by id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub hosts: BTreeMap<String, Host>,
+    /// The loopback port in use, so `verre pair` finds the running core.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+}
+
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
+pub(crate) struct Host {
+    pub name: String,
+    pub address: String,
+    /// The paired-device session the host gave this machine.
+    pub session: String,
 }
 
 /// Folders chosen in Settings → Storage instead of the defaults inside the data folder.
@@ -140,6 +154,33 @@ impl Home {
         Self::open(root, user_home)
     }
 
+    /// The port and local token of the core that is running on the default data folder.
+    pub fn running() -> Result<(u16, String)> {
+        let root = std::env::var_os("VERRE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| Some(std::env::home_dir()?.join(".verre")))
+            .ok_or_else(|| internal("Home directory unavailable"))?;
+        Self::running_at(&root)
+    }
+
+    pub(crate) fn running_at(root: &Path) -> Result<(u16, String)> {
+        let stopped = || {
+            not_found(format!(
+                "Verre is not running on {}. Start it first, for example with verre serve.",
+                root.display()
+            ))
+        };
+        // Without a core holding the lock, another program could be listening on the saved port.
+        let lock = root.join("core.lock");
+        if !lock.exists() || lock_file(&lock).is_ok() {
+            return Err(stopped());
+        }
+        let state: State = fs::read(root.join("state.json"))
+            .and_then(|state| serde_json::from_slice(&state).map_err(io::Error::from))
+            .map_err(|error| internal(format!("Could not read the Verre data folder: {error}")))?;
+        Ok((state.port.ok_or_else(stopped)?, state.local_token))
+    }
+
     pub fn open(root: PathBuf, user_home: PathBuf) -> Result<Self> {
         let root = std::path::absolute(root).map_err(internal)?;
         private_dir(&root).map_err(internal)?;
@@ -209,7 +250,9 @@ impl Home {
         let _guard = self.recovery_lock.lock().unwrap();
         let path = self.root.join("desktop-recovery.json");
         if let Some(value) = update {
-            if !value.is_object() || value.to_string().len() > 2_000_000 {
+            // One set of drafts for this machine and one for each saved host.
+            let limit = 2_000_000 * (1 + self.read_state(|state| state.hosts.len()));
+            if !value.is_object() || value.to_string().len() > limit {
                 return Err(internal("Invalid desktop recovery data"));
             }
             write(&path, &value)?;

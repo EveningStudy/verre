@@ -1,7 +1,12 @@
 use std::{path::PathBuf, process::ExitCode};
 
 use clap::{Parser, Subcommand};
-use verre_core::{home::Home, registry::Registry, server::Server, Core};
+use verre_core::{
+    home::Home,
+    registry::Registry,
+    server::{self, Server},
+    Core,
+};
 use verre_proto::rpc::{AuthenticateParams, SearchParams, ThreadsListParams};
 
 mod probe;
@@ -23,6 +28,12 @@ enum Command {
         /// Allow device pairing through this HTTPS reverse proxy origin.
         #[arg(long, value_name = "HTTPS_ORIGIN", requires = "port")]
         remote_url: Option<String>,
+    },
+    /// Print a code that pairs another device with the Verre running on this machine.
+    Pair {
+        /// Let the device browse this machine's folders, start chats and change settings.
+        #[arg(long)]
+        manage: bool,
     },
     Agents,
     Probe(probe::Args),
@@ -61,6 +72,17 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<()> {
+    if let Command::Pair { manage } = cli.command {
+        let pairing = server::pair(manage).await?;
+        if let Some(url) = &pairing.url {
+            let address = url.split(['#', '?']).next().unwrap_or(url);
+            println!("Address:  {}", address.trim_end_matches('/'));
+            println!("Link:     {url}");
+        }
+        println!("Code:     {}", pairing.code);
+        println!("Works once, within 10 minutes.");
+        return Ok(());
+    }
     let home = Home::discover()?;
     let registry = Registry::from_settings(&home.settings())?;
     let core = Core::new(home, registry);
@@ -84,6 +106,7 @@ async fn run(cli: Cli) -> Result<()> {
             server.serve(shutdown()).await?;
             return Ok(());
         }
+        Command::Pair { .. } => unreachable!("handled before opening the data folder"),
         Command::Agents => {
             println!("{:<16} {:<12} {:<12} PATH", "AGENT", "STATUS", "VERSION");
             for agent in core.agents(false).await {

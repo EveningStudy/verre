@@ -114,7 +114,16 @@ pub enum ServerEvent {
     /// Local desktop shell request to focus a specific thread (e.g. notification click). Only
     /// local clients receive it; paired devices stay where they are.
     #[serde(rename = "app.navigate")]
-    AppNavigate { thread_id: String },
+    AppNavigate {
+        thread_id: String,
+        /// The saved host the thread lives on; missing for a thread of this machine.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        host_id: Option<String>,
+    },
+    /// The saved hosts changed. Only local clients receive it.
+    #[serde(rename = "hosts.updated")]
+    HostsUpdated { hosts: Vec<SavedHost> },
     /// Download and install progress for the on-demand local voice engine.
     #[serde(rename = "voice.progress")]
     VoiceProgress {
@@ -915,6 +924,8 @@ pub struct NotifyParams {
     pub title: String,
     pub body: String,
     pub thread_id: Option<String>,
+    /// The saved host `thread_id` lives on; missing for a thread of this machine.
+    pub host_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1525,4 +1536,81 @@ pub struct Pairing {
 #[ts(export)]
 pub struct RemoteRevokeParams {
     pub device_id: String,
+}
+
+// --- other hosts -------------------------------------------------------------------------------
+
+/// Another machine running Verre that this one is paired with. Local clients reach it through
+/// `/api/hosts/{id}/...`; its session never leaves the core.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SavedHost {
+    pub id: String,
+    pub name: String,
+    /// HTTPS origin, e.g. `https://host.tailnet.ts.net:8443`.
+    pub address: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HostsResult {
+    pub hosts: Vec<SavedHost>,
+}
+
+/// Pairs with a host using a code it issued. Pairing again with the address of a saved host
+/// replaces its session and keeps its id and name.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HostAddParams {
+    pub address: String,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HostRenameParams {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HostIdParams {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HostRemoveResult {
+    /// The host confirmed that this pairing is gone. Otherwise it still lists this machine and
+    /// the pairing has to be revoked there.
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum HostState {
+    Ready,
+    /// The host no longer accepts this pairing.
+    Unpaired,
+    Offline,
+    /// The host runs a Verre version this one cannot control.
+    Incompatible,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HostCheck {
+    pub state: HostState,
+    pub version: Option<String>,
+    /// Why the host could not be reached.
+    pub message: Option<String>,
 }

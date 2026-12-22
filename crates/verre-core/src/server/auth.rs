@@ -60,13 +60,13 @@ struct Remote {
     peer_attempts: HashMap<IpAddr, usize>,
 }
 
-struct ExternalOrigin {
-    url: String,
+pub(super) struct ExternalOrigin {
+    pub(super) url: String,
     authority: Authority,
 }
 
 impl ExternalOrigin {
-    fn parse(input: &str) -> Result<Self> {
+    pub(super) fn parse(input: &str) -> Result<Self> {
         let error =
             || bad_request("Enter an HTTPS origin with no credentials, path, query, or fragment");
         let input = input.trim();
@@ -296,6 +296,11 @@ impl Auth {
             }
         }
         self.tailscale.get()
+    }
+
+    /// Makes open connections check again whether they are still allowed.
+    pub(super) fn changed(&self) {
+        self.changes.send_replace(());
     }
 
     pub(super) fn changes(&self) -> watch::Receiver<()> {
@@ -742,11 +747,7 @@ pub(super) async fn local(
     headers: HeaderMap,
     Json(request): Json<LocalRequest>,
 ) -> Response {
-    if !matches!(host, RequestHost::Local)
-        || headers.contains_key("forwarded")
-        || headers.contains_key("x-forwarded-for")
-        || headers.contains_key("x-forwarded-host")
-    {
+    if !direct(&host, &headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if !state.core.home.check_token(&request.token) {
@@ -756,6 +757,70 @@ pub(super) async fn local(
         Ok(token) => session_response(token, false),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PairingRequest {
+    token: String,
+    #[serde(default)]
+    manage_host: bool,
+}
+
+/// Issues a pairing code to `verre pair`, which reads the local token from the data folder.
+pub(super) async fn pairing(
+    State(state): State<std::sync::Arc<HttpState>>,
+    axum::Extension(host): axum::Extension<RequestHost>,
+    headers: HeaderMap,
+    Json(request): Json<PairingRequest>,
+) -> Response {
+    if !direct(&host, &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !state.core.home.check_token(&request.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match state.auth.create_pairing(request.manage_host) {
+        Ok(pairing) => {
+            state.core.publish(ServerEvent::RemoteUpdated {
+                status: status(&state, None),
+            });
+            with_no_store(Json(pairing).into_response())
+        }
+        Err(error) => (StatusCode::BAD_REQUEST, error.message).into_response(),
+    }
+}
+
+/// Asks the core running on this machine for a pairing code, for `verre pair`.
+pub(super) async fn request_pairing(port: u16, token: &str, manage_host: bool) -> Result<Pairing> {
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(crate::internal)?
+        .post(format!("http://127.0.0.1:{port}/api/auth/pairing"))
+        .json(&json!({"token": token, "manageHost": manage_host}))
+        .send()
+        .await
+        .map_err(|error| crate::internal(format!("Could not reach Verre: {error}")))?;
+    match response.status() {
+        StatusCode::OK => response.json().await.map_err(crate::internal),
+        StatusCode::BAD_REQUEST => {
+            Err(bad_request(response.text().await.map_err(crate::internal)?))
+        }
+        StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED => Err(bad_request(
+            "The running Verre is older than this command. Restart it first.",
+        )),
+        status => Err(crate::internal(format!("HTTP {}", status.as_u16()))),
+    }
+}
+
+/// A request from this machine that no proxy passed on.
+fn direct(host: &RequestHost, headers: &HeaderMap) -> bool {
+    matches!(host, RequestHost::Local)
+        && ["forwarded", "x-forwarded-for", "x-forwarded-host"]
+            .iter()
+            .all(|name| !headers.contains_key(*name))
 }
 
 #[derive(Deserialize)]

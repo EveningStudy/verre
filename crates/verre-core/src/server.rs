@@ -20,7 +20,7 @@ use axum::{
     http::{header, uri::Authority, HeaderMap, HeaderValue, Method, StatusCode, Uri},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{any, get, post},
     Json, Router,
 };
 use futures_util::{stream, SinkExt, StreamExt};
@@ -37,6 +37,7 @@ use verre_proto::rpc::{ErrorCode, HelloParams, RpcRequest, RpcResponse};
 use crate::{attachments, internal, Core};
 
 mod auth;
+mod hosts;
 mod lan;
 mod rpc;
 mod tailscale;
@@ -71,6 +72,7 @@ pub struct Server {
 struct HttpState {
     core: Arc<Core>,
     auth: auth::Auth,
+    hosts: hosts::Hosts,
     address: SocketAddr,
     web_dir: Option<PathBuf>,
     stopping: watch::Receiver<bool>,
@@ -99,10 +101,15 @@ impl Server {
         });
         let listener = bind_loopback(configured).await.map_err(internal)?;
         let address = listener.local_addr().map_err(internal)?;
+        let port = Some(address.port());
+        if core.home.read_state(|state| state.port != port) {
+            core.home.change_state(|state| state.port = port)?;
+        }
         let (stop, stopping) = watch::channel(false);
         let state = Arc::new(HttpState {
             core,
             auth: auth::Auth::new(),
+            hosts: hosts::Hosts::new()?,
             address,
             web_dir: std::env::var_os("VERRE_WEB_DIR").map(PathBuf::from),
             stopping,
@@ -145,6 +152,7 @@ impl Server {
             .route("/api/auth/local", post(auth::local))
             .route("/api/auth/pair", post(auth::pair))
             .route("/api/auth/session", get(auth::session))
+            .route("/api/auth/pairing", post(auth::pairing))
             .route("/api/workspace/file", get(workspace_file))
             .route("/api/attachments", post(add_attachment))
             .route(
@@ -152,6 +160,8 @@ impl Server {
                 get(attachment).delete(remove_attachment),
             )
             .route("/api/ws", get(upgrade))
+            .route("/api/hosts/{id}/ws", get(hosts::upgrade))
+            .route("/api/hosts/{id}/{*path}", any(hosts::forward))
             .fallback(static_ui)
             .layer(middleware::from_fn_with_state(state.clone(), check_origin))
             .with_state(self.state);
@@ -200,6 +210,12 @@ impl Server {
         }
         result
     }
+}
+
+/// Creates a pairing code on the core that is already running on this machine.
+pub async fn pair(manage_host: bool) -> Result<verre_proto::rpc::Pairing> {
+    let (port, token) = crate::home::Home::running()?;
+    auth::request_pairing(port, &token, manage_host).await
 }
 
 async fn bind_loopback(port: Option<u16>) -> io::Result<TcpListener> {
@@ -1014,7 +1030,12 @@ async fn static_ui(State(state): State<Arc<HttpState>>, request: Request) -> Res
     } else {
         asset = embedded(target).or_else(|| embedded("index.html"));
     }
-    let (name, body) = asset.unwrap_or_else(|| ("index.html", Body::from(PLACEHOLDER)));
+    let (name, mut body) = asset.unwrap_or_else(|| ("index.html", Body::from(PLACEHOLDER)));
+    if let Some(label) = named_host(&request) {
+        if matches!(name, "index.html" | "manifest.webmanifest") {
+            body = with_app_name(name, body, &format!("Verre · {label}")).await;
+        }
+    }
     let mime = mime_guess::from_path(name).first_or_octet_stream();
     let body = if request.method() == Method::HEAD {
         Body::empty()
@@ -1039,6 +1060,48 @@ async fn static_ui(State(state): State<Arc<HttpState>>, request: Request) -> Res
         .headers_mut()
         .insert(header::CACHE_CONTROL, cache_control);
     response
+}
+
+/// The first label of a DNS name, for telling hosts apart. An IP address has none.
+fn host_label(authority: &str) -> Option<String> {
+    let authority: Authority = authority.parse().ok()?;
+    let host = authority.host();
+    if host.starts_with('[') || host.parse::<Ipv4Addr>().is_ok() {
+        return None;
+    }
+    let label = host.split('.').next()?;
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-';
+    (!label.is_empty() && label.bytes().all(plain)).then(|| label.to_owned())
+}
+
+fn named_host(request: &Request) -> Option<String> {
+    match request.extensions().get::<RequestHost>()? {
+        RequestHost::Remote(authority) => host_label(authority.as_str()),
+        RequestHost::Local | RequestHost::Lan(_) => None,
+    }
+}
+
+/// Names the page and the installed app after the host, so two hosts on one phone differ.
+async fn with_app_name(file: &str, body: Body, app_name: &str) -> Body {
+    let Ok(bytes) = axum::body::to_bytes(body, 1024 * 1024).await else {
+        return Body::empty();
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return Body::from(bytes);
+    };
+    let text = if file == "index.html" {
+        text.replace(
+            "<title>Verre</title>",
+            &format!("<title>{app_name}</title>"),
+        )
+        .replace(
+            r#"name="apple-mobile-web-app-title" content="Verre""#,
+            &format!(r#"name="apple-mobile-web-app-title" content="{app_name}""#),
+        )
+    } else {
+        text.replace(r#"name": "Verre""#, &format!(r#"name": "{app_name}""#))
+    };
+    Body::from(text)
 }
 
 fn embedded(name: &str) -> Option<(&str, Body)> {

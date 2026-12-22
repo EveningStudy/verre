@@ -355,13 +355,16 @@ fn core_window(
         let core_for_action = handle.embedded_core;
         let _ = app.notification().on_action(move |performed| {
             show_main_window(&app_for_action);
-            if let Some(thread_id) = performed
-                .notification()
-                .and_then(|data| data.extra().get("threadId"))
-                .and_then(|value| value.as_str())
-            {
+            let extra = |name: &str| {
+                performed
+                    .notification()
+                    .and_then(|data| data.extra().get(name))
+                    .and_then(|value| value.as_str())
+                    .map(str::to_owned)
+            };
+            if let Some(thread_id) = extra("threadId") {
                 if let Some(core) = core_for_action.upgrade() {
-                    core.emit_navigate(thread_id.to_owned());
+                    core.emit_navigate(thread_id, extra("hostId"));
                 }
             }
         });
@@ -377,6 +380,9 @@ fn core_window(
                             .body(params.body);
                         if let Some(thread_id) = params.thread_id {
                             builder = builder.extra("threadId", thread_id);
+                        }
+                        if let Some(host_id) = params.host_id {
+                            builder = builder.extra("hostId", host_id);
                         }
                         if let Err(error) = builder.show() {
                             eprintln!("Could not show desktop notification: {error}");

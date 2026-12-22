@@ -405,13 +405,12 @@ impl Core {
                 PushKind::Finished => &labels.finished,
                 PushKind::NeedsInput => &labels.needs_input,
                 PushKind::Failed => &labels.failed,
-            }
-            .clone();
+            };
             self.enqueue(Job {
                 device,
+                body: format!("{body} · {}", crate::hostname()),
                 subscription,
                 title: thread.title.chars().take(120).collect(),
-                body,
                 thread_id: Some(thread.id.clone()),
                 urgent: kind == PushKind::NeedsInput,
             });
@@ -790,7 +789,10 @@ mod tests {
         let message: serde_json::Value =
             serde_json::from_slice(&open(&body, browser, &public, &auth)).unwrap();
         assert_eq!(message["title"], "A");
-        assert_eq!(message["body"], "Needs your input");
+        assert_eq!(
+            message["body"],
+            format!("Needs your input · {}", crate::hostname())
+        );
         assert_eq!(message["threadId"], "claude:a");
 
         // A device with Verre on screen gets nothing; the push service reporting the subscription
