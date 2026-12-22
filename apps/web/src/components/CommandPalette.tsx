@@ -38,7 +38,7 @@ import { actions, hiddenProjectKeys, isCatalogStub, isExcludedCodexThread, useHi
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "./AgentIcon";
 import { ThemeSwatchDot, themeDisplayName, usePreviewMode } from "./settings/ThemeStudio";
-import { isQuickChatFolder } from "./sidebar/Sidebar";
+import { isQuickChatFolder } from "~/lib/quickChats";
 import { Kbd, Spinner } from "./ui/primitives";
 
 const THEME_WORDS = [

@@ -8,7 +8,7 @@ import { cn } from "~/lib/utils";
 import { actions, isCatalogStub, newDraftKey, timelineThread, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { useNow } from "../hooks";
-import { isQuickChatFolder } from "../sidebar/Sidebar";
+import { isQuickChatFolder } from "~/lib/quickChats";
 import { Button } from "../ui/button";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";

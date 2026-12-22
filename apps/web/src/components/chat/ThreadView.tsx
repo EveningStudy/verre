@@ -37,7 +37,7 @@ import { DeleteThreadDialog } from "../DeleteThreadDialog";
 import { useEditedFiles } from "../drawer/ChangesPanel";
 import { RightDrawer } from "../RightDrawer";
 import { MobileSidebarButton } from "../Shell";
-import { isQuickChatFolder, isScratchOrTempPath } from "../sidebar/Sidebar";
+import { isQuickChatFolder, isScratchOrTempPath } from "~/lib/quickChats";
 import { ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, Tip } from "../ui/overlay";

@@ -13,7 +13,7 @@ import { ProjectMonogram } from "../ProjectMonogram";
 import { SignInMethods } from "../SignIn";
 import { FolderBrowser } from "../FolderBrowser";
 import { MobileSidebarButton, useSidebarCollapsed } from "../Shell";
-import { isQuickChatFolder, isScratchOrTempPath } from "../sidebar/Sidebar";
+import { isQuickChatFolder, isScratchOrTempPath } from "~/lib/quickChats";
 import { Menu, MenuGroupLabel, MenuItem, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
 import { useHeaderChromeClass, useIntegratedTitleBar, useWindowDragProps } from "../WindowChrome";

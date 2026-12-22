@@ -31,9 +31,10 @@ import {
   XIcon,
 } from "lucide-react";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { AppInfo, Project, ThreadSummary } from "~/api/types";
+import type { Project, ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { normalizePathKey as normalize, relativeTime } from "~/lib/format";
+import { isQuickChatFolder, isScratchOrTempPath } from "~/lib/quickChats";
 import { ariaShortcut, formatShortcut, useBinding } from "~/lib/keyboard";
 import { cn, copyText } from "~/lib/utils";
 import { RpcFailure } from "~/api/protocol";
@@ -118,53 +119,6 @@ type SidebarRow =
 type SectionGroup = "older" | "missing" | "archived";
 
 const DAY = 86_400_000;
-
-/** Throwaway checkouts and temp folders: kept out of the main list unless something is happening there. */
-export function isScratchOrTempPath(path: string) {
-  const p = path.replace(/^\\\\\?\\/, "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-  const base = p.split("/").at(-1) ?? "";
-  if (base.startsWith("tmp.") || base.startsWith("scratch-") || base.startsWith("temp-")) return true;
-  return (
-    /(^|\/)\.orchestra(\/|$)/.test(p) ||
-    /(^|\/)\.(?:verre|vetro)(\/|$)/.test(p) ||
-    /(^|\/)temp(\/|$)/.test(p) ||
-    /^(\/private)?\/tmp(\/|$)/.test(p) ||
-    /^\/var\/folders\//.test(p)
-  );
-}
-
-const QUICK_CHAT_PATHS = [
-  /(?:^|[\\/])Documents[\\/]Codex[\\/]\d{4}-\d{2}-\d{2}(?:[\\/]|$)/i,
-  /(?:^|[\\/])\.codex[\\/]worktrees[\\/]/i,
-  /(?:^|[\\/])Claude-Data[\\/].*[\\/]scratch-workspaces[\\/]/i,
-  /(?:^|[\\/])\.(?:verre|vetro)[\\/]scratch(?:[\\/]|$)/i,
-];
-
-/** Folders an agent's desktop app or Verre creates for a one-off quick chat, and the home folder
- * agents fall back to when no project was chosen. */
-function isQuickChatPath(path: string | null, app?: Pick<AppInfo, "quickChatDirs" | "homeDir"> | null) {
-  if (!path || !path.trim()) return true;
-  if (QUICK_CHAT_PATHS.some((pattern) => pattern.test(path))) return true;
-  if (app && normalize(path) === normalize(app.homeDir)) return true;
-  const clean = (value: string) => value.replace(/^\\\\\?\\/, "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-  const target = clean(path);
-  return (app?.quickChatDirs ?? []).some((dir) => {
-    const root = clean(dir);
-    return target === root || target.startsWith(`${root}/`);
-  });
-}
-
-/** Threads in quick chat folders are listed flat under Quick chats instead of as one-thread
- * projects, unless the user pinned, hid or added that folder, which keeps it a project. */
-export function isQuickChatFolder(
-  path: string | null,
-  projects: readonly Pick<Project, "path" | "pinned" | "hidden" | "added">[],
-  app?: Pick<AppInfo, "quickChatDirs" | "homeDir"> | null,
-) {
-  if (!isQuickChatPath(path, app)) return false;
-  const key = normalize(path);
-  return !projects.some((project) => (project.pinned || project.hidden || project.added) && normalize(project.path) === key);
-}
 
 function basename(path: string | null) {
   return (path ?? "").split(/[\\/]/).filter(Boolean).at(-1) ?? "";
