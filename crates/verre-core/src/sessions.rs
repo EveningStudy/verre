@@ -3587,6 +3587,7 @@ mod tests {
             reasoning: None,
             context_used: Some(125),
             context_window: Some(200_000),
+            context_percent: None,
         };
         state.item(ItemDraft {
             id: "u1".into(),

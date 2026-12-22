@@ -722,6 +722,7 @@ pub(crate) fn thread_usage(raw: &Value) -> (Option<TokenUsage>, Option<TokenUsag
                 })
                 .flatten(),
             context_window: window,
+            context_percent: None,
         })
     };
     (tokens(&raw["last"], true), tokens(&raw["total"], false))

@@ -772,6 +772,11 @@ fn fake(scenario: &str) {
                     update(
                         &expected_session,
                         json!({"sessionUpdate": "session_info_update",
+                        "_meta": {"kiro": {"kind": "context_usage", "contextUsage": {"usagePercentage": 41.6}}}}),
+                    );
+                    update(
+                        &expected_session,
+                        json!({"sessionUpdate": "session_info_update",
                         "_meta": {"kiro": {"kind": "steering_cleared", "messageIds": ["cleared"]}}}),
                     );
                 }
@@ -1279,6 +1284,10 @@ async fn kiro_native_options_and_steering() {
     session.interrupt().await.unwrap();
     let (reason, events) = until_end(&mut events).await;
     assert_eq!(reason, StopReason::Cancelled);
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, SessionEvent::Usage(usage)
+        if usage.last_turn.as_ref().unwrap().context_percent == Some(42))));
     let messages: Vec<_> = events
         .iter()
         .filter_map(|event| match event {

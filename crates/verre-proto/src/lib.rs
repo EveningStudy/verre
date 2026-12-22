@@ -621,6 +621,10 @@ pub struct TokenUsage {
     pub context_used: Option<u64>,
     #[ts(type = "number | null")]
     pub context_window: Option<u64>,
+    /// How full the context is, from an agent that reports only that and no token counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub context_percent: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

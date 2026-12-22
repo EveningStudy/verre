@@ -4,7 +4,7 @@ import { client } from "~/api/client";
 import type { AgentInfo, ConfigOption, ContentBlock, MentionKind, MentionTarget, QueuedMessage, SlashCommand, ThreadUsage } from "~/api/types";
 import { useT } from "~/i18n";
 import { extractContextTerms } from "~/lib/audioRecorder";
-import { basename, formatTokens } from "~/lib/format";
+import { basename, type ContextLevel, contextLevel, formatTokens } from "~/lib/format";
 import { getDesktopChrome, listenFileDrops, pickSystemFiles } from "~/lib/desktopChrome";
 import { sendsMessage } from "~/lib/keyboard";
 import { insertBlock } from "~/lib/quote";
@@ -624,12 +624,11 @@ export function Composer(props: ComposerProps) {
   }, [overflowKey]);
   const iconProbe = primary.find((option) => option.category !== "model") ?? primary[0];
   const showStop = !!props.running && !!props.onStop;
-  const contextUsed = props.usage?.lastTurn?.contextUsed ?? null;
-  const contextWindow = props.usage?.lastTurn?.contextWindow ?? null;
+  const context = contextLevel(props.usage?.lastTurn);
   const showContext = usePrefs((s) => s.composerShowContext);
   const showLimits = usePrefs((s) => s.composerShowLimits);
   const limits = useMemo(() => rateLimitSource(props.usage, props.agent), [props.usage, props.agent]);
-  const contextVisible = showContext && !!contextUsed && contextUsed > 0 && !!contextWindow && contextWindow > 0;
+  const contextVisible = showContext && !!context;
   const limitsVisible = showLimits && limits.limits.length > 0;
   const canMention = Boolean(props.cwd) && !props.readOnly;
   const canCommand = props.commands.length > 0 && !props.readOnly;
@@ -1032,7 +1031,7 @@ export function Composer(props: ComposerProps) {
           <div className="flex min-w-0 items-center gap-1">{props.below}</div>
           {contextVisible || limitsVisible ? (
             <div className="ms-auto flex min-w-0 items-center gap-0.5">
-              {contextVisible ? <ContextMeter used={contextUsed!} window={contextWindow!} /> : null}
+              {contextVisible ? <ContextMeter {...context} /> : null}
               {limitsVisible ? <RateLimitBadge source={limits} /> : null}
             </div>
           ) : null}
@@ -1048,10 +1047,9 @@ const stopIcon = (
   </svg>
 );
 
-function ContextMeter({ used, window }: { used: number; window: number }) {
+function ContextMeter({ percent, tokens }: ContextLevel) {
   const t = useT();
-  const ratio = Math.min(1, used / window);
-  const percent = Math.round(ratio * 100);
+  const ratio = percent / 100;
   const tone: UsageTone = percent >= 90 ? "error" : percent >= 80 ? "warning" : null;
   const radius = 6;
   const circumference = 2 * Math.PI * radius;
@@ -1059,9 +1057,11 @@ function ContextMeter({ used, window }: { used: number; window: number }) {
   const details = (
     <div className="flex flex-col gap-0.5">
       <span className="text-foreground">{summary}</span>
-      <span className="text-muted-foreground tabular-nums">
-        {t("composer.contextTokens", { used: formatTokens(used), window: formatTokens(window) })}
-      </span>
+      {tokens ? (
+        <span className="text-muted-foreground tabular-nums">
+          {t("composer.contextTokens", { used: formatTokens(tokens.used), window: formatTokens(tokens.window) })}
+        </span>
+      ) : null}
     </div>
   );
   return (

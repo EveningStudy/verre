@@ -423,31 +423,37 @@ impl AcpSession {
                     }
                 }
                 Some("session_info_update") => {
-                    if self.kiro_steering || state.fork_point == Some(ForkPointProtocol::Kiro) {
-                        let update = &value["_meta"]["kiro"];
-                        match update["kind"].as_str() {
-                            Some("steering_injected") if self.kiro_steering => {
-                                if let Some(id) = update["messageId"].as_str() {
-                                    state.steering_receipt(id, true);
-                                }
+                    let update = &value["_meta"]["kiro"];
+                    match update["kind"].as_str() {
+                        Some("steering_injected") if self.kiro_steering => {
+                            if let Some(id) = update["messageId"].as_str() {
+                                state.steering_receipt(id, true);
                             }
-                            Some("steering_cleared") if self.kiro_steering => {
-                                for id in array(&update["messageIds"]).filter_map(Value::as_str) {
-                                    state.steering_receipt(id, false);
-                                }
-                            }
-                            Some("turn_end")
-                                if state.fork_point == Some(ForkPointProtocol::Kiro) =>
-                            {
-                                if let Some(id) = update["messageId"]
-                                    .as_str()
-                                    .filter(|id| !id.trim().is_empty())
-                                {
-                                    state.record_fork_point(id.to_owned());
-                                }
-                            }
-                            _ => {}
                         }
+                        Some("context_usage") => {
+                            if let Some(percent) =
+                                update["contextUsage"]["usagePercentage"].as_f64()
+                            {
+                                state.record_usage(TokenUsage {
+                                    context_percent: Some(percent.clamp(0.0, 100.0).round() as u8),
+                                    ..TokenUsage::default()
+                                });
+                            }
+                        }
+                        Some("steering_cleared") if self.kiro_steering => {
+                            for id in array(&update["messageIds"]).filter_map(Value::as_str) {
+                                state.steering_receipt(id, false);
+                            }
+                        }
+                        Some("turn_end") if state.fork_point == Some(ForkPointProtocol::Kiro) => {
+                            if let Some(id) = update["messageId"]
+                                .as_str()
+                                .filter(|id| !id.trim().is_empty())
+                            {
+                                state.record_fork_point(id.to_owned());
+                            }
+                        }
+                        _ => {}
                     }
                     if let Some(title) = string(value, "title") {
                         state.emit(SessionEvent::Title(title.clone()));
@@ -1613,10 +1619,14 @@ impl State {
             cached_input: value["cachedInputTokens"].as_u64(),
             output: value["outputTokens"].as_u64(),
             reasoning: value["reasoningTokens"].as_u64(),
+            context_percent: None,
         };
-        if usage == TokenUsage::default() {
-            return;
+        if usage != TokenUsage::default() {
+            self.record_usage(usage);
         }
+    }
+
+    fn record_usage(&mut self, usage: TokenUsage) {
         self.usage.total = Some(usage.clone());
         if let Some(turn) = &mut self.turn {
             turn.usage = Some(usage.clone());
@@ -1625,6 +1635,7 @@ impl State {
             let last = self.usage.last_turn.get_or_insert_default();
             last.context_used = usage.context_used;
             last.context_window = usage.context_window;
+            last.context_percent = usage.context_percent;
         }
         self.emit(SessionEvent::Usage(self.usage.clone()));
     }

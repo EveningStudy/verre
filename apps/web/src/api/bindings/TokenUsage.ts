@@ -4,4 +4,8 @@ export type TokenUsage = { input: number | null, cachedInput: number | null, out
 /**
  * Tokens currently in the model's context, as reported by the agent.
  */
-contextUsed: number | null, contextWindow: number | null, };
+contextUsed: number | null, contextWindow: number | null, 
+/**
+ * How full the context is, from an agent that reports only that and no token counts.
+ */
+contextPercent?: number, };

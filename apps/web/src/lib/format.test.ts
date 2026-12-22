@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { basename, formatBytes, normalizePathKey, relativeToCwd, samePath, shortVersion, tildePath } from "./format";
+import { basename, contextLevel, formatBytes, normalizePathKey, relativeToCwd, samePath, shortVersion, tildePath } from "./format";
+
+describe("contextLevel", () => {
+  const usage = { input: 9, cachedInput: null, output: null, reasoning: null, contextUsed: null, contextWindow: null };
+  it("reads token counts, then a reported percentage, and never guesses", () => {
+    expect(contextLevel({ ...usage, contextUsed: 25, contextWindow: 200 })).toEqual({ percent: 13, tokens: { used: 25, window: 200 } });
+    expect(contextLevel({ ...usage, contextUsed: 300, contextWindow: 200 })?.percent).toBe(100);
+    expect(contextLevel({ ...usage, contextPercent: 0 })).toEqual({ percent: 0 });
+    expect(contextLevel({ ...usage, contextPercent: 42 })).toEqual({ percent: 42 });
+    expect(contextLevel({ ...usage, contextWindow: 200 })).toBeNull();
+    expect(contextLevel(null)).toBeNull();
+  });
+});
 
 describe("normalizePathKey", () => {
   it.each([

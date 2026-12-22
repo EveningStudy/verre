@@ -1,3 +1,4 @@
+import type { TokenUsage } from "~/api/types";
 import type { Translate } from "~/i18n";
 
 function activeLocale(locale?: string): string | undefined {
@@ -108,4 +109,16 @@ export function samePath(a: string | null | undefined, b: string | null | undefi
   const left = normalizePathKey(a);
   const right = normalizePathKey(b);
   return left !== "" && left === right;
+}
+
+export interface ContextLevel {
+  percent: number;
+  /** Token counts, from agents that report them. */
+  tokens?: { used: number; window: number };
+}
+
+export function contextLevel(usage: TokenUsage | null | undefined): ContextLevel | null {
+  const { contextUsed: used, contextWindow: window, contextPercent } = usage ?? {};
+  if (used && window) return { percent: Math.min(100, Math.round((used / window) * 100)), tokens: { used, window } };
+  return contextPercent === undefined ? null : { percent: contextPercent };
 }

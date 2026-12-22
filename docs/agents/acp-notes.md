@@ -59,7 +59,8 @@ records environment override names and masks their values.
   caller can supply inline data or a base64 data URI.
 - ACP has no account quota or rate-limit message; `usage_update` covers only the
   session's context window and cost. It also arrives outside turns, for example after a
-  session is loaded, and then moves the context without touching the last turn's counts. A built-in preset whose agent offers its
+  session is loaded, and then moves the context without touching the last turn's counts. Kiro sends no `usage_update`: its
+  `_meta.kiro` `context_usage` reports a percentage, shown as `contextPercent` without token counts. A built-in preset whose agent offers its
   own read-only quota command declares it (`AcpBuiltin::quota`, a
   `QuotaCommand`), and the adapter runs that command for the agent info and
   after turns. Custom ACP agents show no quota.
