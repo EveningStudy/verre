@@ -59,15 +59,69 @@ The Linux CLI on the Releases page is statically linked (`verre-cli-linux-x64`, 
 
 To keep the desktop app on a fixed loopback port across restarts, set `"port": 47600` in `~/.verre/config.json`. Desktop launches start with remote access turned off; once you click **Start** again with the same URL, already paired devices reconnect.
 
-## Connect from another desktop
+## Control another host from the desktop app
 
-In **Settings → Remote access → Connect to another Verre host**, enter the trusted host's HTTPS address, including its port. Omit the pairing code, URL path and any credentials. Click **Connect** and enter the pairing code in the separate window. Your local window stays open. Recent addresses are suggested on this device. The remote page has no access to the local desktop commands.
+The desktop app can show another machine's Verre in the same window: a cloud server, or a second computer. The agents, projects and threads stay on that machine; nothing is copied to yours.
 
-For regular chat, use **Pair a device**. To allow more access, on the host expand **Host management** under pairing and deliberately generate a management code. Give it only to a trusted device. It can browse host directories, add projects, enable or disable agents and change idle time and notifications. Adding a project makes it available to **all** paired devices. Management requires HTTPS. Existing pairings keep their original permissions. To change permissions, revoke the pairing and pair again with a new code.
+1. **On the other machine**, turn on remote access over HTTPS (Tailscale Serve or your own proxy) and make a code: run `verre pair --manage`, or expand **Host management** under pairing in its Settings.
+2. **On your computer**, open **Settings → Remote access → Other hosts**, enter the machine's address and the code.
+3. **Switch** with the host menu at the top of the sidebar, or by searching the host's name in the command palette. The menu appears once a host is saved.
+
+While another host is shown:
+
+- Threads, projects, agents, model choices and storage belong to that host. Appearance, shortcuts, voice input and how alerts reach you belong to your computer. Settings marks which is which.
+- Drafts and the last open thread are kept for each host separately.
+- Actions that need the files on your own disk, such as opening a folder in an external editor, are hidden.
+- Threads that finish or need you on the hosts you are not looking at still alert you, and each alert names its host.
+- If a host cannot be reached, Verre says so and keeps trying. It never switches to another host by itself. Closing Verre on your computer does not stop work on the host.
+
+Both sides need a compatible version, 0.7.13 or later. When they do not match, Verre says so and can open the host's own page in a separate window until you update.
+
+**Phones connect to each host directly.** Open the host's own address on the phone and pair it there. A phone paired with your computer sees only your computer and cannot reach the hosts saved on it.
+
+**Regular or management code.** A regular code is enough to chat. A management code also lets the device browse host directories, add projects, enable or disable agents, and change the idle time, notifications and automatic titles. Adding a project makes it available to **all** paired devices, and automatic titles use the host agent's quota. Give a management code only to a device you trust; it requires HTTPS. Existing pairings keep their original permissions: to change them, revoke the pairing and pair again with a new code.
 
 ## Managing a headless host
 
-A browser on the host's own loopback address counts as the computer running Verre, so an SSH tunnel to the port given to `verre serve --port` gives a laptop the host-only actions as well:
+A Linux server on your tailnet needs no domain name. Let Tailscale serve Verre's port, and give Verre the resulting address:
+
+```sh
+sudo tailscale serve --bg --https=8443 47600
+verre serve --port 47600 --remote-url https://<machine>.<tailnet>.ts.net:8443
+```
+
+To pair a device while Verre is running, run this as the same user on the server:
+
+```sh
+verre pair            # threads, approvals and read-only files
+verre pair --manage   # also projects and agent settings
+```
+
+It prints the address, a link and a code that works once within 10 minutes.
+
+To keep Verre running after you log out, use a systemd user service, `~/.config/systemd/user/verre.service`:
+
+```ini
+[Unit]
+Description=Verre
+
+[Service]
+ExecStart=%h/.local/bin/verre serve --port 47600 --remote-url https://<machine>.<tailnet>.ts.net:8443
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user enable --now verre
+sudo loginctl enable-linger "$USER"
+```
+
+Agents are found on that `PATH`. Sign in to each agent once in a terminal on the server.
+
+For the host-only actions, use an SSH tunnel. A browser on the host's own loopback address counts as the computer running Verre, so an SSH tunnel to the port given to `verre serve --port` gives a laptop full local access:
 
 ```sh
 ssh -L 47600:127.0.0.1:47600 you@host
@@ -79,15 +133,16 @@ Then open the link that `verre serve` printed at startup (`http://127.0.0.1:4760
 
 Over Tailscale Serve or your own HTTPS proxy, a phone can install Verre as an app that opens full screen without the browser bar: in Safari tap **Share → Add to Home Screen**; in Chrome on Android tap **⋮ → Add to Home screen** (or **Install app**).
 
+- The app is named after its host, for example **Verre · my-server**, so several hosts stay apart on the home screen.
 - The icon opens the same paired session in Chrome. On iPhone and iPad the home-screen app keeps its own storage, so pair it once more from inside the app.
 - Over the plain-HTTP local network connection, browsers only add a shortcut that opens in the browser.
-- On a laptop, Chrome and Edge install the same page as an app (**⋮ → Install** or the install icon in the address bar), with its own window and push notifications. The desktop app can also [open a remote host](#connect-from-another-desktop).
+- On a laptop, Chrome and Edge install the same page as an app (**⋮ → Install** or the install icon in the address bar), with its own window and push notifications. The desktop app can also [control another host](#control-another-host-from-the-desktop-app).
 
 ### Notifications on the phone
 
 Turn on **Settings → Notifications → Notifications on this device** on the phone to hear about threads that finish, need you or fail while Verre is not open there. On iPhone and iPad this works only in the home-screen app (iOS 16.4 or later). Which events count follows the notification settings on the computer.
 
-- Messages travel through the browser's own push service (Apple, Google, Mozilla or Microsoft). Each one is encrypted for that browser, so the service sees only that a message was sent, when, and its size. It contains the thread title and a short status.
+- Messages travel through the browser's own push service (Apple, Google, Mozilla or Microsoft). Each one is encrypted for that browser, so the service sees only that a message was sent, when, and its size. It contains the thread title, a short status and the host's name.
 - A device that has Verre on screen receives nothing. Turning the switch off, revoking the device, or blocking notifications in the browser stops them.
 - The local network connection cannot use push, because browsers require HTTPS for it.
 

@@ -112,7 +112,7 @@ Verre und deine Coding-Agenten laufen auf dem Host-Rechner (oder Server) – **e
 - **Smartphone oder Tablet (iOS / Android):** QR-Code scannen (oder URL öffnen und Code eingeben). Über **Tailscale oder einen HTTPS-Proxy** lässt sich Verre als Vollbild-App mit Push-Benachrichtigungen installieren:
   - **iPhone / iPad (Safari):** **Teilen → Zum Home-Bildschirm** tippen, über das Symbol öffnen (falls gefragt erneut koppeln) und **Einstellungen → Benachrichtigungen → Benachrichtigungen auf diesem Gerät** aktivieren.
   - **Android (Chrome):** `⋮` → **App installieren** (oder **Zum Startbildschirm hinzufügen**) wählen und **Benachrichtigungen auf diesem Gerät** aktivieren.
-- **Anderer Rechner (Windows / macOS / Linux):** Host-URL im Browser öffnen oder in der Verre-Desktop-App unter **Einstellungen → Fernzugriff → Mit anderem Verre-Host verbinden** die HTTPS-Adresse eingeben, um den Remote-Host im eigenen Fenster zu öffnen. Über HTTPS kann der Host zudem optional einen **Hostverwaltung**-Code ausstellen, damit ein vertrauenswürdiges Gerät Projekte hinzufügen und Agenten umschalten darf.
+- **Anderer Rechner (Windows / macOS / Linux):** Host-URL im Browser öffnen oder in der Verre-Desktop-App unter **Einstellungen → Fernzugriff → Andere Hosts** hinzufügen und oben in der Seitenleiste im selben Fenster dorthin wechseln. Über HTTPS kann der Host zudem optional einen **Hostverwaltung**-Code ausstellen, damit ein vertrauenswürdiges Gerät Projekte hinzufügen und Agenten umschalten darf.
 
 <p align="center">
   <img src="../images/de/phone.webp" width="220" alt="Mobile Ansicht mit interaktiven Auswahloptionen">

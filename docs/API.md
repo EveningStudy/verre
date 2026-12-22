@@ -10,6 +10,9 @@ Types are defined in `crates/verre-proto` and generated for TypeScript into `app
 - `GET /api/auth/session` with `Authorization: Bearer <session>` -> `200 { "authenticated": true, "remoteClient": bool }` or `401`.
 - `GET /api/workspace/file?cwd=...&path=...` with `Authorization: Bearer <session>` -> streams a validated PDF file (up to 16 MiB, `%PDF-` header checked) with `Content-Type: application/pdf` and `Cache-Control: private, no-store`. Enforces the same known-project root and no-link rules as `workspace.readFile` for paired devices.
 - `POST /api/attachments` with `Authorization: Bearer <session>` and an image as the body -> `Attachment`. PNG, JPEG, GIF and WebP up to 20 MiB, recognised by content (`413` too large, `415` anything else). The desktop client may pass `?path=<absolute path>` instead of a body, and the core copies the file. `GET` and `DELETE /api/attachments/<id>` read an image back and drop it. Only the device that added an image can use it.
+- `POST /api/auth/pairing` `{ "token": "...", "manageHost": bool }` -> `Pairing`. Loopback only, with the local token; used by `verre pair`.
+- `GET /api/hosts/<id>/ws` -> the WebSocket of a saved host, relayed. Local clients only. The client sends `app.hello` with its local session, and the core replaces it with its own session for that host. Everything after that is passed through unchanged.
+- `/api/hosts/<id>/attachments`, `/api/hosts/<id>/attachments/<id>` and `/api/hosts/<id>/workspace/file` forward to the same routes on a saved host. Local clients only; any other path is refused.
 - `GET /api/ws` -> WebSocket, JSON text frames (remote clients may declare `compression: ["gzip"]` in `app.hello` so the server can send large outbound JSON payloads as gzip-compressed binary frames):
   - request `{ "id": 1, "method": "threads.list", "params": { ... } }`
   - response `{ "id": 1, "result": { ... } }` or `{ "id": 1, "error": { "code": "not_found", "message": "..." } }`
@@ -83,13 +86,18 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `app.checkUpdate` | `Empty` | `UpdateCheckResult` | Checks for newer Verre desktop releases (signed Tauri manifest or GitHub Releases). |
 | `app.installUpdate` | `UpdateInstallParams` | `UpdateInstallResult` | Desktop local client only. Fails with `background_work` if sessions or background work are active unless `force` is `true`. Installs a signed desktop update with `update.progress` events and restarts, or opens the release page. |
 | `settings.get` | `Empty` | `Settings` | |
-| `settings.update` | `SettingsUpdateParams` | `Settings` | Local. HTTPS management devices may patch only agent enabled flags, notifications and idle release minutes. |
+| `settings.update` | `SettingsUpdateParams` | `Settings` | Local. HTTPS management devices may patch only agent enabled flags, notifications, idle release minutes and automatic titles. |
 | `prefs.get` | `Empty` | `Prefs` | UI preferences of the calling device, stored by the core so they survive a WebView without persistent storage. |
 | `prefs.set` | `Prefs` | `Empty` | |
 | `remote.status` | `Empty` | `RemoteStatus` | A remote client sees its own device. Only local clients see the pending pairing expiry and available private/VPN interfaces (`lanInterfaces`). |
 | `remote.set` | `RemoteSetParams` | `RemoteStatus` | Local client only. Enable with exactly one of `tailscaleServe: true`, `externalUrl` set to an HTTPS origin, or `lan: true` (plain HTTP on a selected private/VPN IPv4 address via optional `lanAddress`, or the preferred available interface when omitted, reported as `lanUrl`). Disable with `enabled: false`. The last method and chosen `lanAddress` started this way are kept in `state.json` for `remoteResume`. |
 | `remote.createPairing` | `PairingParams` | `Pairing` | Local only. `manageHost` defaults to false and requires HTTPS. The grant is bound to the one-use code. `app.hello` and device listings report `manageHost`. |
 | `remote.revokeDevice` | `RemoteRevokeParams` | `RemoteStatus` | Remote clients can revoke their own device. |
+| `hosts.list` | `Empty` | `HostsResult` | Desktop client only, like every `hosts.*` method. The saved hosts without their sessions. |
+| `hosts.add` | `HostAddParams` | `HostsResult` | Pairs this computer with another host over HTTPS and saves it. At most 16. |
+| `hosts.rename` | `HostRenameParams` | `HostsResult` | Changes the name shown here only. |
+| `hosts.remove` | `HostIdParams` | `HostRemoveResult` | Asks the host to revoke this computer, then forgets it. Reports when the host could not be told. |
+| `hosts.check` | `HostIdParams` | `HostCheck` | Whether the host is ready, offline, no longer paired or on an incompatible version. |
 | `voice.warmup` | `VoiceWarmupParams` | `Empty` | Preloads the configured local voice model (matching optional `contextTerms` so hotword-backed models stay cached) and, when built-in local polishing is enabled, preloads the local polishing model in memory when recording begins. |
 | `voice.cleanup` | `VoiceCleanupParams` | `VoiceCleanupResult` | Polishes a completed transcript when `voice.cleanupMode` is `clean` or `polish` (or legacy `voice.cleanupUrl` is set), using either the built-in local `Qwen3-4B Instruct` model (`cleanupProvider: "local"`) or the OpenAI-compatible chat endpoint in `voice.cleanupUrl` (`cleanupProvider: "endpoint"`). Implicit `contextTerms` are passed only to the built-in local model when `developerTerms` is enabled and are never sent to external endpoints. Returns `changed` and an optional `fallbackReason` when heuristic safety checks keep the original text. Clients call it once after recording stops when `VoiceStatus.cleanup` is true. |
 | `storage.status` | `Empty` | `StorageStatus` | The folders Verre writes to and the size of the files in each, without following links. `dataParts` splits the data folder into the search index, diagnostics (wire logs and `core.log`), images attached to unsent drafts, the desktop window's browser data and the rest. |
@@ -107,7 +115,8 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 - `agents.optionsChanged`: `{ agentId }`. A background read found other options than the cached ones `agents.options` returned; clients showing that agent's options ask again.
 - `agents.updated`, `projects.updated`, `index.progress`, `remote.updated`, `voice.progress`, `update.progress`.
 - `storage.updated`: `storage.set` changed a folder. Carries the new `StorageStatus`; clients update `AppInfo.quickChatDirs` from it.
-- `app.navigate`: the desktop shell asks its window to show a thread, for example after a notification click. Only local clients receive it.
+- `app.navigate`: the desktop shell asks its window to show a thread, for example after a notification click. `hostId` names the saved host the thread is on, and is absent for this computer. Only local clients receive it. `app.notify` takes the same `hostId`.
+- `hosts.updated`: the saved hosts changed. Only local clients receive it.
 - `app.resync`: replace cached lists and snapshots of open threads after a history replacement or missed events.
 
 Listings and searches use the local index immediately. During a rebuild its initial results can be incomplete. `index.progress` reports a scan per agent. `done` means the scan ended, including sessions whose transcripts require sign-in. `threads.upserted` carries newly indexed summaries and changes to links. Open history threads receive item events as their native transcripts change.

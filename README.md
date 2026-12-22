@@ -107,12 +107,12 @@ Verre and your coding agents run on the host computer (or server) — **no separ
 |---|---|---|
 | **Same Wi-Fi (fastest, zero setup)** | **Local network** | Scan the QR code in your phone browser on a trusted Wi-Fi network (no push notifications) |
 | **Away from home / mobile data (recommended)** | **Tailscale Serve** | Encrypted HTTPS over your private tailnet; works anywhere and supports **Home Screen app install, push notifications, and voice input** |
-| **Your own domain / Linux server** | **HTTPS reverse proxy** | Proxy your domain to `127.0.0.1:47600` (headless servers: `verre serve --remote-url https://your-domain`) |
+| **Your own domain / Linux server** | **HTTPS reverse proxy** | Proxy your domain to `127.0.0.1:47600` (headless servers: `verre serve --remote-url https://your-domain`, then `verre pair`) |
 
 - **Phone or tablet (iOS / Android):** Scan the QR code (or open the URL and enter the pairing code). Over **Tailscale or an HTTPS proxy**, you can install Verre as a full-screen app with push notifications:
   - **iPhone / iPad (Safari):** Tap **Share → Add to Home Screen**, open it from the icon (pair once more if prompted), then enable **Settings → Notifications → Notifications on this device**.
   - **Android (Chrome):** Tap **⋮ → Install app** (or **Add to Home screen**), then enable **Notifications on this device**.
-- **Another computer (Windows / macOS / Linux):** Open the host URL in any browser, or use the Verre desktop app via **Settings → Remote access → Connect to another Verre host** to open the remote host in its own window. Over HTTPS, the host can also issue an optional **Host management** pairing code so a trusted device can add projects and toggle agents.
+- **Another computer (Windows / macOS / Linux):** Open the host URL in any browser, or add the host in the Verre desktop app under **Settings → Remote access → Other hosts** and switch to it at the top of the sidebar, in the same window. Over HTTPS, the host can also issue an optional **Host management** pairing code so a trusted device can add projects and toggle agents.
 
 <p align="center">
   <img src="docs/images/en/phone.webp" width="220" alt="Mobile layout showing interactive question choices">

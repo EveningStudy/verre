@@ -24,13 +24,15 @@ The core owns its data directory exclusively. The on-disk SQLite index uses a WA
 
 The desktop app and `verre serve` are the same core. The Tauri shell only creates a window that loads the core's local URL, a tray icon and single-instance handling. The UI is identical in the window and in a remote browser.
 
+The desktop window can show one other host at a time (`?host=<id>`). The page is still the local one; the local core relays that host's WebSocket and files under `/api/hosts/<id>/`, signed in as an ordinary paired device. Switching hosts reloads the page, so state from two hosts never mixes. A second light connection to each host not shown supplies its alerts and status. See `server/hosts.rs` and `apps/web/src/state/hosts.ts`.
+
 ## Data directory
 
 Verre writes under `~/.verre` (`VERRE_HOME` overrides), and in the quick chat and voice folders the user may choose instead in **Settings → Storage**:
 
 - `core.lock`: an operating system lock held for the lifetime of the core. Each data directory has one owner. To run a desktop or CLI build alongside another core, give each a different `VERRE_HOME`.
 - `config.json`: `Settings` from `verre-proto`.
-- `state.json`: local bootstrap token, session token hashes, paired devices and their push subscriptions, the push signing key, per-device preferences, thread and project overlays, cached agent options, official rate-limit snapshots, and the folders chosen in Settings → Storage (`locations`).
+- `state.json`: local bootstrap token, session token hashes, paired devices and their push subscriptions, the push signing key, per-device preferences, thread and project overlays, cached agent options, official rate-limit snapshots, the folders chosen in Settings → Storage (`locations`), the other hosts saved on this computer with its session for each (`hosts`, at most 16), and the port of the running core for `verre pair` (`port`).
 - `index.db`: thread index and full-text search. Disposable; rebuilt from the agents' stores. Hourly upkeep rebuilds the file when at least 64 MiB and a quarter of it are free pages. When it cannot open, the core runs on an in-memory index and reports why in `AppInfo.indexError`.
 - `raw/<sha256(thread-id)>.jsonl`: wire log of each session attached in Verre (4 MiB per-session ring cap preserving the launch/handshake prefix; `spawn` env values and Codex `config/read` replies redacted). Hourly upkeep keeps the files changed in the last 7 days within 32 MiB, newest first; `storage.clearDiagnostics` removes them all. A session's log, title, archive and pin overlays go when an authoritative listing of its agent no longer has it.
 - `attachments/<sha256(device)>/<id>`: images attached to drafts. A message refers to them by id and the core puts the image in before the agent sees it, so WebSocket messages stay small and drafts keep their images across restarts. The client drops an image once it is sent or removed from its draft. Hourly upkeep removes the rest after 14 days and those of unpaired devices, and the folder is held to 256 MiB, oldest out first.
@@ -190,7 +192,7 @@ Matching prefers exact evidence, then prompts, then matching directories and exe
 - With `remoteResume` on, the server restarts the method kept in `state.json` (`remote`, cleared when the user stops remote access) at launch, retrying for about a minute while Tailscale or the network comes up; the last failure is reported as `resumeError`.
 - All HTTP routes and WebSocket upgrades check `Host` and any supplied `Origin`. The active remote authority must match the configured proxy or Verre's active Serve entry. Only the loopback origin supports local token exchange. Stopping remote access or switching its origin clears the pairing code and disconnects sockets on the old origin.
 - The desktop exchanges its bootstrap token for a local session token. Remote devices exchange a single-use, 10-minute code for a paired session token. Global and per-peer budgets apply to each pairing code. The core stores session hashes and validates the supplied token in `app.hello` or the HTTP bearer header. WebSockets must authenticate within four seconds. Disabling remote access or revoking a device closes its remote sockets. The local client can revoke its issued session tokens through `remote.revokeDevice` with device ID `local`.
-- HTTP endpoints: `GET /api/health`, `POST /api/auth/local`, `POST /api/auth/pair`, `GET /api/ws`, and the static UI with SPA fallback. Everything else goes over the WebSocket (see `docs/API.md`).
+- HTTP endpoints: `GET /api/health`, `POST /api/auth/local`, `POST /api/auth/pair`, `GET /api/ws`, the `/api/hosts/<id>/` relay, and the static UI with SPA fallback. Everything else goes over the WebSocket (see `docs/API.md`).
 - The UI is embedded in the binary from `apps/web/dist`. In development `VERRE_WEB_DIR` serves it from disk, and the Vite dev server proxies `/api` to the core.
 
 ## Verifiable cleanliness

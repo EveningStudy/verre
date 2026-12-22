@@ -112,7 +112,7 @@ Verre et vos agents de code tournent sur la machine hôte (ordinateur ou serveur
 - **Téléphone ou tablette (iOS / Android) :** Scannez le QR code (ou ouvrez l’URL et saisissez le code). Via **Tailscale ou un proxy HTTPS**, vous pouvez installer Verre en plein écran et recevoir des notifications :
   - **iPhone / iPad (Safari) :** Touchez **Partager → Sur l’écran d’accueil**, ouvrez depuis l’icône (réassociez si demandé), puis activez **Paramètres → Notifications → Notifications sur cet appareil**.
   - **Android (Chrome) :** Touchez `⋮` → **Installer l’application** (ou **Ajouter à l’écran d’accueil**), puis activez **Notifications sur cet appareil**.
-- **Autre ordinateur (Windows / macOS / Linux) :** Ouvrez l’URL de l’hôte dans un navigateur, ou utilisez l’application bureau via **Paramètres → Accès distant → Connexion à un autre hôte Verre** pour ouvrir l’hôte distant dans sa propre fenêtre. En HTTPS, l’hôte peut aussi générer un code optionnel **Gestion de l’hôte** permettant à un appareil de confiance d’ajouter des projets et d’activer/désactiver des agents.
+- **Autre ordinateur (Windows / macOS / Linux) :** Ouvrez l’URL de l’hôte dans un navigateur, ou ajoutez-le dans l’application bureau via **Paramètres → Accès distant → Autres hôtes**, puis passez-y en haut de la barre latérale, dans la même fenêtre. En HTTPS, l’hôte peut aussi générer un code optionnel **Gestion de l’hôte** permettant à un appareil de confiance d’ajouter des projets et d’activer/désactiver des agents.
 
 <p align="center">
   <img src="../images/fr/phone.webp" width="220" alt="Interface mobile affichant des choix interactifs">

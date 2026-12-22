@@ -112,7 +112,7 @@ Verre y tus agentes de código se ejecutan en el equipo host (o servidor): **no 
 - **Teléfono o tablet (iOS / Android):** Escanea el código QR (o abre la URL e introduce el código). Con **Tailscale o proxy HTTPS**, puedes instalar Verre a pantalla completa y recibir notificaciones:
   - **iPhone / iPad (Safari):** Toca **Compartir → Añadir a pantalla de inicio**, ábrelo desde el icono (vuelve a vincular si lo pide) y activa **Ajustes → Notificaciones → Notificaciones en este dispositivo**.
   - **Android (Chrome):** Toca `⋮` → **Instalar aplicación** (o **Añadir a pantalla de inicio**) y activa **Notificaciones en este dispositivo**.
-- **Otro equipo (Windows / macOS / Linux):** Abre la URL del host en cualquier navegador, o usa la app de escritorio en **Ajustes → Acceso remoto → Conectar a otro servidor Verre** para abrir el equipo remoto en su propia ventana. Con HTTPS, el host también puede emitir un código opcional de **Gestión del servidor** para que un dispositivo de confianza añada proyectos y active o desactive agentes.
+- **Otro equipo (Windows / macOS / Linux):** Abre la URL del host en cualquier navegador, o añádelo en la app de escritorio en **Ajustes → Acceso remoto → Otros servidores** y cambia a él en la parte superior de la barra lateral, en la misma ventana. Con HTTPS, el host también puede emitir un código opcional de **Gestión del servidor** para que un dispositivo de confianza añada proyectos y active o desactive agentes.
 
 <p align="center">
   <img src="../images/es/phone.webp" width="220" alt="Diseño móvil mostrando opciones interactivas de respuesta">
