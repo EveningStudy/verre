@@ -1,16 +1,19 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { CircleAlertIcon, CircleCheckIcon, InfoIcon, PanelLeftIcon, PanelLeftOpenIcon, WifiOffIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { hostId } from "~/api/hosts";
 import { useT } from "~/i18n";
 import { getDesktopChrome } from "~/lib/desktopChrome";
 import { samePath } from "~/lib/format";
 import { binding, type CommandId, formatShortcut, isBareShortcut, matchesShortcut, useBinding } from "~/lib/keyboard";
 import { cn, isMac, overlayOpen } from "~/lib/utils";
 import { clampSidebarWidth, SIDEBAR_DEFAULT, SIDEBAR_MIN, setSidebarCollapsed, setSidebarWidth, setUiZoom, usePrefs } from "~/state/prefs";
-import { actions, useStore } from "~/state/store";
+import { useHostName, useHosts } from "~/state/hosts";
+import { actions, switchHost, useStore } from "~/state/store";
 import { dismiss, toast, useToasts } from "~/state/toast";
 import { CommandPalette } from "./CommandPalette";
 import { EmptyState } from "./EmptyState";
+import { HostProblem, HostTag } from "./HostSwitcher";
 import { ImageLightbox } from "./ImageLightbox";
 import { SettingsView } from "./settings/SettingsView";
 import { NewThread } from "./chat/NewThread";
@@ -51,6 +54,7 @@ export function MobileSidebarButton({ className }: { className?: string }) {
           </Button>
         </Tip>
       ) : null}
+      <HostTag className={collapsed ? undefined : "md:hidden"} />
     </>
   );
 }
@@ -73,12 +77,22 @@ function ConnectionBanner() {
   const t = useT();
   const connection = useStore((s) => s.connection);
   const loaded = useStore((s) => s.threadsLoaded);
+  const host = useHostName();
+  const offline = useHosts((s) => s.check !== null);
   if (connection === "open") return null;
+  const status = host
+    ? offline || loaded ? t("host.unreachable", { host }) : t("host.connecting", { host })
+    : loaded ? t("conn.lost") : t("conn.connecting");
   return (
     <div className="pointer-events-none fixed inset-x-0 top-[calc(env(safe-area-inset-top)+0.75rem)] z-[60] flex justify-center">
       <div className="dropdown-glass flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-medium shadow-lg">
         <WifiOffIcon className="size-3.5 text-warning-foreground" />
-        {loaded ? t("conn.lost") : t("conn.connecting")}
+        {status}
+        {hostId !== null ? (
+          <button type="button" onClick={() => void switchHost(null)} className="pointer-events-auto cursor-pointer rounded-md px-1.5 py-0.5 text-primary hover:bg-accent">
+            {t("host.back")}
+          </button>
+        ) : null}
       </div>
     </div>
   );
@@ -149,12 +163,18 @@ function Toasts() {
 export function Shell() {
   const t = useT();
   const route = useStore((s) => s.route);
+  const host = useHostName();
+  const refused = useHosts((s) => s.check?.state === "unpaired" || s.check?.state === "incompatible");
   const collapsed = useSidebarCollapsed();
   const savedWidth = usePrefs((s) => s.sidebarWidth);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const [previewCollapse, setPreviewCollapse] = useState(false);
   const dragRef = useRef<{ x: number; width: number } | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (host) document.title = `${host} · Verre`;
+  }, [host]);
 
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -351,7 +371,9 @@ export function Shell() {
       </aside>
       <MobileSidebar />
       <main className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-        {route.view === "thread" ? (
+        {refused && route.view !== "settings" ? (
+          <HostProblem />
+        ) : route.view === "thread" ? (
           <ThreadView key={route.threadId} threadId={route.threadId} />
         ) : route.view === "new" ? (
           <NewThread projectPath={route.projectPath} agentId={route.agentId} />
@@ -364,7 +386,7 @@ export function Shell() {
       <CommandPalette />
       <ImageLightbox />
       <WindowControls />
-      <ConnectionBanner />
+      {refused ? null : <ConnectionBanner />}
       <Toasts />
       <DetachConfirm />
     </div>

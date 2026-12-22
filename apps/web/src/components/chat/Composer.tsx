@@ -1,6 +1,8 @@
 import { AlertTriangleIcon, AppWindowIcon, InfoIcon, FileIcon, ImagePlusIcon, PlusIcon, PuzzleIcon, SlashIcon, SlidersHorizontalIcon, SparklesIcon, XIcon } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
+import { hostId } from "~/api/hosts";
+import { useHostName } from "~/state/hosts";
 import type { AgentInfo, ConfigOption, ContentBlock, MentionKind, MentionTarget, QueuedMessage, SlashCommand, ThreadUsage } from "~/api/types";
 import { useT } from "~/i18n";
 import { extractContextTerms } from "~/lib/audioRecorder";
@@ -197,6 +199,7 @@ export interface ComposerProps {
 
 export function Composer(props: ComposerProps) {
   const t = useT();
+  const host = useHostName();
   const { text: draft, attachments, mentioned } = useStore((s) => s.drafts[props.draftKey] ?? emptyDraft);
   const [trigger, setTrigger] = useState<Trigger | null>(null);
   const [highlightKey, setHighlightKey] = useState<string | null>(null);
@@ -504,7 +507,10 @@ export function Composer(props: ComposerProps) {
     const rejected = appendAttachments(added.flat());
     for (const { ref } of rejected) void removeAttachment(ref).catch(() => undefined);
     if (tooLarge || rejected.length) toast.error(t("composer.imageTooLarge"));
-    mentionPaths(paths.filter((path) => !handled.has(path)));
+    const rest = paths.filter((path) => !handled.has(path));
+    if (hostId === null) mentionPaths(rest);
+    else if (rest.some((path) => !images.includes(path))) toast.info(t("composer.filesOtherHost", { host: host ?? "" }));
+    else if (rest.length > 0) toast.error(t("composer.imageUpload"));
   };
 
   const attach = () => {
@@ -534,7 +540,7 @@ export function Composer(props: ComposerProps) {
   const addFiles = (list: FileList | File[]) => {
     const all = [...list];
     const images = all.filter(isImageFile);
-    if (images.length < all.length) toast.info(t("composer.filesNeedDesktop"));
+    if (images.length < all.length) toast.info(host ? t("composer.filesOtherHost", { host }) : t("composer.filesNeedDesktop"));
     if (images.length === 0) return;
     if (!props.imageInput) {
       toast.info(t("composer.noImages", { agent: props.agentName }));

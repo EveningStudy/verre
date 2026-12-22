@@ -121,6 +121,19 @@ export function computeBadgeState(
   return { count: counted.size, tone: hasInput ? "input" : "attention" };
 }
 
+/** Adds what waits on machines the window does not show. `unread` is false once focus cleared it. */
+export function addBadge(
+  own: BadgeParams,
+  others: readonly { awaiting: number; unread: number }[],
+  unread: boolean,
+  settings: NotificationSettings,
+): BadgeParams {
+  if (!settings.badgeEnabled) return own;
+  const awaiting = others.reduce((sum, host) => sum + host.awaiting, 0);
+  const finished = unread && settings.badgeScope === "attention" ? others.reduce((sum, host) => sum + host.unread, 0) : 0;
+  return { count: own.count + awaiting + finished, tone: awaiting > 0 ? "input" : own.tone };
+}
+
 let originalFavicon: HTMLLinkElement | undefined;
 let badgeFavicon: HTMLLinkElement | undefined;
 let baseFaviconImage: HTMLImageElement | undefined;

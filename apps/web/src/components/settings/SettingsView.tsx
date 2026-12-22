@@ -16,8 +16,10 @@ import {
   MonitorIcon,
   MoonIcon,
   PaletteIcon,
+  PencilIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  ServerIcon,
   SlidersHorizontalIcon,
   SmartphoneIcon,
   SunIcon,
@@ -26,14 +28,17 @@ import {
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { client } from "~/api/client";
+import { hostId } from "~/api/hosts";
 import type {
   AgentInfo,
   AgentSettings,
   BadgeClearMode,
   BadgeScope,
+  HostCheck,
   NotificationMode,
   NotificationSettings,
   Pairing,
+  SavedHost,
   Settings,
   StorageKind,
   StoragePartKind,
@@ -46,7 +51,7 @@ import type { PushStatus } from "~/api/bindings/PushStatus";
 import type { RemoteSetParams } from "~/api/bindings/RemoteSetParams";
 import type { TailscaleStatus } from "~/api/bindings/TailscaleStatus";
 import { htmlLangTag, LOCALE_LABELS, LOCALES, useLang, useT } from "~/i18n";
-import { canOpenRemoteHost, canPickSystemFolder, getLaunchAtLogin, pickSystemFolder, setLaunchAtLogin, useDesktopChrome } from "~/lib/desktopChrome";
+import { canPickSystemFolder, getLaunchAtLogin, pickSystemFolder, setLaunchAtLogin, useDesktopChrome } from "~/lib/desktopChrome";
 import { formatBytes, relativeTime, shortVersion } from "~/lib/format";
 import { disablePush, enablePush, pushBlocker } from "~/lib/push";
 import {
@@ -81,7 +86,6 @@ import {
   fontScaleForSize,
   MAX_CHAT_FONT_SIZE,
   MIN_CHAT_FONT_SIZE,
-  addRecentHost,
   removeRecentHost,
   setBypassMemoryScope,
   setChatFontSize,
@@ -105,9 +109,11 @@ import {
   setUsageDisplay,
   usePrefs,
 } from "~/state/prefs";
-import { type SettingsSection, actions, useCanManageHost, useIsLocalDesktop, useStore } from "~/state/store";
+import { activityOf, useHostName, useHosts } from "~/state/hosts";
+import { type SettingsSection, actions, switchHost, useCanManageHost, useIsLocalDesktop, useRemoteDevice, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
+import { HostTag } from "../HostSwitcher";
 import { FolderBrowser } from "../FolderBrowser";
 import { CustomAgents } from "./CustomAgents";
 import { SignInMethods } from "../SignIn";
@@ -149,11 +155,30 @@ const SECTIONS: { id: SettingsSection; icon: typeof BotIcon }[] = [
   { id: "about", icon: InfoIcon },
 ];
 
+/** Whose settings a section holds while another host is shown. The two left out hold both kinds
+ * and mark the rows that belong to the host. */
+const SECTION_OWNER: Partial<Record<SettingsSection, "host" | "device">> = {
+  appearance: "device",
+  notifications: "device",
+  keyboard: "device",
+  agents: "host",
+  voice: "device",
+  remote: "device",
+  storage: "host",
+  about: "device",
+};
+
+function HostRowLabel({ children }: { children: ReactNode }) {
+  return <span className="flex min-w-0 flex-wrap items-center gap-2">{children}<HostTag /></span>;
+}
+
 export function SettingsView({ section }: { section: SettingsSection }) {
   const t = useT();
   const drag = useWindowDragProps();
   const chromeClass = useHeaderChromeClass("main-full");
   const updateAvailable = useStore((s) => !!s.updateCheck?.available);
+  const host = useHostName();
+  const owner = SECTION_OWNER[section];
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header {...drag} className={cn("flex h-(--workspace-topbar-height) shrink-0 items-center gap-2 px-(--workspace-gutter)", chromeClass)}>
@@ -183,6 +208,11 @@ export function SettingsView({ section }: { section: SettingsSection }) {
         </nav>
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-2xl px-(--workspace-gutter) pt-2 pb-16 md:pt-0">
+            {host && owner ? (
+              <p className="mb-4 rounded-lg bg-info/8 px-3 py-2 text-xs text-info-foreground">
+                {t(owner === "host" ? "host.settingsHost" : "host.settingsDevice", { host })}
+              </p>
+            ) : null}
             {section === "general" ? <GeneralSection /> : null}
             {section === "threads" ? <ThreadsSection /> : null}
             {section === "appearance" ? <AppearanceSection /> : null}
@@ -540,7 +570,7 @@ function VoiceSection() {
   const voice = useStore((s) => s.voice);
   const progress = useStore((s) => s.voiceProgress);
   const { settings, update } = useSettings();
-  const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
+  const remoteClient = useRemoteDevice();
   const [pendingModel, setPendingModel] = useState<string | null>(null);
   const editable = !remoteClient && !!settings;
 
@@ -1066,7 +1096,7 @@ function CommitText({
 function AutoTitleSetting() {
   const t = useT();
   const { settings, update } = useSettings();
-  const local = useIsLocalDesktop();
+  const canManage = useCanManageHost();
   const agents = useStore((s) => s.agents);
   const [saving, setSaving] = useState(false);
   const capable = agents
@@ -1075,13 +1105,13 @@ function AutoTitleSetting() {
   const label = capable.length ? t("settings.autoTitleFor", { agents: capable.join(", ") }) : t("settings.autoTitle");
   return (
     <Row
-      label={label}
+      label={<HostRowLabel>{label}</HostRowLabel>}
       hint={capable.length ? t("settings.autoTitleHint", { agents: capable.join(", ") }) : t("settings.autoTitleNone")}
     >
       <Switch
         aria-label={label}
         checked={settings?.autoTitle ?? false}
-        disabled={!settings || saving || !local || (!capable.length && !settings.autoTitle)}
+        disabled={!settings || saving || !canManage || (!capable.length && !settings.autoTitle)}
         onCheckedChange={(autoTitle) => {
           setSaving(true);
           void update({ autoTitle }).finally(() => setSaving(false));
@@ -1165,47 +1195,49 @@ function LaunchAtLoginSetting() {
   );
 }
 
-const LEGACY_HOST_KEY = "verre:host-origins";
+const HOST_STATES = {
+  ready: { variant: "success", label: "host.online" },
+  offline: { variant: "outline", label: "host.offline" },
+  unpaired: { variant: "warning", label: "host.unpaired" },
+  incompatible: { variant: "warning", label: "host.incompatible" },
+} as const;
 
-function HostConnection() {
+function hostOrigin(address: string) {
+  try {
+    const url = new URL(address.trim());
+    return url.protocol === "https:" && url.hostname && !url.username && !url.password && url.href === `${url.origin}/` ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+function OtherHosts() {
   const t = useT();
+  const hosts = useHosts((s) => s.hosts);
   const recentHosts = usePrefs((s) => s.recentHosts);
-  const [draft, setDraft] = useState("");
+  const [address, setAddress] = useState("");
+  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
+  const codeRef = useRef<HTMLInputElement>(null);
+  const earlier = recentHosts.filter((origin) => !hosts.some((host) => host.address === origin));
 
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(LEGACY_HOST_KEY);
-      if (!raw) return;
-      const parsed: unknown = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        for (const entry of parsed.reverse()) {
-          if (typeof entry === "string") addRecentHost(entry);
-        }
-      }
-      localStorage.removeItem(LEGACY_HOST_KEY);
-    } catch {
-      // Ignore unavailable or malformed legacy storage.
+  const enterCode = (origin: string) => {
+    setAddress(origin);
+    codeRef.current?.focus();
+  };
+  const add = async () => {
+    const origin = hostOrigin(address);
+    if (!origin) {
+      toast.error(t("settings.hostInvalid"));
+      return;
     }
-  }, []);
-
-  const connect = async (rawAddress = draft) => {
-    if (busy) return;
     setBusy(true);
     try {
-      const trimmed = rawAddress.trim();
-      let url: URL;
-      try {
-        url = new URL(trimmed);
-      } catch {
-        throw new Error(t("settings.hostInvalid"));
-      }
-      if (url.protocol !== "https:" || !url.hostname || url.username || url.password || url.href !== `${url.origin}/`) {
-        throw new Error(t("settings.hostInvalid"));
-      }
-      await window.__TAURI_INTERNALS__!.invoke!("open_host", { address: url.origin });
-      addRecentHost(url.origin);
-      setDraft(url.origin);
+      const host = await client().request("hosts.add", { address: origin, code: code.trim() });
+      if (recentHosts.includes(origin)) removeRecentHost(origin);
+      setAddress("");
+      setCode("");
+      toast.success(t("settings.hostAdded", { host: host.name }));
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -1215,48 +1247,53 @@ function HostConnection() {
 
   return (
     <div>
-      <SectionTitle title={t("settings.otherHost")} />
+      <SectionTitle title={t("settings.otherHosts")} />
       <Group>
+        {hosts.map((host) => <SavedHostRow key={host.id} host={host} onPair={() => enterCode(host.address)} />)}
         <form
           className="grid gap-3 px-4 py-3"
           onSubmit={(event) => {
             event.preventDefault();
-            void connect();
+            if (!busy && address.trim() && code.trim()) void add();
           }}
         >
-          <p className="text-xs text-muted-foreground">{t("settings.hostHint")}</p>
-          <div className="flex items-center gap-2">
+          <p className="text-pretty text-xs text-muted-foreground">{t("settings.hostHint")}</p>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
             <Input
-              className="min-w-0 flex-1"
-              aria-label={t("settings.remoteProxyUrl")}
+              className="min-w-0 sm:flex-[3]"
+              aria-label={t("settings.hostAddress")}
               type="url"
               autoCapitalize="none"
               spellCheck={false}
               disabled={busy}
               placeholder="https://host.example"
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
+              value={address}
+              onChange={(event) => setAddress(event.target.value)}
             />
-            <Button type="submit" size="sm" variant="outline" disabled={!draft.trim() || busy}>
+            <Input
+              ref={codeRef}
+              className="min-w-0 sm:flex-[2]"
+              aria-label={t("settings.hostCode")}
+              autoCapitalize="none"
+              autoComplete="off"
+              spellCheck={false}
+              disabled={busy}
+              placeholder={t("settings.hostCode")}
+              value={code}
+              onChange={(event) => setCode(event.target.value)}
+            />
+            <Button type="submit" size="sm" variant="outline" className="shrink-0 self-end sm:self-auto" disabled={!address.trim() || !code.trim() || busy}>
+              {busy ? <Spinner className="size-3.5" /> : null}
               {t("settings.connectHost")}
             </Button>
           </div>
         </form>
-        {recentHosts.map((host) => (
-          <Row
-            key={host}
-            label={<span className="break-all font-mono text-xs">{host}</span>}
-          >
-            <Button size="xs" variant="outline" disabled={busy} onClick={() => void connect(host)}>
+        {earlier.map((origin) => (
+          <Row key={origin} label={<span className="break-all font-mono text-xs">{origin}</span>}>
+            <Button size="xs" variant="outline" disabled={busy} onClick={() => enterCode(origin)}>
               {t("settings.connectHost")}
             </Button>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label={t("composer.removeAttachment")}
-              disabled={busy}
-              onClick={() => removeRecentHost(host)}
-            >
+            <Button size="icon-xs" variant="ghost" aria-label={t("settings.hostRemove")} disabled={busy} onClick={() => removeRecentHost(origin)}>
               <XIcon className="size-3.5" />
             </Button>
           </Row>
@@ -1266,10 +1303,123 @@ function HostConnection() {
   );
 }
 
+function SavedHostRow({ host, onPair }: { host: SavedHost; onPair: () => void }) {
+  const t = useT();
+  const shown = host.id === hostId;
+  const watched = useHosts((s) => activityOf(s.activity, host.id).connection);
+  const own = useStore((s) => s.connection);
+  const connected = (shown ? own : watched) === "open";
+  const [check, setCheck] = useState<HostCheck | null>(null);
+  const [name, setName] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (connected) {
+      setCheck(null);
+      return;
+    }
+    let cancelled = false;
+    void client()
+      .request("hosts.check", { id: host.id })
+      .then((result) => !cancelled && setCheck(result))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [connected, host.id, host.address]);
+
+  const rename = async () => {
+    const next = name?.trim();
+    setName(null);
+    if (!next || next === host.name) return;
+    await client().request("hosts.rename", { id: host.id, name: next }).catch((error) => toast.error(errorMessage(error)));
+  };
+  const remove = async () => {
+    setBusy(true);
+    try {
+      const { revoked } = await client().request("hosts.remove", { id: host.id });
+      if (!revoked) toast.info(t("settings.hostNotRevoked", { host: host.name }));
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setBusy(false);
+      setRemoving(false);
+    }
+  };
+  const state = connected ? "ready" : check?.state;
+  return (
+    <>
+      <Row
+        label={
+          name === null ? (
+            <span className="flex min-w-0 items-center gap-2">
+              <ServerIcon className="size-4 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 truncate">{host.name}</span>
+              {state ? <Badge variant={HOST_STATES[state].variant}>{t(HOST_STATES[state].label)}</Badge> : <Spinner className="size-3.5 text-muted-foreground" />}
+            </span>
+          ) : (
+            <Input
+              autoFocus
+              aria-label={t("thread.rename")}
+              maxLength={60}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              onBlur={() => void rename()}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Enter") event.currentTarget.blur();
+                if (event.key === "Escape") setName(null);
+              }}
+            />
+          )
+        }
+        hint={<>
+          <span className="break-all font-mono">{host.address}</span>
+          {state === "offline" && check?.message ? <span className="mt-0.5 block break-words">{check.message}</span> : null}
+        </>}
+      >
+        {state === "unpaired" ? (
+          <Button size="xs" variant="outline" onClick={onPair}>{t("settings.hostCode")}</Button>
+        ) : !shown ? (
+          <Button size="xs" variant="outline" onClick={() => void switchHost(host.id)}>{t("settings.hostOpen")}</Button>
+        ) : null}
+        <Tip label={t("thread.rename")}>
+          <Button size="icon-xs" variant="ghost" aria-label={t("thread.rename")} onClick={() => setName(host.name)}>
+            <PencilIcon className="size-3.5" />
+          </Button>
+        </Tip>
+        <Tip label={t("settings.hostRemove")}>
+          <Button size="icon-xs" variant="ghost" aria-label={t("settings.hostRemove")} onClick={() => setRemoving(true)}>
+            <XIcon className="size-3.5" />
+          </Button>
+        </Tip>
+      </Row>
+      <Dialog open={removing} onOpenChange={(open) => !busy && setRemoving(open)}>
+        <DialogPopup className="max-w-md">
+          <div className="flex flex-col gap-4 p-5">
+            <div className="flex flex-col gap-1.5 pe-8">
+              <DialogTitle>{t("settings.hostRemoveTitle", { host: host.name })}</DialogTitle>
+              <DialogDescription>{t("settings.hostRemoveBody", { host: host.name })}</DialogDescription>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" disabled={busy} onClick={() => setRemoving(false)}>{t("common.cancel")}</Button>
+              <Button variant="destructive" disabled={busy} onClick={() => void remove()}>
+                {busy ? <Spinner className="size-3.5" /> : null}
+                {t("settings.hostRemove")}
+              </Button>
+            </div>
+          </div>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+}
+
 function RemoteSection() {
   const t = useT();
   const remote = useStore((s) => s.remote);
-  const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
+  const remoteClient = useRemoteDevice();
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [showManagePairing, setShowManagePairing] = useState(false);
   const [externalUrl, setExternalUrl] = useState("");
@@ -1567,7 +1717,7 @@ function RemoteSection() {
           ))}
         </Group>
       </div>
-      {!remoteClient && canOpenRemoteHost() ? <HostConnection /> : null}
+      {!remoteClient ? <OtherHosts /> : null}
     </section>
   );
 }
@@ -1782,7 +1932,7 @@ function GeneralSection() {
   const languageLabelId = useId();
   const language = usePrefs((s) => s.language);
   const { settings, update } = useSettings();
-  const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
+  const remoteClient = useRemoteDevice();
   const { embeddedCore } = useDesktopChrome();
   const canManage = useCanManageHost();
   const [idle, setIdle] = useState<string>("");
@@ -1802,7 +1952,7 @@ function GeneralSection() {
         <Row label={t("settings.externalEditor")} hint={t("settings.externalEditorHint")}>
           <EditorSelect value={settings?.externalEditor ?? null} disabled={remoteClient || !settings} onChange={(externalEditor) => void update({ externalEditor })} />
         </Row>
-        <Row label={t("settings.idleRelease")} hint={t("settings.idleReleaseHint")}>
+        <Row label={<HostRowLabel>{t("settings.idleRelease")}</HostRowLabel>} hint={t("settings.idleReleaseHint")}>
           <Input
             type="number"
             min={0}
@@ -2289,9 +2439,9 @@ function DevicePush() {
 function NotificationsSection() {
   const t = useT();
   const { settings, update } = useSettings();
-  const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
+  const remoteClient = useRemoteDevice();
   const notif = resolvedNotificationSettings(settings);
-  const canManage = useCanManageHost();
+  const canManage = useStore((s) => !remoteClient || !!s.device?.manageHost);
   const disabled = !canManage || !settings;
   const alertsOff = notif.mode === "off";
   const modes: NotificationMode[] = ["off", "notifications", "sound", "notifications_and_sound"];
@@ -2658,7 +2808,9 @@ function StorageRow({
 
 function AboutSection() {
   const t = useT();
-  const app = useStore((s) => s.app);
+  const app = useStore((s) => s.device);
+  const shown = useStore((s) => s.app);
+  const host = useHostName();
   const updateCheck = useStore((s) => s.updateCheck);
   const updateChecking = useStore((s) => s.updateChecking);
   const updateInstalling = useStore((s) => s.updateInstalling);
@@ -2752,6 +2904,13 @@ function AboutSection() {
             {app?.hostname} · {app?.platform}
           </span>
         </Row>
+        {host && shown ? (
+          <Row label={host}>
+            <span className="font-mono text-xs text-muted-foreground">
+              Verre {shown.version} · {shown.hostname} · {shown.platform}
+            </span>
+          </Row>
+        ) : null}
         <Row label={t("settings.protocol")}>
           <span className="font-mono text-xs text-muted-foreground">v{app?.protocolVersion}</span>
         </Row>

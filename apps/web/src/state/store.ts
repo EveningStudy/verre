@@ -1,6 +1,7 @@
 import { addAttachment, AttachmentError, readAttachment, removeAttachment } from "~/api/attachments";
 import { create } from "zustand";
-import { authApi, client } from "~/api/client";
+import { authApi, client, connection } from "~/api/client";
+import { hostId, hostKey, hostUrl } from "~/api/hosts";
 import { type ConnectionStatus, RpcFailure } from "~/api/protocol";
 import { getSession, pairedDraftStorageKey } from "~/api/session";
 import type {
@@ -14,6 +15,7 @@ import type {
   Project,
   QueuedMessage,
   RemoteStatus,
+  SavedHost,
   StorageStatus,
   RequestResolution,
   RewindFilesResult,
@@ -37,6 +39,7 @@ import { insertBlock } from "~/lib/quote";
 import { randomId } from "~/lib/utils";
 import {
   type NotificationKind,
+  addBadge,
   computeBadgeState,
   hasPopup,
   hasSound,
@@ -45,12 +48,14 @@ import {
   setBrowserBadge,
   unlockNotificationAudio,
 } from "~/lib/notifications";
-import { connectPrefs, type Filters, flushPrefs, getPrefs, getStoredUnreadCompleted, type PrefsData, resolvedLanguage, sanitizeFilters, savePrefs, saveUnreadCompleted, setSidebarCollapsed, usePrefs } from "./prefs";
+import { connectPrefs, type Filters, flushPrefs, getPrefs, getStoredUnreadCompleted, type PrefsData, resolvedLanguage, sanitizeFilters, savePrefs, saveUnreadCompleted, splitPrefs, setSidebarCollapsed, usePrefs } from "./prefs";
 import { type DraftAttachment, keepRecentDrafts, MAX_LOCAL_DRAFT_BYTES, MAX_LOCAL_DRAFTS, MAX_LOCAL_DRAFTS_TOTAL_BYTES, readStoredDraft, storeDraft, type StoredDraft as DraftRecord, storedEntryBytes } from "./draftStorage";
-import { hasUnseenFailure, isBusy, needsThreadAttention } from "./threadState";
+import { corePrefs, corePrefsSettled } from "./corePrefs";
+import { checkShownHost, hostName, setHosts, shownHostAnswers, useHosts, watchHosts } from "./hosts";
+import { completionCounts, hasUnseenFailure, isBusy, isExcludedCodexThread, needsThreadAttention, transitionKind } from "./threadState";
 import { errorMessage, toast } from "./toast";
 
-export { hasUnseenFailure, needsThreadAttention };
+export { hasUnseenFailure, isExcludedCodexThread, needsThreadAttention };
 
 interface HistoryPage {
   items: Item[];
@@ -157,13 +162,18 @@ interface State {
   connection: ConnectionStatus;
   /** A release request the server refused because the thread still has background processes. */
   detachPrompt: { threadId: string; message: string } | null;
+  /** The host this window shows. */
   app: AppInfo | null;
+  /** The core that serves the page: `app`, unless the window shows another host. */
+  device: AppInfo | null;
   agents: AgentInfo[];
   agentsLoading: boolean;
   /** Bumped when the core finds an agent now offers other options than it returned from cache. */
   optionsRevision: Record<string, number>;
   projects: Project[];
   settings: Settings | null;
+  /** Settings of `device`, for what this computer does whichever host is shown. */
+  deviceSettings: Settings | null;
   threads: Record<string, ThreadSummary>;
   threadsLoaded: boolean;
   open: Record<string, OpenThread>;
@@ -233,12 +243,19 @@ function routeToUrl(route: Route) {
   return `${path}${search ? `?${search}` : ""}`;
 }
 
-interface DesktopRecovery {
+interface HostRecovery {
   threadId: string | null;
   drafts: Record<string, StoredDraft>;
 }
 
-let recovery: DesktopRecovery | undefined;
+interface DesktopRecovery extends HostRecovery {
+  /** The same for each saved host, by id. */
+  hosts: Record<string, HostRecovery>;
+}
+
+let recoveryFile: DesktopRecovery | undefined;
+/** The part of the file that belongs to the host this window shows. */
+let recovery: HostRecovery | undefined;
 let saving = Promise.resolve();
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -247,16 +264,32 @@ function saveRecovery(immediate = false) {
   const flush = () => {
     saveTimer = undefined;
     saving = saving.then(async () => {
-      await window.__TAURI_INTERNALS__!.invoke!("desktop_recovery", { update: recovery });
+      await window.__TAURI_INTERNALS__!.invoke!("desktop_recovery", { update: recoveryFile });
     }).catch((error) => toast.error(errorMessage(error)));
   };
   if (immediate) flush();
   else saveTimer = setTimeout(flush, 350);
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+
 function normalizeDesktopRecovery(raw: unknown): DesktopRecovery | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const record = raw as Record<string, unknown>;
+  const own = normalizeHostRecovery(raw);
+  if (!own) return null;
+  const { hosts } = raw as Record<string, unknown>;
+  const saved = isRecord(hosts) ? Object.entries(hosts) : [];
+  return {
+    ...own,
+    hosts: Object.fromEntries(saved.flatMap(([id, entry]) => {
+      const host = normalizeHostRecovery(entry);
+      return host ? [[id, host]] : [];
+    })),
+  };
+}
+
+function normalizeHostRecovery(raw: unknown): HostRecovery | null {
+  if (!isRecord(raw)) return null;
+  const record = raw;
   const threadId = typeof record.threadId === "string" && record.threadId.trim() ? record.threadId : null;
   const drafts = record.drafts && typeof record.drafts === "object" && !Array.isArray(record.drafts)
     ? (record.drafts as Record<string, StoredDraft>)
@@ -269,8 +302,9 @@ export async function loadDesktopRecovery() {
   try {
     const raw = await window.__TAURI_INTERNALS__.invoke("desktop_recovery", { update: null });
     const saved = normalizeDesktopRecovery(raw);
-    recovery = saved ?? { threadId: storedLastThread(), drafts: {} };
-    if (!saved) {
+    recoveryFile = saved ?? { threadId: hostId ? null : storedLastThread(), drafts: {}, hosts: {} };
+    recovery = hostId ? (recoveryFile.hosts[hostId] ??= { threadId: null, drafts: {} }) : recoveryFile;
+    if (!saved && !hostId) {
       try {
         const drafts = JSON.parse(localStorage.getItem(LOCAL_DRAFTS_KEY) ?? "{}");
         if (drafts && typeof drafts === "object" && !Array.isArray(drafts)) recovery.drafts = drafts;
@@ -284,8 +318,8 @@ export async function loadDesktopRecovery() {
     window.addEventListener("beforeunload", flush);
     window.addEventListener("pagehide", flush);
     window.addEventListener("blur", flush);
-    if (!saved && (recovery.threadId || Object.keys(recovery.drafts).length)) {
-      await window.__TAURI_INTERNALS__.invoke("desktop_recovery", { update: recovery });
+    if (!saved && !hostId && (recovery.threadId || Object.keys(recovery.drafts).length)) {
+      await window.__TAURI_INTERNALS__.invoke("desktop_recovery", { update: recoveryFile });
       try {
         localStorage.removeItem(LOCAL_DRAFTS_KEY);
         localStorage.removeItem(LAST_THREAD_KEY);
@@ -299,7 +333,7 @@ export async function loadDesktopRecovery() {
   }
 }
 
-const LAST_THREAD_KEY = "verre:last-thread";
+const LAST_THREAD_KEY = hostKey("verre:last-thread");
 /** The thread reopened at launch until it has loaded once. */
 let resumedThreadId: string | null = null;
 /** Set when the app launched in a hidden window; the thread is reopened once someone looks, so a
@@ -378,11 +412,13 @@ export const useStore = create<State>(() => ({
   connection: "connecting",
   detachPrompt: null,
   app: null,
+  device: null,
   agents: [],
   agentsLoading: true,
   optionsRevision: {},
   projects: [],
   settings: null,
+  deviceSettings: null,
   threads: {},
   threadsLoaded: false,
   open: {},
@@ -455,22 +491,30 @@ function isThreadVisible(threadId: string) {
   return route.view === "thread" && route.threadId === threadId && !document.hidden;
 }
 
-function alertThread(thread: ThreadSummary, kind: NotificationKind, key: "notify.finished" | "notify.needsInput" | "notify.failed") {
-  const { app, settings } = get();
-  const notif = resolvedNotificationSettings(settings);
+const ALERTS = {
+  complete: { key: "notify.finished", wanted: "onComplete" },
+  input: { key: "notify.needsInput", wanted: "onInput" },
+  error: { key: "notify.failed", wanted: "onError" },
+} as const;
+
+function alertThread(thread: ThreadSummary, kind: NotificationKind, host: string | null, visible: boolean) {
+  const { device, deviceSettings } = get();
+  const notif = resolvedNotificationSettings(deviceSettings);
+  const { key, wanted } = ALERTS[kind];
+  if (!notif[wanted] || (notif.backgroundOnly && visible)) return;
   if (hasSound(notif.mode)) void playNotificationChime(kind);
-  if (!app || app.remoteClient || !hasPopup(notif.mode)) return;
-  const lang = resolvedLanguage(usePrefs.getState().language);
+  if (!device || device.remoteClient || !hasPopup(notif.mode)) return;
+  const text = translate(resolvedLanguage(usePrefs.getState().language), key);
+  const name = hostName(host);
   void client()
-    .request("app.notify", { title: thread.title, body: translate(lang, key), threadId: thread.id })
+    .request("app.notify", { title: thread.title, body: name ? `${text} · ${name}` : text, threadId: thread.id, ...(host ? { hostId: host } : {}) })
     .catch(() => undefined);
 }
 
 function noticeCompletion(thread: ThreadSummary) {
-  if (!get().threadsLoaded || thread.parent || isExcludedCodexThread(thread)) return;
+  if (!get().threadsLoaded || !completionCounts(thread)) return;
   const current = get().threads[thread.id] ?? get().open[thread.id]?.summary;
-  if (thread.archived || current?.archived) return;
-  const notif = resolvedNotificationSettings(get().settings);
+  if (current?.archived) return;
   const visible = isThreadVisible(thread.id);
   if (!visible && !get().unreadCompleted[thread.id]) {
     badgeClearedOnFocus = false;
@@ -478,24 +522,15 @@ function noticeCompletion(thread: ThreadSummary) {
     set({ unreadCompleted });
     saveUnreadCompleted(unreadCompleted);
   }
-  if (notif.onComplete && (!notif.backgroundOnly || !visible)) {
-    alertThread(thread, "complete", "notify.finished");
-  }
+  alertThread(thread, "complete", hostId, visible);
 }
 
 function noticeTransitions(threads: ThreadSummary[]) {
   if (!get().threadsLoaded) return;
-  const notif = resolvedNotificationSettings(get().settings);
   for (const thread of threads) {
     const before = get().threads[thread.id] ?? get().open[thread.id]?.summary;
-    if (!before || before.status === thread.status || thread.parent) continue;
-    const visible = isThreadVisible(thread.id);
-    const shouldAlert = !notif.backgroundOnly || !visible;
-    if (thread.status === "awaiting_input") {
-      if (notif.onInput && shouldAlert) alertThread(thread, "input", "notify.needsInput");
-    } else if (hasUnseenFailure(thread)) {
-      if (notif.onError && shouldAlert) alertThread(thread, "error", "notify.failed");
-    }
+    const kind = before && transitionKind(before.status, thread);
+    if (kind) alertThread(thread, kind, hostId, isThreadVisible(thread.id));
   }
 }
 
@@ -657,7 +692,11 @@ function handleEvent(event: ServerEvent) {
       actions.setStorage(event.data.status);
       break;
     case "app.navigate":
-      actions.navigate({ view: "thread", threadId: event.data.threadId });
+      if ((event.data.hostId ?? null) !== hostId) void switchHost(event.data.hostId ?? null, event.data.threadId);
+      else actions.navigate({ view: "thread", threadId: event.data.threadId });
+      break;
+    case "hosts.updated":
+      applyHosts(event.data.hosts);
       break;
     case "voice.progress":
       set({ voiceProgress: event.data });
@@ -810,7 +849,7 @@ async function loadLists() {
     api.request("settings.get", {}).catch(() => null),
     api.request("voice.status", {}).catch(() => null),
   ]).then(([projects, settings, voice]) => {
-    set({ projects: projects.projects, ...(settings ? { settings } : {}), ...(voice ? { voice } : {}) });
+    set({ projects: projects.projects, ...(settings ? { settings, deviceSettings: settings } : {}), ...(voice ? { voice } : {}) });
   });
   meta.catch(() => undefined);
   if (prefsLoaded) {
@@ -844,15 +883,6 @@ export function isActiveRootThread(
 
 export function compareActive(a: ThreadSummary, b: ThreadSummary) {
   return (ACTIVE_ORDER[a.status] ?? 9) - (ACTIVE_ORDER[b.status] ?? 9) || b.updatedAt - a.updatedAt;
-}
-
-export function isExcludedCodexThread(thread: Pick<ThreadSummary, "agentId" | "origin" | "source">) {
-  return thread.agentId === "codex" && (
-    thread.source === "cloud" ||
-    thread.origin === "chatgpt" ||
-    thread.origin === "Codex desktop catalog (cloud)" ||
-    thread.origin === "Codex desktop catalog (remote)"
-  );
 }
 
 /** Sidebar lists hold root threads only, so child sessions never eat into a page. */
@@ -945,13 +975,14 @@ let prefsLoaded = false;
 let prefsLoading: Promise<void> | undefined;
 
 async function loadPrefs() {
-  const api = client();
-  const remote = await api
-    .request("prefs.get", {})
-    .then(({ prefs }) => (prefs && typeof prefs === "object" && !Array.isArray(prefs) ? (prefs as PrefsData) : null))
-    .catch(() => undefined);
-  if (remote === undefined) return;
-  const prefs = connectPrefs(remote, (prefs) => api.request("prefs.set", { prefs: prefs as never }));
+  const stored = await Promise.all([corePrefs(null).load(), hostId ? corePrefs(hostId).load() : null]).catch(() => undefined);
+  if (stored === undefined) return;
+  const [device, host] = stored;
+  const remote = hostId ? { ...splitPrefs(device ?? {}).device, ...splitPrefs(host ?? {}).host } : device;
+  const prefs = connectPrefs(remote, (prefs: PrefsData) => {
+    const parts = splitPrefs(prefs);
+    return Promise.all([corePrefs(null).save(parts.device), hostId ? corePrefs(hostId).save(parts.host) : null]);
+  });
   set({
     projectExpanded: prefs.projectExpanded ?? get().projectExpanded,
     filters: sanitizeFilters(prefs.filters),
@@ -991,16 +1022,21 @@ let lastBadgeKey: string | null = null;
 let indexErrorShown = false;
 
 function syncBadge() {
-  const { app, threads, unreadCompleted, settings, connection } = get();
-  if (!app) return;
-  const notif = resolvedNotificationSettings(settings);
+  const { device, threads, unreadCompleted, deviceSettings } = get();
+  if (!device) return;
+  const notif = resolvedNotificationSettings(deviceSettings);
   const effectiveUnread = notif.badgeClear === "on_window_focus" && badgeClearedOnFocus ? {} : unreadCompleted;
-  const { count, tone } = computeBadgeState(threads, effectiveUnread, notif);
+  const { count, tone } = addBadge(
+    computeBadgeState(threads, effectiveUnread, notif),
+    Object.values(useHosts.getState().activity),
+    effectiveUnread === unreadCompleted,
+    notif,
+  );
   const key = `${count}:${tone}`;
   if (lastBadgeKey === key) return;
   lastBadgeKey = key;
   const desktopShell = typeof window !== "undefined" && Boolean(window.__VERRE_DESKTOP__?.embeddedCore);
-  if (desktopShell && !app.remoteClient && connection === "open") {
+  if (desktopShell && !device.remoteClient && connection(null).status() === "open") {
     void client().request("app.setBadge", { count, tone }).catch(() => undefined);
   } else {
     setBrowserBadge(count, tone);
@@ -1019,17 +1055,26 @@ export function startSync() {
   const unlock = () => unlockNotificationAudio();
   window.addEventListener("pointerdown", unlock, { once: true, passive: true });
   window.addEventListener("keydown", unlock, { once: true, passive: true });
+  useHosts.subscribe(syncBadge);
+  watchHosts({
+    alert: (thread, kind, host) => alertThread(thread, kind, host, false),
+    unread: () => { badgeClearedOnFocus = false; },
+  });
+  if (hostId) connection(null).onStatus((status, { info }) => status === "open" && info && deviceReady(info));
   const api = client();
   api.onEvent(handleEvent);
   api.onStatus((status, { info, reconnected }) => {
-    const drafts = info && !get().app ? restoreDrafts(info.remoteClient) : undefined;
+    if (info && !hostId) deviceReady(info);
+    if (status === "open") shownHostAnswers();
+    else if (status === "closed") void checkShownHost();
+    const drafts = info && !get().app ? restoreDrafts(info.remoteClient && !hostId) : undefined;
     set({ connection: status, ...(info ? { app: info } : {}), ...(drafts ? { drafts } : {}) });
     if (status === "closed") {
       authApi()
         .session()
         .then((session) => {
           if (session !== null) return;
-          if (get().app?.remoteClient) {
+          if (get().device?.remoteClient) {
             draftStorageKey = null;
             draftStorageLocal = false;
             sendAttempts.clear();
@@ -1042,9 +1087,6 @@ export function startSync() {
     }
     if (status !== "open") return;
     reportPresence();
-    if (info?.remoteClient) void syncPush(resolvedLanguage(usePrefs.getState().language)).catch(() => undefined);
-    lastBadgeKey = null;
-    syncBadge();
     void syncLists()
       .then((completed) => {
         if (completed) markInitialListsSettled();
@@ -1058,20 +1100,6 @@ export function startSync() {
     if (info?.indexError && !indexErrorShown) {
       indexErrorShown = true;
       toast.error(translate(resolvedLanguage(usePrefs.getState().language), "storage.indexUnavailable"));
-    }
-    if (info && !info.remoteClient && !updateCheckDone && !updateCheckTimer) {
-      updateCheckTimer = setTimeout(() => {
-        updateCheckTimer = null;
-        if (get().connection !== "open" || get().app?.remoteClient) return;
-        void actions.checkUpdate(true).then((result) => {
-          if (!result) return;
-          updateCheckDone = true;
-          if (result.available && result.latestVersion) {
-            const lang = resolvedLanguage(usePrefs.getState().language);
-            toast.info(translate(lang, "update.availableToast", { version: `v${result.latestVersion}` }));
-          }
-        });
-      }, 4500);
     }
     if (!reconnected) return;
     void actions.refreshStorage().catch(() => undefined);
@@ -1093,7 +1121,7 @@ export function startSync() {
   });
   const seen = () => {
     if (document.hidden) return;
-    const notif = resolvedNotificationSettings(get().settings);
+    const notif = resolvedNotificationSettings(get().deviceSettings);
     if (notif.badgeClear === "on_window_focus") {
       if (!badgeClearedOnFocus) {
         badgeClearedOnFocus = true;
@@ -1122,10 +1150,75 @@ export function startSync() {
   usePrefs.subscribe((state) => {
     if (state.language === language) return;
     language = state.language;
-    if (get().app?.remoteClient && get().connection === "open") {
+    if (get().device?.remoteClient && get().connection === "open") {
       void syncPush(resolvedLanguage(language)).catch(() => undefined);
     }
   });
+}
+
+/** The core serving the page has answered, whichever host the window shows. */
+function deviceReady(info: AppInfo) {
+  set({ device: info });
+  if (info.remoteClient) {
+    if (hostId) {
+      // A paired device controls the machine it is paired with, not that machine's own hosts.
+      location.replace(hostUrl(null));
+      return;
+    }
+    void syncPush(resolvedLanguage(usePrefs.getState().language)).catch(() => undefined);
+  } else {
+    void connection(null).request("hosts.list", {}).then(({ hosts }) => applyHosts(hosts)).catch(() => undefined);
+    if (hostId) {
+      void connection(null).request("settings.get", {}).then((deviceSettings) => set({ deviceSettings })).catch(() => undefined);
+    }
+    scheduleUpdateCheck();
+  }
+  lastBadgeKey = null;
+  syncBadge();
+}
+
+function scheduleUpdateCheck() {
+  if (updateCheckDone || updateCheckTimer) return;
+  updateCheckTimer = setTimeout(() => {
+    updateCheckTimer = null;
+    if (connection(null).status() !== "open") return;
+    void actions.checkUpdate(true).then((result) => {
+      if (!result) return;
+      updateCheckDone = true;
+      if (result.available && result.latestVersion) {
+        const lang = resolvedLanguage(usePrefs.getState().language);
+        toast.info(translate(lang, "update.availableToast", { version: `v${result.latestVersion}` }));
+      }
+    });
+  }, 4500);
+}
+
+function applyHosts(hosts: SavedHost[]) {
+  setHosts(hosts);
+  if (recoveryFile) {
+    const kept = Object.entries(recoveryFile.hosts).filter(([id]) => hosts.some((host) => host.id === id));
+    if (kept.length !== Object.keys(recoveryFile.hosts).length) {
+      recoveryFile.hosts = Object.fromEntries(kept);
+      saveRecovery();
+    }
+  }
+  if (hostId && !hosts.some((host) => host.id === hostId)) void switchHost(null);
+}
+
+const SWITCH_WAIT_MS = 1500;
+let switching = false;
+
+/** Shows another host, or with null the computer itself, once what the user typed is stored. */
+export async function switchHost(id: string | null, threadId?: string) {
+  if (switching || (id === hostId && !threadId)) return;
+  switching = true;
+  flushPrefs();
+  if (saveTimer) saveRecovery(true);
+  await Promise.race([
+    Promise.allSettled([saving, corePrefsSettled()]),
+    new Promise((resolve) => setTimeout(resolve, SWITCH_WAIT_MS)),
+  ]);
+  location.replace(hostUrl(id, threadId));
 }
 
 /** Tells the core whether this page is on screen; background refreshes wait for one that is. */
@@ -1229,7 +1322,7 @@ const sendAttempts = new Map<string, SendAttempt>();
 let draftStorageKey: string | null = null;
 let draftStorageLocal = false;
 
-const LOCAL_DRAFTS_KEY = "verre:drafts";
+const LOCAL_DRAFTS_KEY = hostKey("verre:drafts");
 
 function setDraftNotice(key: string, notice: DraftNotice | null) {
   const current = get().draftNotices;
@@ -2208,7 +2301,7 @@ export const actions = {
   },
 
   setSettings(settings: Settings) {
-    set({ settings });
+    set({ settings, deviceSettings: settings });
   },
 
   /** Where quick chats live decides which threads the sidebar lists as quick chats. */
@@ -2416,7 +2509,7 @@ export const actions = {
   async useVoiceModel(modelId: string): Promise<VoiceStatus | null> {
     try {
       const settings = await client().request("settings.update", { patch: { voice: { modelId } } as never });
-      set({ settings });
+      actions.setSettings(settings);
       return await actions.refreshVoice();
     } catch (error) {
       toast.error(errorMessage(error));
@@ -2479,7 +2572,12 @@ export function useCanManageHost() {
   return useStore((s) => !!s.app && (!s.app.remoteClient || s.app.manageHost));
 }
 
-/** The desktop's own window, not a paired phone: only it may open folders, editors and terminals. */
+/** Whether the threads shown are on this computer: only then can it open their folders and files. */
 export function useIsLocalDesktop() {
   return useStore((s) => s.app !== null && !s.app.remoteClient);
+}
+
+/** Whether this page is a paired device of the machine that serves it, whichever host is shown. */
+export function useRemoteDevice() {
+  return useStore((s) => s.device?.remoteClient ?? false);
 }

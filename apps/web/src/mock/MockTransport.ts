@@ -11,6 +11,7 @@ import type {
   ThreadSummary,
   VoiceModelInfo,
   VoiceStatus,
+  SavedHost,
 } from "~/api/types";
 import {
   type AuthApi,
@@ -97,8 +98,9 @@ function textOf(item: Item): string {
 }
 
 const remoteParam = new URLSearchParams(location.search).get("remote");
-const remoteClient = remoteParam !== null;
-const remoteManageHost = remoteParam === "manage";
+/** `?hosts` saves two other hosts; `?hosts=offline|unpaired|incompatible` keeps them from answering. */
+const hostsParam = new URLSearchParams(location.search).get("hosts");
+const HOST_NAMES: Record<string, string> = { a1b2c3d4e5f60718: "oracle-london", "0f1e2d3c4b5a6978": "studio-mac" };
 /** `?setup` starts with remote access off, on a tailnet without HTTPS certificates. */
 const tailscaleSetup = new URLSearchParams(location.search).has("setup");
 /** `?optionsFail=<agent>` makes that agent's option read fail, to show the retry state. */
@@ -150,15 +152,32 @@ export class MockTransport implements Transport {
   private diagnosticsCleared = false;
   private prepared = new Set<string>();
   private prefs: unknown = null;
+  private hosts: SavedHost[] =
+    hostsParam === null
+      ? []
+      : Object.entries(HOST_NAMES).map(([id, name]) => ({ id, name, address: `https://${name}.example.ts.net:8443` }));
+  private readonly remoteClient: boolean;
 
-  constructor() {
+  constructor(private readonly hostId: string | null = null) {
+    this.remoteClient = hostId !== null || remoteParam !== null;
     for (const thread of buildThreads()) this.threads.set(thread.summary.id, thread);
     this.refreshProjectCounts();
+  }
+
+  stop() {
+    this.current = "closed";
   }
 
   start() {
     this.current = "connecting";
     for (const listener of this.statusListeners) listener("connecting", { info: null, reconnected: false });
+    if (this.hostId && hostsParam) {
+      setTimeout(() => {
+        this.current = "closed";
+        for (const listener of this.statusListeners) listener("closed", { info: null, reconnected: false });
+      }, 20);
+      return;
+    }
     setTimeout(() => {
       this.current = "open";
       const info = this.handlers["app.hello"]({ clientName: "verre-web", protocolVersion: 1 }) as Result<"app.hello">;
@@ -508,12 +527,12 @@ export class MockTransport implements Transport {
   }
 
   private desktopOnly() {
-    if (remoteClient) throw new RpcFailure("unauthorized", "Local authentication required");
+    if (this.remoteClient) throw new RpcFailure("unauthorized", "Local authentication required");
   }
 
   private startThread(params: Params<"threads.start">): Result<"threads.start"> {
     const trimmed = params.cwd.trim();
-    if (remoteClient && trimmed && !this.projects.some((p) => p.path === trimmed))
+    if (this.remoteClient && trimmed && !this.projects.some((p) => p.path === trimmed))
       throw new RpcFailure("unauthorized", "Remote devices can only start threads in known project folders");
     const agent = this.agents.find((a) => a.id === params.agentId);
     if (!agent?.installed) throw new RpcFailure("agent_unavailable", agent?.error ?? "Agent not available");
@@ -664,13 +683,13 @@ export class MockTransport implements Transport {
       version: "0.1.0-mock",
       protocolVersion: 1,
       platform: "windows",
-      hostname: "CHRIS-DESK",
+      hostname: (this.hostId && HOST_NAMES[this.hostId]) ?? "CHRIS-DESK",
       homeDir: HOME,
       dataDir: `${HOME}\\.verre`,
-      manageHost: !remoteClient || remoteManageHost,
+      manageHost: !this.remoteClient || this.hostId !== null || remoteParam === "manage",
       builtinAgentIds: this.agents.map((agent) => agent.id),
       quickChatDirs: this.quickChatDirs(),
-      remoteClient,
+      remoteClient: this.remoteClient,
     }),
     "agents.list": () => ({ agents: this.agents }),
     "agents.refresh": () => {
@@ -1034,6 +1053,31 @@ export class MockTransport implements Transport {
       this.remote.devices = this.remote.devices.filter((d) => d.id !== params.deviceId);
       this.emit({ event: "remote.updated", data: { status: this.remote } });
       return this.remote;
+    },
+    "hosts.list": () => ({ hosts: this.hosts }),
+    "hosts.add": async (params) => {
+      this.desktopOnly();
+      await sleep(600);
+      if (params.code.toUpperCase() === "WRONG") throw new RpcFailure("bad_request", "Invalid or expired pairing code");
+      const address = new URL(params.address).origin;
+      const host = { id: Math.random().toString(16).slice(2).padEnd(16, "0").slice(0, 16), name: new URL(address).hostname.split(".")[0]!, address };
+      this.hosts = [...this.hosts, host];
+      this.emit({ event: "hosts.updated", data: { hosts: this.hosts } });
+      return host;
+    },
+    "hosts.rename": (params) => {
+      this.hosts = this.hosts.map((host) => (host.id === params.id ? { ...host, name: params.name } : host));
+      this.emit({ event: "hosts.updated", data: { hosts: this.hosts } });
+      return this.hosts.find((host) => host.id === params.id)!;
+    },
+    "hosts.remove": (params) => {
+      this.hosts = this.hosts.filter((host) => host.id !== params.id);
+      this.emit({ event: "hosts.updated", data: { hosts: this.hosts } });
+      return { revoked: true };
+    },
+    "hosts.check": () => {
+      const state = hostsParam === "offline" || hostsParam === "unpaired" || hostsParam === "incompatible" ? hostsParam : "ready";
+      return { state, version: state === "offline" ? null : "0.9.0", message: null };
     },
     "voice.status": () => this.voiceStatus(),
     "voice.install": (params) => {

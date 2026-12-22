@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { hostId, hostKey } from "~/api/hosts";
 import type { ThreadSource } from "~/api/types";
 import { setDesktopZoom } from "~/lib/desktopChrome";
 import { cssFontFamilies, DEFAULT_MONO_FONT_STACK, DEFAULT_SANS_FONT_STACK } from "~/lib/fonts";
@@ -153,7 +154,7 @@ export interface PrefsData {
   /** Shortcut overrides by command id; an empty string turns that shortcut off. */
   keybindings?: Record<string, string>;
   sendKey?: SendKeyPref;
-  /** Recently opened HTTPS Verre host origins from the desktop app. */
+  /** Hosts an earlier version opened in windows of their own, offered when adding a host. */
   recentHosts?: string[];
 }
 
@@ -168,12 +169,37 @@ function keybindings(value: unknown): Record<string, string> {
   );
 }
 
+/** What describes the threads, projects and agents of one host. The rest describes this device and
+ * is the same whichever host the window shows. */
+const HOST_KEYS = new Set<keyof PrefsData>([
+  "agentOptions",
+  "filters",
+  "lastAgent",
+  "lastProject",
+  "projectExpanded",
+  "sidebarGroupsOpen",
+  "unreadCompleted",
+]);
+
+/** The parts of the preferences the serving core and the shown host each keep. */
+export function splitPrefs(prefs: PrefsData, id: string | null = hostId): { device: PrefsData; host: PrefsData } {
+  if (!id) return { device: prefs, host: {} };
+  const side = (host: boolean) =>
+    Object.fromEntries(Object.entries(prefs).filter(([key]) => HOST_KEYS.has(key as keyof PrefsData) === host)) as PrefsData;
+  return { device: side(false), host: side(true) };
+}
+
 const CACHE_KEY = "verre:prefs";
 const query = new URLSearchParams(location.search);
 
 function readCache(): PrefsData {
+  const device = splitPrefs(readCached(CACHE_KEY)).device;
+  return hostId ? { ...device, ...readCached(hostKey(CACHE_KEY)) } : device;
+}
+
+function readCached(key: string): PrefsData {
   try {
-    const raw = localStorage.getItem(CACHE_KEY);
+    const raw = localStorage.getItem(key);
     const parsed: unknown = raw ? JSON.parse(raw) : null;
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as PrefsData) : {};
   } catch {
@@ -189,7 +215,10 @@ let sending: PrefsData | null = null;
 
 function writeCache() {
   try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify(data));
+    const { device, host } = splitPrefs(data);
+    const kept = hostId ? splitPrefs(readCached(CACHE_KEY)).host : {};
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ ...kept, ...device }));
+    if (hostId) localStorage.setItem(hostKey(CACHE_KEY), JSON.stringify(host));
   } catch {
     // No persistent storage in this web view; the core keeps the preferences.
   }
@@ -716,12 +745,6 @@ export function setComposerShowContext(composerShowContext: boolean) {
 export function setUsageDisplay(usageDisplay: UsageDisplay) {
   savePrefs({ usageDisplay });
   usePrefs.setState({ usageDisplay });
-}
-
-export function addRecentHost(origin: string) {
-  const recentHosts = sanitizeRecentHosts([origin, ...usePrefs.getState().recentHosts]);
-  savePrefs({ recentHosts }, true);
-  usePrefs.setState({ recentHosts });
 }
 
 export function removeRecentHost(origin: string) {

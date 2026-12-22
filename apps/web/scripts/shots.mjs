@@ -24,6 +24,8 @@ const PARENT = id("claude:6c1d2e4f-acp-review");
 const LONG = id("codex:0199e0aa-index-hardening");
 const READONLY = id("antigravity:conv-3f9e-landing");
 
+const HOST = "a1b2c3d4e5f60718";
+
 const desktop = { width: 1440, height: 900, scale: 1, mobile: false };
 const phone = { width: 390, height: 844, scale: 2, mobile: true };
 /** The desktop app's window, with its embedded core and a stand-in for the Tauri commands. */
@@ -63,6 +65,18 @@ const shots = [
   ["remote-client-new-thread", `/new?theme=dark&remote=1&agent=antigravity`, desktop],
   ["settings-remote", `/settings/remote?theme=light&pairing=1`, desktop],
   ["settings-remote-setup-zh", `/settings/remote?theme=dark&setup=1&lang=zh`, desktop],
+  ["host-switcher-zh", `/?theme=light&lang=zh&hosts`, app, [{ type: "click", selector: 'button[aria-label^="切换电脑"]' }, { type: "wait", ms: 400 }]],
+  ["host-switcher-dark", `/t/${MAIN}?theme=dark&hosts&host=${HOST}`, app, [{ type: "click", selector: 'button[aria-label^="Switch computer"]' }, { type: "wait", ms: 400 }]],
+  ["host-switcher-macos", `/t/${MAIN}?theme=light&hosts&chrome=macos`, desktop],
+  ["host-new-thread-zh", `/new?theme=light&lang=zh&hosts&host=${HOST}`, app],
+  ["host-settings-remote-zh", `/settings/remote?theme=light&lang=zh&hosts&setup`, { ...app, height: 1300 }],
+  ["host-settings-remote-narrow", `/settings/remote?theme=dark&lang=de&hosts&setup`, { width: 360, height: 1700, scale: 2, mobile: true }],
+  ["host-settings-general-zh", `/settings/general?theme=dark&lang=zh&hosts&host=${HOST}`, app],
+  ["host-settings-agents", `/settings/agents?theme=light&hosts&host=${HOST}`, app],
+  ["host-settings-about", `/settings/about?theme=light&hosts&host=${HOST}`, app],
+  ["host-offline-zh", `/?theme=light&lang=zh&hosts=offline&host=${HOST}`, app, [{ type: "wait", ms: 600 }]],
+  ["host-unpaired-zh", `/?theme=dark&lang=zh&hosts=unpaired&host=${HOST}`, app, [{ type: "wait", ms: 600 }]],
+  ["host-incompatible", `/?theme=light&hosts=incompatible&host=${HOST}`, app, [{ type: "wait", ms: 600 }]],
   ["settings-general-app-zh", `/settings/general?theme=light&lang=zh`, app],
   ["settings-remote-lan-zh", `/settings/remote?theme=light&setup=1&lang=zh`, desktop, [{ type: "click", text: "启动" }, { type: "wait", ms: 400 }]],
   ["settings-about-zh", `/settings/about?theme=dark&lang=zh`, desktop],

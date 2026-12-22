@@ -22,6 +22,8 @@ export type { GitDiffResult } from "./bindings/GitDiffResult";
 export type { GitFileChange } from "./bindings/GitFileChange";
 export type { GitStatusResult } from "./bindings/GitStatusResult";
 export type { InteractionRequest } from "./bindings/InteractionRequest";
+export type { HostCheck } from "./bindings/HostCheck";
+export type { SavedHost } from "./bindings/SavedHost";
 export type { Item } from "./bindings/Item";
 export type { OpenTarget } from "./bindings/OpenTarget";
 export type { Pairing } from "./bindings/Pairing";

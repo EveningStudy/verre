@@ -1,10 +1,17 @@
 import { PROTOCOL_VERSION, type AuthApi, type Transport } from "./protocol";
 import { getSession } from "./session";
+import { hostId } from "./hosts";
+import { HostTransport } from "./HostTransport";
 import { WsTransport, fetchWorkspacePdf as fetchPdfHttp, httpAuth, wsUrl } from "./ws";
 
 export const isMock =
   import.meta.env.VITE_MOCK === "1" || new URLSearchParams(location.search).get("mock") === "1";
 
+/** How long a host that is only watched in the background waits between attempts to reach it. */
+const WATCH_BACKOFF_MS = 60_000;
+
+let create: ((id: string | null) => Transport) | null = null;
+const connections = new Map<string | null, Transport>();
 let transport: Transport | null = null;
 let auth: AuthApi = httpAuth;
 
@@ -12,16 +19,35 @@ let auth: AuthApi = httpAuth;
 export async function initClient() {
   if (isMock) {
     const mock = await import("~/mock/MockTransport");
-    transport = new mock.MockTransport();
+    create = (id) => new mock.MockTransport(id);
     auth = mock.mockAuth;
   } else {
-    transport = new WsTransport(wsUrl(), () => {
+    const hello = () => {
       const session = getSession();
       return { clientName: "verre-web", protocolVersion: PROTOCOL_VERSION, ...(session ? { session } : {}) };
-    });
+    };
+    create = (id) => new WsTransport(wsUrl(id), hello, id === hostId ? undefined : WATCH_BACKOFF_MS);
   }
+  transport = hostId ? new HostTransport(connection(null), connection(hostId)) : connection(null);
 }
 
+/** The one connection to a host, or with null to the core that serves the page. */
+export function connection(id: string | null): Transport {
+  let found = connections.get(id);
+  if (!found) {
+    if (!create) throw new Error("client not initialised");
+    found = create(id);
+    connections.set(id, found);
+  }
+  return found;
+}
+
+export function closeConnection(id: string) {
+  connections.get(id)?.stop();
+  connections.delete(id);
+}
+
+/** The host this window shows, with this device's own features served locally. */
 export function client(): Transport {
   if (!transport) throw new Error("client not initialised");
   return transport;

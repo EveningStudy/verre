@@ -89,6 +89,16 @@ async function invokeWindow(cmd: string): Promise<unknown> {
   }
 }
 
+/** The injected state is the window's at launch; a page loaded again asks for the current one. */
+async function readWindowState() {
+  const [maximized, fullscreen] = await Promise.all([invokeWindow("is_maximized"), invokeWindow("is_fullscreen")]);
+  setWindowState({
+    ...(typeof maximized === "boolean" ? { maximized } : {}),
+    ...(typeof fullscreen === "boolean" ? { fullscreen } : {}),
+  });
+}
+void readWindowState();
+
 export const startWindowDragging = () => invokeWindow("start_dragging");
 export const minimizeWindow = () => invokeWindow("minimize");
 export const toggleMaximizeWindow = () => invokeWindow("toggle_maximize");
@@ -147,8 +157,11 @@ export function canPickSystemFolder() {
   return state.chrome !== "web" && !!window.__TAURI_INTERNALS__?.invoke;
 }
 
-export function canOpenRemoteHost() {
-  return state.chrome !== "web" && !!window.__TAURI_INTERNALS__?.invoke;
+/** Opens a host's own page: an isolated window of the desktop app, or a browser tab. */
+export async function openHostWindow(address: string) {
+  const invoke = state.chrome === "web" ? undefined : window.__TAURI_INTERNALS__?.invoke;
+  if (invoke) await invoke("open_host", { address });
+  else window.open(address, "_blank", "noopener,noreferrer");
 }
 
 export async function pickSystemFolder(defaultPath?: string): Promise<string | null> {

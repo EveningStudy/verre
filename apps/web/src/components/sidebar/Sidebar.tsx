@@ -39,7 +39,8 @@ import { ariaShortcut, formatShortcut, useBinding } from "~/lib/keyboard";
 import { cn, copyText } from "~/lib/utils";
 import { RpcFailure } from "~/api/protocol";
 import { type SidebarScope, setSidebarGroupOpen, setSidebarScope, THREAD_SOURCES, usePrefs } from "~/state/prefs";
-import { actions, compareActive, hasUnseenFailure, hiddenProjectKeys, isActiveRootThread, isCatalogStub, needsThreadAttention, useCanManageHost, useIsLocalDesktop, useStore } from "~/state/store";
+import { actions, compareActive, hasUnseenFailure, hiddenProjectKeys, isActiveRootThread, isCatalogStub, needsThreadAttention, useCanManageHost, useIsLocalDesktop, useRemoteDevice, useStore } from "~/state/store";
+import { HostSwitcher, useHasHosts } from "../HostSwitcher";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
 import { UsageOverviewButton } from "../chat/RateLimits";
@@ -991,7 +992,9 @@ export function SidebarContent() {
   const connection = useStore((s) => s.connection);
   const updateCheck = useStore((s) => s.updateCheck);
   const updateInstalling = useStore((s) => s.updateInstalling);
-  const remoteClient = useStore((s) => s.app?.remoteClient ?? false);
+  const remoteDevice = useRemoteDevice();
+  const hasHosts = useHasHosts();
+  const threadsLoaded = useStore((s) => s.threadsLoaded);
   const activeId = route.view === "thread" ? route.threadId : null;
   const openSummary = useStore((s) => (activeId ? s.open[activeId]?.summary : undefined));
   const activityDays = usePrefs((s) => s.sidebarActivityDays);
@@ -1329,7 +1332,7 @@ export function SidebarContent() {
             }
           : null;
       section("missing", groups.missing.filter(listed), otherEntry);
-      if (out.length === start) {
+      if (out.length === start && threadsLoaded) {
         out.push({ kind: "empty", key: "e:projects", text: filtering || scoped ? t("sidebar.noMatches") : t("sidebar.noProjects") });
       }
     };
@@ -1376,6 +1379,7 @@ export function SidebarContent() {
     projects,
     projectCursors,
     threadsCursor,
+    threadsLoaded,
     sidebarOrder,
   ]);
 
@@ -1387,7 +1391,11 @@ export function SidebarContent() {
           {brand ? (
             <>
               <VerreMark className="size-4.5" />
-              <span className="ms-1 flex-1 truncate font-medium text-sm tracking-tight">{t("app.name")}</span>
+              {hasHosts ? (
+                <span className="flex min-w-0 flex-1"><HostSwitcher /></span>
+              ) : (
+                <span className="ms-1 flex-1 truncate font-medium text-sm tracking-tight">{remoteDevice && app ? app.hostname : t("app.name")}</span>
+              )}
             </>
           ) : null}
           <Tip label={sidebarKey ? `${t("sidebar.collapse")} · ${formatShortcut(sidebarKey)}` : t("sidebar.collapse")}>
@@ -1401,6 +1409,7 @@ export function SidebarContent() {
               <PanelLeftCloseIcon />
             </Button>
           </Tip>
+          {!brand && hasHosts ? <HostSwitcher /> : null}
         </div>
         <div className="flex shrink-0 flex-col gap-1 px-2 pb-2">
           <div className="flex items-center gap-1 pointer-coarse:gap-1.5">
@@ -1470,7 +1479,7 @@ export function SidebarContent() {
             </Tip>
             <UsageOverviewButton />
           </div>
-          {!remoteClient && (updateInstalling || (updateCheck?.available && updateCheck.latestVersion)) ? (
+          {!remoteDevice && (updateInstalling || (updateCheck?.available && updateCheck.latestVersion)) ? (
             <button
               type="button"
               onClick={() => actions.navigate({ view: "settings", section: "about" })}

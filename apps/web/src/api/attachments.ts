@@ -1,6 +1,7 @@
 import type { Attachment } from "./bindings/Attachment";
 import type { ContentBlock } from "./types";
 import { isMock } from "./client";
+import { apiBase, hostId } from "./hosts";
 import { getSession } from "./session";
 
 /** The core's own limits (`attachments.rs`), checked here first so nothing too large is uploaded. */
@@ -24,12 +25,12 @@ export function attachmentBlock(id: string, mimeType: string): ContentBlock {
 
 export const attachmentId = (uri: string | null) => (uri?.startsWith(SCHEME) ? uri.slice(SCHEME.length) : null);
 
-async function request<T>(path: string, init: RequestInit, read: (response: Response) => Promise<T>): Promise<T> {
+async function request<T>(path: string, init: RequestInit, read: (response: Response) => Promise<T>, base = apiBase()): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
     const session = getSession();
-    const response = await fetch(`/api/attachments${path}`, {
+    const response = await fetch(`${base}/attachments${path}`, {
       ...init,
       credentials: "same-origin",
       headers: session ? { authorization: `Bearer ${session}` } : {},
@@ -47,9 +48,22 @@ async function request<T>(path: string, init: RequestInit, read: (response: Resp
   }
 }
 
-/** Hands an image to the core: its bytes, or the path of a file on the machine running it. */
+/** Reads an image file on this computer through its own core, which is the one that can open it. */
+async function readLocalImage(path: string): Promise<Blob> {
+  const query = `?${new URLSearchParams({ path }).toString()}`;
+  const local = apiBase(null);
+  const { id } = await request(query, { method: "POST" }, (response) => response.json() as Promise<Attachment>, local);
+  try {
+    return await request(`/${id}`, {}, (response) => response.blob(), local);
+  } finally {
+    void request(`/${id}`, { method: "DELETE" }, async () => undefined, local).catch(() => undefined);
+  }
+}
+
+/** Hands an image to the host: its bytes, or the path of a file on this computer. */
 export async function addAttachment(source: Blob | string): Promise<Attachment> {
   if (isMock) return (await import("~/mock/attachments")).add(source);
+  if (hostId && typeof source === "string") source = await readLocalImage(source);
   const init = { method: "POST", ...(typeof source === "string" ? {} : { body: source }) };
   const query = typeof source === "string" ? `?${new URLSearchParams({ path: source }).toString()}` : "";
   return request(query, init, (response) => response.json() as Promise<Attachment>);

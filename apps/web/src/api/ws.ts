@@ -1,5 +1,6 @@
 import type { AuthSession } from "./bindings/AuthSession";
 import type { HelloParams } from "./bindings/HelloParams";
+import { apiBase } from "./hosts";
 import { clearSession, getSession, setSession } from "./session";
 import type { AppInfo, ServerEvent } from "./types";
 import {
@@ -62,22 +63,35 @@ export class WsTransport implements Transport {
   private lastActivityAt = 0;
   private decoding: Promise<void> | null = null;
   private readonly gzip = supportsGzipDecompression();
+  private readonly lifetime = new AbortController();
 
   constructor(
     private readonly url: string,
     private readonly hello: () => HelloParams,
+    private readonly maxBackoff = MAX_BACKOFF_MS,
   ) {}
 
   start() {
+    const { signal } = this.lifetime;
     this.connect();
-    window.addEventListener("online", () => this.checkConnection(true));
+    window.addEventListener("online", () => this.checkConnection(true), { signal });
     window.addEventListener("pageshow", (event) => {
       if (event.persisted) this.checkConnection(false);
-    });
-    window.addEventListener("focus", () => this.checkConnection(false));
+    }, { signal });
+    window.addEventListener("focus", () => this.checkConnection(false), { signal });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") this.checkConnection(false);
-    });
+    }, { signal });
+  }
+
+  stop() {
+    this.lifetime.abort();
+    if (this.socket) this.disconnect(this.socket);
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.queue = [];
+    for (const pending of this.pending.values()) pending.reject(new RpcFailure("disconnected", "Connection closed"));
+    this.pending.clear();
   }
 
   status() {
@@ -201,7 +215,7 @@ export class WsTransport implements Transport {
     if (this.stableTimer !== null) clearTimeout(this.stableTimer);
     this.stableTimer = null;
     socket.close(closeCode);
-    const delay = Math.min(MAX_BACKOFF_MS, 500 * 2 ** this.attempts++) * (0.75 + Math.random() / 2);
+    const delay = Math.min(this.maxBackoff, 500 * 2 ** this.attempts++) * (0.75 + Math.random() / 2);
     this.retryTimer = setTimeout(() => this.connect(), delay);
     this.setStatus("closed");
     const queued = new Set(this.queue.map((entry) => entry.id));
@@ -330,15 +344,15 @@ export class WsTransport implements Transport {
   }
 }
 
-export function wsUrl() {
+export function wsUrl(id: string | null = null) {
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${scheme}//${location.host}/api/ws`;
+  return `${scheme}//${location.host}${apiBase(id)}/ws`;
 }
 
 export async function fetchWorkspacePdf(cwd: string, path: string, signal?: AbortSignal): Promise<Blob> {
   const query = new URLSearchParams({ cwd, path });
   const session = getSession();
-  const response = await fetch(`/api/workspace/file?${query.toString()}`, {
+  const response = await fetch(`${apiBase()}/workspace/file?${query.toString()}`, {
     credentials: "same-origin",
     headers: session ? { authorization: `Bearer ${session}` } : {},
     signal,

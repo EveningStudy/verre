@@ -6,7 +6,7 @@ import { type Translate, useT } from "~/i18n";
 import { type RecordingSession, startRecording, stitchTranscript } from "~/lib/audioRecorder";
 import { binding, formatShortcut, matchesCommand, releasesShortcut, useBinding } from "~/lib/keyboard";
 import { cn, isMac, overlayOpen } from "~/lib/utils";
-import { actions, useIsLocalDesktop, useStore } from "~/state/store";
+import { actions, useRemoteDevice, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger, Tip } from "../ui/overlay";
@@ -66,7 +66,7 @@ export function VoiceButton({
   const shortcutLabel = formatShortcut(useBinding("voiceHold"));
   const voice = useStore((s) => s.voice);
   const progress = useStore((s) => s.voiceProgress);
-  const localDesktop = useIsLocalDesktop();
+  const remoteDevice = useRemoteDevice();
   const [phase, setPhase] = useState<"idle" | "starting" | "recording" | "transcribing">("idle");
   const [elapsed, setElapsed] = useState(0);
   const [level, setLevel] = useState(0);
@@ -411,7 +411,7 @@ export function VoiceButton({
   const activeModel = voice?.models?.find((model) => model.id === voice.activeModelId);
   const percent = progress && progress.totalBytes > 0 ? Math.min(100, Math.round((progress.downloadedBytes / progress.totalBytes) * 100)) : 0;
   // Voice is set up on the computer running Verre, so elsewhere the button waits until it works.
-  const installable = localDesktop && voice?.supported !== false;
+  const installable = !remoteDevice && voice?.supported !== false;
   if (phase === "idle" && !ready && !installing && !installable) return null;
 
   const recording =
@@ -518,7 +518,7 @@ export function VoiceButton({
             </div>
           ) : (
             <div className="flex items-center gap-2">
-              {localDesktop && voice?.supported !== false ? (
+              {!remoteDevice && voice?.supported !== false ? (
                 <Button
                   size="sm"
                   className="flex-1"

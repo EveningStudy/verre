@@ -10,6 +10,7 @@ import {
   DownloadIcon,
   FileDiffIcon,
   FolderOpenIcon,
+  MonitorIcon,
   MoonIcon,
   PaletteIcon,
   PanelLeftIcon,
@@ -17,6 +18,7 @@ import {
   PinOffIcon,
   ScrollTextIcon,
   SearchIcon,
+  ServerIcon,
   SettingsIcon,
   SquarePenIcon,
   SquareTerminalIcon,
@@ -25,6 +27,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
+import { hostId } from "~/api/hosts";
 import type { SearchHit, ThreadSummary } from "~/api/types";
 import { ensureLocale, loadedTranslations, useT } from "~/i18n";
 import { exportThreadAsMarkdown } from "~/lib/exportThread";
@@ -34,7 +37,8 @@ import { binding, formatShortcut } from "~/lib/keyboard";
 import { cn } from "~/lib/utils";
 import { setTheme, setThemeId, usePrefs } from "~/state/prefs";
 import { BUILT_IN_THEMES, type BuiltInTheme, type CustomTheme, resolveTheme } from "~/styles/themes";
-import { actions, hiddenProjectKeys, isCatalogStub, isExcludedCodexThread, useHiddenFilter, useIsLocalDesktop, useStore } from "~/state/store";
+import { useHosts } from "~/state/hosts";
+import { actions, hiddenProjectKeys, isCatalogStub, isExcludedCodexThread, switchHost, useHiddenFilter, useIsLocalDesktop, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "./AgentIcon";
 import { ThemeSwatchDot, themeDisplayName, usePreviewMode } from "./settings/ThemeStudio";
@@ -119,6 +123,7 @@ export function CommandPalette() {
   const openThreads = useStore((s) => s.open);
   const route = useStore((s) => s.route);
   const local = useIsLocalDesktop();
+  const hosts = useHosts((s) => s.hosts);
   const agents = useStore((s) => s.agents);
   const projects = useStore((s) => s.projects);
   const app = useStore((s) => s.app);
@@ -255,6 +260,18 @@ export function CommandPalette() {
           close();
         },
       },
+      ...(hosts.length > 0
+        ? [null, ...hosts].filter((host) => (host?.id ?? null) !== hostId).map((host) => ({
+            key: `host:${host?.id ?? ""}`,
+            icon: host ? <ServerIcon className="size-4 text-muted-foreground" /> : <MonitorIcon className="size-4 text-muted-foreground" />,
+            title: t("host.switchTo", { host: host?.name ?? t("host.thisComputer") }),
+            keywords: "host server computer switch 主机 服务器 切换 本机",
+            run: () => {
+              close();
+              void switchHost(host?.id ?? null);
+            },
+          }))
+        : []),
       ...(actions.canGoBack()
         ? [
             {
@@ -466,7 +483,7 @@ export function CommandPalette() {
       { label: t("palette.recent"), entries: recent },
       { label: t("palette.actions"), entries: commands },
     ];
-  }, [search, commandsOnly, hits, threads, openThreads, route, local, t, visible, showInternal, agents, projects, app, query, themeId, customThemes, previewMode]);
+  }, [search, commandsOnly, hits, threads, openThreads, route, local, t, visible, showInternal, agents, projects, hosts, app, query, themeId, customThemes, previewMode]);
 
   const flat = sections.flatMap((section) => section.entries);
   const selectedIndex = flat.length === 0 ? 0 : Math.min(active, flat.length - 1);

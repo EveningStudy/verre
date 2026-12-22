@@ -9,6 +9,7 @@ import { getPrefs, rememberAgentOption, resolveSavedAgentOptions, savePrefs, use
 import { actions, newDraftKey, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { AgentIcon } from "../AgentIcon";
+import { HostTag } from "../HostSwitcher";
 import { ProjectMonogram } from "../ProjectMonogram";
 import { SignInMethods } from "../SignIn";
 import { FolderBrowser } from "../FolderBrowser";
@@ -456,6 +457,7 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
           }
           below={
             <div className="flex min-w-0 flex-wrap items-center gap-1">
+              <HostTag />
               <ProjectPicker
                 projects={visibleProjects}
                 allProjects={projects}

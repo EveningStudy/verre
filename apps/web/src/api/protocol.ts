@@ -57,6 +57,13 @@ import type { ThreadOpenResult } from "./bindings/ThreadOpenResult";
 import type { ThreadQueueCancelParams } from "./bindings/ThreadQueueCancelParams";
 import type { ThreadQueueCancelResult } from "./bindings/ThreadQueueCancelResult";
 import type { ThreadRawParams } from "./bindings/ThreadRawParams";
+import type { HostAddParams } from "./bindings/HostAddParams";
+import type { HostCheck } from "./bindings/HostCheck";
+import type { HostIdParams } from "./bindings/HostIdParams";
+import type { HostRemoveResult } from "./bindings/HostRemoveResult";
+import type { HostRenameParams } from "./bindings/HostRenameParams";
+import type { HostsResult } from "./bindings/HostsResult";
+import type { SavedHost } from "./bindings/SavedHost";
 import type { ThreadRawResult } from "./bindings/ThreadRawResult";
 import type { ThreadRespondParams } from "./bindings/ThreadRespondParams";
 import type { ThreadResult } from "./bindings/ThreadResult";
@@ -147,6 +154,11 @@ export interface Methods {
   "remote.set": [RemoteSetParams, RemoteStatus];
   "remote.createPairing": [PairingParams, Pairing];
   "remote.revokeDevice": [RemoteRevokeParams, RemoteStatus];
+  "hosts.list": [Empty, HostsResult];
+  "hosts.add": [HostAddParams, SavedHost];
+  "hosts.rename": [HostRenameParams, SavedHost];
+  "hosts.remove": [HostIdParams, HostRemoveResult];
+  "hosts.check": [HostIdParams, HostCheck];
   "voice.status": [Empty, VoiceStatus];
   "voice.install": [VoiceModelParams, VoiceStatus];
   "voice.uninstall": [VoiceModelParams, VoiceStatus];
@@ -185,6 +197,7 @@ export interface Transport {
   onStatus(listener: StatusListener): () => void;
   status(): ConnectionStatus;
   start(): void;
+  stop(): void;
 }
 
 export interface AuthApi {
