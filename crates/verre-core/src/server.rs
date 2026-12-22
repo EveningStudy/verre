@@ -15,7 +15,7 @@ use axum::{
     body::Body,
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Query, Request, State,
+        Path as UrlPath, Query, Request, State,
     },
     http::{header, uri::Authority, HeaderMap, HeaderValue, Method, StatusCode, Uri},
     middleware::{self, Next},
@@ -34,7 +34,7 @@ use tokio::{
 use verre_agent_api::Result;
 use verre_proto::rpc::{ErrorCode, HelloParams, RpcRequest, RpcResponse};
 
-use crate::{internal, Core};
+use crate::{attachments, internal, Core};
 
 mod auth;
 mod lan;
@@ -58,6 +58,9 @@ const WS_NORMAL_EVENT_RESERVE: usize = 64;
 const WS_RESYNC_FRAME: &str = r#"{"event":"app.resync","data":{}}"#;
 const MAX_CONCURRENT_PDF_STREAMS: usize = 4;
 const PDF_STREAM_CHUNK: usize = 64 * 1024;
+const MAX_WS_MESSAGE: usize = 32 * 1024 * 1024;
+const MAX_CONCURRENT_UPLOADS: usize = 4;
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 pub struct Server {
     listener: TcpListener,
@@ -73,6 +76,7 @@ struct HttpState {
     stopping: watch::Receiver<bool>,
     starts: rpc::StartReceipts,
     pdf_streams: Arc<Semaphore>,
+    uploads: Semaphore,
     /// The app as served on the LAN listener while serving. It holds this state, so it is
     /// taken out at shutdown to break the cycle.
     lan_router: Mutex<Option<Router>>,
@@ -104,6 +108,7 @@ impl Server {
             stopping,
             starts: rpc::StartReceipts::default(),
             pdf_streams: Arc::new(Semaphore::new(MAX_CONCURRENT_PDF_STREAMS)),
+            uploads: Semaphore::new(MAX_CONCURRENT_UPLOADS),
             lan_router: Mutex::new(None),
         });
         Ok(Self {
@@ -141,6 +146,11 @@ impl Server {
             .route("/api/auth/pair", post(auth::pair))
             .route("/api/auth/session", get(auth::session))
             .route("/api/workspace/file", get(workspace_file))
+            .route("/api/attachments", post(add_attachment))
+            .route(
+                "/api/attachments/{id}",
+                get(attachment).delete(remove_attachment),
+            )
             .route("/api/ws", get(upgrade))
             .fallback(static_ui)
             .layer(middleware::from_fn_with_state(state.clone(), check_origin))
@@ -284,7 +294,8 @@ async fn upgrade(
     upgrade: WebSocketUpgrade,
 ) -> Response {
     upgrade
-        .max_message_size(32 * 1024 * 1024)
+        .max_message_size(MAX_WS_MESSAGE)
+        .max_frame_size(MAX_WS_MESSAGE)
         .on_upgrade(move |socket| websocket(socket, state, host))
 }
 
@@ -767,6 +778,120 @@ struct WorkspaceFileQuery {
     #[serde(default)]
     cwd: String,
     path: String,
+}
+
+#[derive(Deserialize)]
+struct AddAttachmentQuery {
+    path: Option<PathBuf>,
+}
+
+fn attachment_error(error: verre_agent_api::AgentError) -> Response {
+    let status = match error.code {
+        ErrorCode::BadRequest => StatusCode::BAD_REQUEST,
+        ErrorCode::NotFound => StatusCode::NOT_FOUND,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (status, error.message).into_response()
+}
+
+/// Takes an image as the request body, or from `path` on this machine for the desktop client.
+async fn add_attachment(
+    State(state): State<Arc<HttpState>>,
+    axum::Extension(host): axum::Extension<RequestHost>,
+    headers: HeaderMap,
+    Query(query): Query<AddAttachmentQuery>,
+    body: Body,
+) -> Response {
+    let Some(client) = auth::bearer_client(&state, &host, &headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if query.path.is_some() && client.remote() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let device = client.device_key().to_owned();
+    let core = state.core.clone();
+    let stored = if let Some(path) = query.path {
+        tokio::task::spawn_blocking(move || attachments::store_file(&core.home, &device, &path))
+            .await
+    } else {
+        let mut stopping = state.stopping.clone();
+        let received = tokio::select! {
+            _ = stopping.wait_for(|stopping| *stopping) => Err(StatusCode::SERVICE_UNAVAILABLE),
+            received = tokio::time::timeout(UPLOAD_TIMEOUT, receive_image(&state, body)) => {
+                received.unwrap_or(Err(StatusCode::REQUEST_TIMEOUT))
+            }
+        };
+        let data = match received {
+            Ok(_) if !client.valid(&state) => return StatusCode::UNAUTHORIZED.into_response(),
+            Ok(data) => data,
+            Err(status) => return status.into_response(),
+        };
+        tokio::task::spawn_blocking(move || attachments::store(&core.home, &device, &data)).await
+    };
+    match stored.map_err(internal).and_then(|stored| stored) {
+        Ok(Ok(attachment)) => Json(attachment).into_response(),
+        Ok(Err(attachments::Rejected::TooLarge)) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Ok(Err(attachments::Rejected::NotAnImage)) => {
+            StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response()
+        }
+        Err(error) => attachment_error(error),
+    }
+}
+
+async fn receive_image(state: &HttpState, body: Body) -> std::result::Result<Vec<u8>, StatusCode> {
+    let _permit = state.uploads.acquire().await;
+    let mut chunks = body.into_data_stream();
+    let mut data = Vec::new();
+    while let Some(chunk) = chunks.next().await {
+        data.extend_from_slice(&chunk.map_err(|_| StatusCode::BAD_REQUEST)?);
+        if data.len() > attachments::IMAGE_LIMIT {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+    }
+    Ok(data)
+}
+
+async fn attachment(
+    State(state): State<Arc<HttpState>>,
+    axum::Extension(host): axum::Extension<RequestHost>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    let Some(client) = auth::bearer_client(&state, &host, &headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let core = state.core.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        attachments::read(&core.home, client.device_key(), &id)
+    })
+    .await;
+    match read.map_err(internal).and_then(|read| read) {
+        Ok((mime_type, data)) => (
+            [
+                (header::CONTENT_TYPE, mime_type),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::CACHE_CONTROL, "private, no-store"),
+            ],
+            data,
+        )
+            .into_response(),
+        Err(error) => attachment_error(error),
+    }
+}
+
+async fn remove_attachment(
+    State(state): State<Arc<HttpState>>,
+    axum::Extension(host): axum::Extension<RequestHost>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> Response {
+    let Some(client) = auth::bearer_client(&state, &host, &headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    match attachments::remove(&state.core.home, client.device_key(), &id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => attachment_error(error),
+    }
 }
 
 async fn workspace_file(

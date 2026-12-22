@@ -929,6 +929,8 @@ pub(super) fn revoke(state: &HttpState, client: &Client, device_id: &str) -> Res
         .is_none()
     {
         return Err(not_found("Unknown device"));
+    } else {
+        crate::attachments::forget_device(&state.core.home, device_id);
     }
     state.auth.changes.send_replace(());
     let status = status(state, Some(client));

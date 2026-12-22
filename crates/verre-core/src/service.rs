@@ -2105,6 +2105,7 @@ impl Core {
         let _ = tokio::task::spawn_blocking(move || {
             core.record_title_bases();
             core.home.prune_raw();
+            crate::attachments::prune(&core.home);
             match core.store.compact_if_wasteful() {
                 Ok(0) => {}
                 Ok(bytes) => core

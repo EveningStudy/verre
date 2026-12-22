@@ -51,6 +51,8 @@ Permission answers reference the original request ID. Allow-once returns the ori
 
 `result.usage` covers the main agent loop for that turn. The cumulative `result.modelUsage` includes subagents and auxiliary calls. The adapter uses it for the session total when available.
 
+The context meter does not use either. Claude Code 2.1.257 and later answer the `get_context_usage` control request with `detail: "summary"` from local state, without a prompt or a token-count request; the adapter asks after start, resume, fork, model changes, responses and compaction. Earlier versions fall back to the main stream's last request. A result without a main request, as after `/compact`, keeps the last known context.
+
 ## Native settings in Verre
 
 What a Claude Code user can choose, and where it is in Verre. Verre passes a choice only after

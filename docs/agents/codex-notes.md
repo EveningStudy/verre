@@ -87,6 +87,12 @@ Trimmed handshake and history probe from the installed server:
   `account/rateLimits/read` returned a snapshot. Rolling notifications can omit
   previously observed fields, so the adapter merges snapshots by limit ID.
 
+## Context usage
+
+`thread/tokenUsage/updated` reports the last request and the thread's running total. The context
+in use is `last.totalTokens`, the figure the rollout's `token_count` gives for stored threads;
+the running total is never used for it.
+
 ## Validation
 
 The fake app-server verifies bare envelopes, the exact prompt payload, explicit

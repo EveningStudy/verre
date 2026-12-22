@@ -3,6 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use verre_agent_api::AgentError;
 use verre_proto::rpc::ErrorCode;
 
+mod attachments;
 pub mod files;
 mod history;
 pub mod home;

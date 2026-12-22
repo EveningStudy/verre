@@ -2,6 +2,7 @@
 
 export type ContentBlock = { "type": "text", text: string, } | { "type": "image", mimeType: string, 
 /**
- * Base64 payload. Either `data` or `uri` is set.
+ * Base64 payload. Either `data` or `uri` is set. A client sends an image it added with
+ * `POST /api/attachments` as the `uri` `verre-attachment:<id>`.
  */
 data: string | null, uri: string | null, } | { "type": "file", path: string, name: string | null, };

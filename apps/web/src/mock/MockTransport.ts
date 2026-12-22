@@ -1,3 +1,4 @@
+import { resolve } from "./attachments";
 import type {
   AgentInfo,
   ContentBlock,
@@ -468,6 +469,7 @@ export class MockTransport implements Transport {
       { kind: "index" as const, bytes: 201_000_000 },
       { kind: "browser" as const, bytes: 126_000_000 },
       { kind: "diagnostics" as const, bytes: this.diagnosticsCleared ? 270_000 : 31_400_000 },
+      { kind: "attachments" as const, bytes: 6_300_000 },
       { kind: "other" as const, bytes: 1_100_000 },
     ];
     return {
@@ -812,12 +814,13 @@ export class MockTransport implements Transport {
       }
       return { turns };
     },
-    "threads.start": (params) => this.startThread(params),
-    "threads.send": (params) => {
+    "threads.start": async (params) => this.startThread({ ...params, content: await resolve(params.content) }),
+    "threads.send": async (params) => {
+      const content = await resolve(params.content);
       const thread = this.thread(params.threadId);
       if (!thread.summary.resumable) throw new RpcFailure("not_resumable", "This session is read-only history");
       if (this.runs.has(params.threadId)) throw new RpcFailure("busy", "A turn is already running");
-      setTimeout(() => void this.runTurn(thread, params.content), 10);
+      setTimeout(() => void this.runTurn(thread, content), 10);
       return {};
     },
     "threads.cancelQueued": () => ({ cancelled: null }),

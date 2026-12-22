@@ -1258,6 +1258,20 @@ pub struct VoiceCleanupResult {
     pub fallback_reason: Option<String>,
 }
 
+// --- attachments -------------------------------------------------------------------------------
+
+/// An image kept for a draft of the device that added it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Attachment {
+    /// Sent as the `uri` of an image block, `verre-attachment:<id>`.
+    pub id: String,
+    pub mime_type: String,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+}
+
 // --- storage -----------------------------------------------------------------------------------
 
 /// A folder Verre writes to on the machine running the core.
@@ -1297,6 +1311,8 @@ pub enum StoragePartKind {
     Index,
     /// Recent wire logs and Verre's own log, kept for a week within a size limit.
     Diagnostics,
+    /// Images attached to drafts that have not been sent.
+    Attachments,
     /// The desktop window's web storage and cache.
     Browser,
     /// Settings, pairings and the rest.

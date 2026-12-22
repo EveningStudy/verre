@@ -667,6 +667,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         403
     );
     fs::remove_file(cwd.join("guide.pdf")).unwrap();
+    exercise_attachments(addr, cwd, &session, &remote_auth, &mut first).await;
     let spare = path.join("spare-project");
     fs::create_dir(&spare).unwrap();
     navigator.emit_navigate("fake:clicked".into());
@@ -1716,6 +1717,101 @@ impl Client {
     }
 }
 
+async fn exercise_attachments(
+    addr: SocketAddr,
+    cwd: &Path,
+    local_session: &str,
+    remote_auth: &str,
+    desktop: &mut Client,
+) {
+    const GIF: &str = "GIF89a attached";
+    let local_auth = format!("Bearer {local_session}");
+    let local = [("Authorization", local_auth.as_str())];
+    let remote = [
+        ("Host", REMOTE_HOST),
+        ("Origin", REMOTE_ORIGIN),
+        ("Authorization", remote_auth),
+    ];
+    let add = |headers: Vec<(&'static str, String)>, query: String, body: &'static str| async move {
+        let headers: Vec<_> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        http_text(
+            addr,
+            "POST",
+            &format!("/api/attachments{query}"),
+            &headers,
+            body,
+        )
+        .await
+    };
+    let owned = |headers: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
+        headers.iter().map(|(k, v)| (*k, (*v).to_owned())).collect()
+    };
+    assert_eq!(add(vec![], String::new(), GIF).await.status, 401);
+    assert_eq!(add(owned(&remote), String::new(), "text").await.status, 415);
+    let added = add(owned(&remote), String::new(), GIF).await;
+    assert_eq!(added.status, 200);
+    assert_eq!(added.body["mimeType"], "image/gif");
+    assert_eq!(added.body["sizeBytes"], GIF.len());
+    let id = added.body["id"].as_str().unwrap();
+    let item = format!("/api/attachments/{id}");
+    let read = http(addr, "GET", &item, &remote, None).await;
+    assert_eq!((read.status, read.raw_body.as_str()), (200, GIF));
+    assert!(read
+        .headers
+        .to_ascii_lowercase()
+        .contains("content-type: image/gif"));
+    assert_eq!(http(addr, "GET", &item, &local, None).await.status, 404);
+    assert_eq!(http(addr, "DELETE", &item, &remote, None).await.status, 204);
+    assert_eq!(http(addr, "GET", &item, &remote, None).await.status, 404);
+    assert_eq!(
+        http(addr, "GET", "/api/attachments/..%2Fstate", &local, None)
+            .await
+            .status,
+        400
+    );
+
+    let file = cwd.join("attached.gif");
+    fs::write(&file, GIF).unwrap();
+    let query: String = file
+        .to_string_lossy()
+        .bytes()
+        .map(|byte| format!("%{byte:02X}"))
+        .collect();
+    let query = format!("?path={query}");
+    assert_eq!(add(owned(&remote), query.clone(), "").await.status, 403);
+    let added = add(owned(&local), query, "").await;
+    assert_eq!(added.status, 200);
+    fs::remove_file(file).unwrap();
+    let reference = format!("verre-attachment:{}", added.body["id"].as_str().unwrap());
+    let send = |uri: String| {
+        json!({"threadId": "unknown:missing",
+            "content": [{"type": "image", "mimeType": "", "data": null, "uri": uri}]})
+    };
+    let missing = desktop
+        .request(
+            "threads.send",
+            send(format!("verre-attachment:{}", "0".repeat(32))),
+        )
+        .await;
+    assert!(missing["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("no longer available"));
+    let resolved = desktop.request("threads.send", send(reference)).await;
+    assert!(!resolved["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("no longer available"));
+
+    let large = desktop
+        .request("threads.send", send("x".repeat(17 * 1024 * 1024)))
+        .await;
+    assert_eq!(
+        large["error"]["code"], "agent_unavailable",
+        "one frame over 16 MiB"
+    );
+}
+
 async fn exercise_external_proxy(addr: SocketAddr, desktop: &mut Client, local_session: &str) {
     let origin = "https://proxy.example.test";
     let host = "proxy.example.test";
@@ -2135,8 +2231,18 @@ async fn http(
     headers: &[(&str, &str)],
     body: Option<Value>,
 ) -> HttpReply {
-    let mut socket = TcpStream::connect(addr).await.unwrap();
     let body = body.map(|value| value.to_string()).unwrap_or_default();
+    http_text(addr, method, path, headers, &body).await
+}
+
+async fn http_text(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> HttpReply {
+    let mut socket = TcpStream::connect(addr).await.unwrap();
     let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
     if !headers
         .iter()

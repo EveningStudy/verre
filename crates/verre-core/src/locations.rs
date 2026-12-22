@@ -183,6 +183,7 @@ pub(crate) fn status(home: &Home) -> Result<StorageStatus> {
             ]),
         ),
         (StoragePartKind::Diagnostics, part(&["raw", "logs"])),
+        (StoragePartKind::Attachments, part(&["attachments"])),
         (
             StoragePartKind::Browser,
             part(&["webview", "webview-instances"]),

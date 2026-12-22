@@ -404,9 +404,17 @@ impl FakeSession {
         self.event(SessionEvent::Item(draft(id, kind)));
     }
 
+    /// Items of later turns get ids of their own, so they follow the turn like a real agent's.
+    fn turn_item(&self, id: &str) -> String {
+        match self.prompts.lock().unwrap().len() {
+            0 | 1 => id.into(),
+            turn => format!("{id}-{turn}"),
+        }
+    }
+
     fn request_permission(&self) {
         self.item(
-            "permission",
+            &self.turn_item("permission"),
             ItemKind::Request(InteractionRequest {
                 request_id: "permission".into(),
                 call_id: None,
@@ -492,7 +500,7 @@ impl Session for FakeSession {
     }
 
     async fn interrupt(&self) -> Result<()> {
-        self.end("interrupt", StopReason::Cancelled);
+        self.end(&self.turn_item("interrupt"), StopReason::Cancelled);
         Ok(())
     }
 
@@ -513,15 +521,16 @@ impl Session for FakeSession {
                 request.resolution = Some(resolution.clone());
             }
         }
+        let end = self.turn_item("end");
         self.item(
-            "message",
+            &self.turn_item("message"),
             ItemKind::AgentMessage {
                 text: "Fake stream".into(),
                 streaming: false,
             },
         );
         self.item(
-            "end",
+            &end,
             ItemKind::TurnEnd {
                 stop_reason: StopReason::EndTurn,
                 usage: Some(TokenUsage {
@@ -534,7 +543,7 @@ impl Session for FakeSession {
         );
         for _ in 0..2 {
             self.event(SessionEvent::TurnConfirmed {
-                end_item_id: "end".into(),
+                end_item_id: end.clone(),
             });
         }
         Ok(())

@@ -378,7 +378,8 @@ pub enum ContentBlock {
     },
     Image {
         mime_type: String,
-        /// Base64 payload. Either `data` or `uri` is set.
+        /// Base64 payload. Either `data` or `uri` is set. A client sends an image it added with
+        /// `POST /api/attachments` as the `uri` `verre-attachment:<id>`.
         data: Option<String>,
         uri: Option<String>,
     },

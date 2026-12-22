@@ -1,3 +1,4 @@
+import { addAttachment, AttachmentError, readAttachment, removeAttachment } from "~/api/attachments";
 import { create } from "zustand";
 import { authApi, client } from "~/api/client";
 import { type ConnectionStatus, RpcFailure } from "~/api/protocol";
@@ -45,7 +46,7 @@ import {
   unlockNotificationAudio,
 } from "~/lib/notifications";
 import { connectPrefs, type Filters, flushPrefs, getPrefs, getStoredUnreadCompleted, type PrefsData, resolvedLanguage, sanitizeFilters, savePrefs, saveUnreadCompleted, setSidebarCollapsed, usePrefs } from "./prefs";
-import { keepRecentDrafts, MAX_LOCAL_DRAFT_BYTES, MAX_LOCAL_DRAFTS, MAX_LOCAL_DRAFTS_TOTAL_BYTES, storedEntryBytes } from "./draftStorage";
+import { type DraftAttachment, keepRecentDrafts, MAX_LOCAL_DRAFT_BYTES, MAX_LOCAL_DRAFTS, MAX_LOCAL_DRAFTS_TOTAL_BYTES, readStoredDraft, storeDraft, type StoredDraft as DraftRecord, storedEntryBytes } from "./draftStorage";
 import { hasUnseenFailure, isBusy, needsThreadAttention } from "./threadState";
 import { errorMessage, toast } from "./toast";
 
@@ -71,13 +72,6 @@ export interface OpenThread {
   loadingOlder: boolean;
 }
 
-export interface DraftAttachment {
-  id: number;
-  mimeType: string;
-  data: string;
-  url: string;
-}
-
 interface Draft {
   text: string;
   attachments: DraftAttachment[];
@@ -90,13 +84,9 @@ interface SendAttempt {
   restored?: boolean;
 }
 
-interface StoredDraft extends Pick<Draft, "text" | "mentioned"> {
-  pending?: SendAttempt;
-  /** Images attached when the draft was saved; only the text survives a restart. */
-  images?: number;
-}
+type StoredDraft = DraftRecord<SendAttempt>;
 
-/** Why the composer warns about a draft: it will not survive a restart, or its images did not. */
+/** Why the composer warns about a draft: it will not survive a restart, or some images did not. */
 export type DraftNotice = "notKept" | "imagesLost";
 
 export const emptyDraft: Draft = { text: "", attachments: [], mentioned: [] };
@@ -104,6 +94,15 @@ export const emptyDraft: Draft = { text: "", attachments: [], mentioned: [] };
 export function newDraftKey(cwd: string | null) {
   const path = normalizePathKey(cwd);
   return path ? `new/${path}` : "new";
+}
+
+const isFinalRejection = (error: unknown): error is AttachmentError =>
+  error instanceof AttachmentError && (error.reason === "tooLarge" || error.reason === "notImage");
+
+export function attachmentErrorMessage(error: unknown) {
+  if (!isFinalRejection(error)) return errorMessage(error);
+  const lang = resolvedLanguage(usePrefs.getState().language);
+  return translate(lang, error.reason === "tooLarge" ? "composer.imageTooLarge" : "composer.imageType");
 }
 
 let attachmentSeq = 0;
@@ -1014,6 +1013,7 @@ export function startSync() {
   useStore.subscribe(syncBadge);
   useStore.subscribe((state, previous) => {
     if (state.route !== previous.route) rememberRoute(state.route);
+    if (state.drafts !== previous.drafts) releaseAttachments(previous.drafts, state.drafts);
   });
   if (get().route.view === "thread") rememberRoute(get().route);
   const unlock = () => unlockNotificationAudio();
@@ -1250,6 +1250,18 @@ function pendingDraftKey(key: string, pending: StoredDraft["pending"]) {
   }
 }
 
+function applyStoredDraft(drafts: Map<string, Draft>, key: string, stored: StoredDraft) {
+  drafts.set(key, {
+    text: stored.text,
+    mentioned: stored.mentioned,
+    attachments: (stored.attachments ?? []).map((attachment) => ({ ...attachment, id: nextAttachmentId(), url: "" })),
+  });
+  if (stored.images) setDraftNotice(key, "imagesLost");
+  if (typeof stored.pending?.id === "string" && typeof stored.pending.target === "string") {
+    sendAttempts.set(key, { ...stored.pending, restored: true });
+  }
+}
+
 function restoreDrafts(remote: boolean) {
   draftStorageLocal = !remote;
   draftStorageKey = remote ? pairedDraftStorageKey(getSession()) : null;
@@ -1258,17 +1270,10 @@ function restoreDrafts(remote: boolean) {
   const drafts = new Map(Object.entries(get().drafts));
   try {
     const stored = JSON.parse(sessionStorage.getItem(draftStorageKey) ?? "{}") as Record<string, StoredDraft>;
-    for (const [storedKey, draft] of Object.entries(stored)) {
+    for (const [storedKey, entry] of Object.entries(stored)) {
+      const draft = readStoredDraft(entry);
       const key = pendingDraftKey(storedKey, draft?.pending);
-      if (!draft || typeof draft.text !== "string" || !draft.text || drafts.has(key)) continue;
-      const mentioned = Array.isArray(draft.mentioned)
-        ? draft.mentioned.filter((path) => typeof path === "string")
-        : [];
-      drafts.set(key, { text: draft.text, mentioned, attachments: [] });
-      if (typeof draft.images === "number" && draft.images > 0) setDraftNotice(key, "imagesLost");
-      if (typeof draft.pending?.id === "string" && typeof draft.pending.target === "string") {
-        sendAttempts.set(key, { ...draft.pending, restored: true });
-      }
+      if (draft && !drafts.has(key)) applyStoredDraft(drafts, key, draft);
     }
   } catch {
     return undefined;
@@ -1282,22 +1287,16 @@ function restoreLocalDrafts() {
     const stored = recovery?.drafts ?? JSON.parse(localStorage.getItem(LOCAL_DRAFTS_KEY) ?? "{}") as Record<string, StoredDraft>;
     let totalBytes = 2;
     let count = 0;
-    for (const [storedKey, draft] of Object.entries(stored)) {
+    for (const [storedKey, entry] of Object.entries(stored)) {
       if (count >= MAX_LOCAL_DRAFTS) break;
+      const draft = readStoredDraft(entry);
       const key = pendingDraftKey(storedKey, draft?.pending);
-      if (!draft || typeof draft.text !== "string" || !draft.text || drafts.has(key)) continue;
-      const mentioned = Array.isArray(draft.mentioned)
-        ? draft.mentioned.filter((path) => typeof path === "string")
-        : [];
-      const entryBytes = storedEntryBytes(key, { text: draft.text, mentioned, pending: draft.pending });
+      if (!draft || drafts.has(key)) continue;
+      const entryBytes = storedEntryBytes(key, draft);
       if (entryBytes > MAX_LOCAL_DRAFT_BYTES || totalBytes + entryBytes > MAX_LOCAL_DRAFTS_TOTAL_BYTES) continue;
       totalBytes += entryBytes;
       count += 1;
-      if (typeof draft.pending?.id === "string" && typeof draft.pending.target === "string") {
-        sendAttempts.set(key, { ...draft.pending, restored: true });
-      }
-      drafts.set(key, { text: draft.text, mentioned, attachments: [] });
-      if (typeof draft.images === "number" && draft.images > 0) setDraftNotice(key, "imagesLost");
+      applyStoredDraft(drafts, key, draft);
     }
   } catch {
     return undefined;
@@ -1305,16 +1304,58 @@ function restoreLocalDrafts() {
   return Object.fromEntries(drafts);
 }
 
-const storedDraft = (key: string, draft: Draft): StoredDraft => ({
-  text: draft.text,
-  mentioned: draft.mentioned,
-  pending: sendAttempts.get(key),
-  ...(draft.attachments.length ? { images: draft.attachments.length } : {}),
-});
+const storedDraft = (key: string) => storeDraft(get().drafts[key], sendAttempts.get(key));
+
+/** Forgets the images no draft holds any more: sent, removed, or gone with their draft. */
+function releaseAttachments(before: Record<string, Draft>, after: Record<string, Draft>) {
+  const dropped = Object.entries(before).flatMap(([key, draft]) =>
+    draft.attachments === after[key]?.attachments ? [] : draft.attachments,
+  );
+  if (!dropped.length) return;
+  const held = Object.values(after).flatMap((draft) => draft.attachments);
+  for (const { id, ref, url } of dropped) {
+    if (held.some((attachment) => attachment.id === id || (ref && attachment.ref === ref))) continue;
+    if (url) URL.revokeObjectURL(url);
+    if (ref) void removeAttachment(ref).catch(() => undefined);
+  }
+}
+
+function draftHolding(id: number) {
+  return Object.entries(get().drafts).find(([, draft]) => draft.attachments.some((attachment) => attachment.id === id))?.[0];
+}
+
+/** Fills in what the core reported about an image. The message it belongs to stays the same. */
+function patchAttachment(id: number, patch: Partial<DraftAttachment>) {
+  const key = draftHolding(id);
+  if (!key) return false;
+  const draft = get().drafts[key]!;
+  const attachments = draft.attachments.map((attachment) => (attachment.id === id ? { ...attachment, ...patch } : attachment));
+  set({ drafts: { ...get().drafts, [key]: { ...draft, attachments } } });
+  persistDrafts(key);
+  return true;
+}
+
+function dropAttachment(id: number) {
+  const key = draftHolding(id);
+  if (key) actions.updateDraft(key, (draft) => ({ ...draft, attachments: draft.attachments.filter((attachment) => attachment.id !== id) }));
+  return key;
+}
+
+/** Whether two drafts hold the same message, whatever its images' uploads have reached. */
+function sameDraft(a = emptyDraft, b = emptyDraft) {
+  const images = (draft: Draft) => draft.attachments.map(({ id }) => id).join();
+  return a.text === b.text && a.mentioned === b.mentioned && images(a) === images(b);
+}
+
+const uploads = new Map<number, Promise<string>>();
+const previews = new Set<number>();
 
 function persistDrafts(changedKey: string, movedFrom?: string, removed?: ReadonlySet<string>) {
   if (draftStorageKey) {
-    const stored = Object.entries(get().drafts).filter(([, draft]) => draft.text).map(([key, draft]) => [key, storedDraft(key, draft)]);
+    const stored = Object.keys(get().drafts).flatMap((key) => {
+      const draft = storedDraft(key);
+      return draft ? [[key, draft]] : [];
+    });
     try {
       if (stored.length) sessionStorage.setItem(draftStorageKey, JSON.stringify(Object.fromEntries(stored)));
       else sessionStorage.removeItem(draftStorageKey);
@@ -1334,25 +1375,22 @@ function persistDrafts(changedKey: string, movedFrom?: string, removed?: Readonl
   try {
     const existing = recovery?.drafts ?? JSON.parse(localStorage.getItem(LOCAL_DRAFTS_KEY) ?? "{}") as Record<string, StoredDraft>;
     for (const [key, entry] of Object.entries(existing)) {
-      if (removed?.has(key) || !entry || typeof entry.text !== "string" || !entry.text) continue;
-      const mentioned = Array.isArray(entry.mentioned)
-        ? entry.mentioned.filter((path) => typeof path === "string")
-        : [];
-      merged.set(key, { text: entry.text, mentioned, pending: entry.pending, ...(entry.images ? { images: entry.images } : {}) });
+      const kept = removed?.has(key) ? null : readStoredDraft(entry);
+      if (kept) merged.set(key, kept);
     }
   } catch {
     // Ignore malformed prior storage.
   }
-  const draft = get().drafts[changedKey];
+  const draft = storedDraft(changedKey);
   if (movedFrom && merged.get(movedFrom)?.text === draft?.text) merged.delete(movedFrom);
   merged.delete(changedKey);
-  if (draft?.text) merged.set(changedKey, storedDraft(changedKey, draft));
+  if (draft) merged.set(changedKey, draft);
   const kept = keepRecentDrafts([...merged.entries()]);
-  const fits = !draft?.text || kept.some(([key]) => key === changedKey);
+  const fits = !draft || kept.some(([key]) => key === changedKey);
   if (recovery) {
     recovery.drafts = Object.fromEntries(kept);
     keptDraftNotice(changedKey, fits);
-    saveRecovery(!draft?.text || sendAttempts.has(changedKey));
+    saveRecovery(!draft || sendAttempts.has(changedKey));
     return;
   }
   try {
@@ -1366,8 +1404,7 @@ function persistDrafts(changedKey: string, movedFrom?: string, removed?: Readonl
 
 /** Warns when the draft being typed will not survive a restart, and clears the warning once it will. */
 function keptDraftNotice(key: string, kept: boolean) {
-  const draft = get().drafts[key];
-  if (!draft?.text) {
+  if (!storedDraft(key)) {
     setDraftNotice(key, null);
     return;
   }
@@ -1994,7 +2031,7 @@ export const actions = {
       const rejected = error instanceof RpcFailure && [
         "bad_request", "busy", "background_work", "not_found", "not_resumable", "auth_required", "unauthorized",
       ].includes(error.code);
-      if (rejected && get().drafts[threadId] === preserved) {
+      if (rejected && sameDraft(get().drafts[threadId], preserved)) {
         actions.updateDraft(threadId, () => previous);
         if (previousAttempt) {
           sendAttempts.set(threadId, previousAttempt);
@@ -2260,15 +2297,61 @@ export const actions = {
     const text = content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
     const mentioned = content.flatMap((block) => (block.type === "file" ? [block.path] : []));
     const images = content.filter((block) => block.type === "image");
-    const attachments = images.flatMap(({ mimeType, data }) =>
-      data ? [{ id: nextAttachmentId(), mimeType, data, url: `data:${mimeType};base64,${data}` }] : [],
-    );
+    const attachments = images.flatMap(({ mimeType, data }) => {
+      if (!data) return [];
+      const blob = new Blob([Uint8Array.from(atob(data), (char) => char.charCodeAt(0))], { type: mimeType });
+      return [{ id: nextAttachmentId(), mimeType, size: blob.size, blob, url: URL.createObjectURL(blob) }];
+    });
     actions.updateDraft(key, (current) => ({
       text: [text, current.text].filter((part) => part.trim()).join("\n\n"),
       attachments: [...attachments, ...current.attachments],
       mentioned: [...new Set([...mentioned, ...current.mentioned])],
     }));
+    actions.uploadAttachments(attachments);
     return attachments.length === images.length;
+  },
+
+  /** Resolves to the core's id for an attached image, uploading it first when that has not happened. */
+  uploadAttachment(attachment: DraftAttachment): Promise<string> {
+    const running = uploads.get(attachment.id);
+    if (running) return running;
+    if (attachment.ref) return Promise.resolve(attachment.ref);
+    const upload = addAttachment(attachment.blob!)
+      .then(({ id, mimeType, sizeBytes }) => {
+        if (!patchAttachment(attachment.id, { ref: id, mimeType, size: sizeBytes })) void removeAttachment(id).catch(() => undefined);
+        return id;
+      })
+      .finally(() => uploads.delete(attachment.id));
+    uploads.set(attachment.id, upload);
+    return upload;
+  },
+
+  /** Uploads images as soon as they are attached. A lost connection is tried again on sending. */
+  uploadAttachments(attachments: DraftAttachment[]) {
+    for (const attachment of attachments) {
+      if (attachment.ref) continue;
+      void actions.uploadAttachment(attachment).catch((error) => {
+        if (!isFinalRejection(error)) return;
+        dropAttachment(attachment.id);
+        toast.error(attachmentErrorMessage(error));
+      });
+    }
+  },
+
+  /** Reads a restored image back for its preview, or says so when the core no longer has it. */
+  async loadAttachment({ id, ref, url }: DraftAttachment) {
+    if (!ref || url || previews.has(id)) return;
+    previews.add(id);
+    try {
+      const loaded = URL.createObjectURL(await readAttachment(ref));
+      if (!patchAttachment(id, { url: loaded })) URL.revokeObjectURL(loaded);
+    } catch (error) {
+      if (!(error instanceof AttachmentError) || error.reason !== "gone") return;
+      const key = dropAttachment(id);
+      if (key) setDraftNotice(key, "imagesLost");
+    } finally {
+      previews.delete(id);
+    }
   },
 
   dismissDraftNotice(key: string) {

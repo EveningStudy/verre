@@ -8,16 +8,17 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
 use verre_agent_api::{AgentError, Result};
-use verre_proto::{rpc::*, PROTOCOL_VERSION};
+use verre_proto::{rpc::*, ContentBlock, PROTOCOL_VERSION};
 
 use super::{
     auth::{self, Client},
     HttpState,
 };
 use crate::{
-    bad_request, files, internal,
+    attachments, bad_request, files, internal,
     service::{in_project, project_directory},
     sessions::Thread,
+    Core,
 };
 
 #[derive(Default)]
@@ -81,6 +82,20 @@ fn delivery_unknown() -> AgentError {
         ErrorCode::DeliveryUnknown,
         "Verre could not confirm delivery. Check the thread history before sending again.",
     )
+}
+
+async fn with_attachments(
+    core: &Arc<Core>,
+    client: &Client,
+    mut content: Vec<ContentBlock>,
+) -> Result<Vec<ContentBlock>> {
+    let core = core.clone();
+    let device = client.device_key().to_owned();
+    tokio::task::spawn_blocking(move || {
+        attachments::resolve(&core.home, &device, &mut content).map(|()| content)
+    })
+    .await
+    .map_err(internal)?
 }
 
 fn client_message_key(
@@ -285,6 +300,9 @@ async fn call(
             if !recover_only && client.remote() && !params.cwd.trim().is_empty() {
                 params.cwd = checked_cwd(state, &params.cwd)?;
             }
+            if !recover_only {
+                params.content = with_attachments(core, client, params.content).await?;
+            }
             let (summary, thread) = if let Some(key) = key {
                 let (mut receipt, sender) = state.starts.reserve(key, recover_only)?;
                 if let Some(sender) = sender {
@@ -330,7 +348,7 @@ async fn call(
         "threads.rewindFiles" => output(core.rewind_thread_files(parse(params)?).await?),
         "threads.sideQuestion" => output(core.side_question(parse(params)?).await?),
         "threads.send" => {
-            let params: ThreadSendParams = parse(params)?;
+            let mut params: ThreadSendParams = parse(params)?;
             let recover_only = params.recover_only.unwrap_or_default();
             let key = client_message_key(client, params.client_message_id, recover_only)?;
             if recover_only {
@@ -345,6 +363,7 @@ async fn call(
                     Err(delivery_unknown())
                 };
             }
+            params.content = with_attachments(core, client, params.content).await?;
             let thread = core.thread(&params.thread_id).await?;
             let sent = if let Some(key) = key {
                 let mut stopping = state.stopping.clone();

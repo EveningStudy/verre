@@ -784,7 +784,7 @@ fn write(path: &Path, value: &impl Serialize) -> Result<()> {
     })
 }
 
-fn atomic(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Result<()> {
+pub(crate) fn atomic(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap()).map_err(internal)?;
     write(tmp.as_file_mut()).map_err(internal)?;
     tmp.as_file().sync_all().map_err(internal)?;
@@ -967,6 +967,9 @@ fn windows_uninstaller_recognises_everything_in_the_data_directory() {
     home.log("line");
     home.create_scratch_dir("Quick question").unwrap();
     fs::create_dir_all(home.voice_root().unwrap()).unwrap();
+    assert!(crate::attachments::store(&home, "local", b"GIF89a")
+        .unwrap()
+        .is_ok());
     let _index = crate::storage::Index::open(&root).unwrap();
     let hooks = include_str!("../../../apps/desktop/src-tauri/windows/hooks.nsh");
     let mut names = Vec::new();
@@ -983,6 +986,7 @@ fn windows_uninstaller_recognises_everything_in_the_data_directory() {
         "config.json",
         "state.json",
         "desktop-recovery.json",
+        "attachments",
         "index.db",
         "logs",
         "raw",
