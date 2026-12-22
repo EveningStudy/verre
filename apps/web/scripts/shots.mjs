@@ -95,6 +95,14 @@ const shots = [
     { type: "wait", ms: 700 },
   ]],
   ["question-after-turn-elsewhere", `/t/${MAIN}?theme=dark&asked=1`, desktop],
+  ["thread-marked-unread", `/t/${MAIN}?theme=light&lang=zh`, desktop, [
+    { type: "click", selector: 'header button[aria-label="更多操作"]' },
+    { type: "wait", ms: 300 },
+    { type: "click", text: "标为未读" },
+    { type: "wait", ms: 300 },
+    { type: "click", selector: 'header button[aria-label="更多操作"]' },
+    { type: "wait", ms: 400 },
+  ]],
   ["phone-question-after-turn", `/t/${ASKED}?theme=dark&lang=zh&asked=1`, phone],
   ["child-session-expanded", `/t/${PARENT}?theme=dark&expand=children`, desktop],
   ["raw-log-panel", `/t/${MAIN}?theme=dark&panel=raw`, desktop],
@@ -253,7 +261,7 @@ async function capture(name, path, view, actions = []) {
         await cdp("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(action.selector)})?.focus()` }, sessionId);
       if (action.type === "click" && action.selector) await cdp("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(action.selector)})?.click()` }, sessionId);
       else if (action.type === "click")
-        await cdp("Runtime.evaluate", { expression: `[...document.querySelectorAll("button")].find((b) => [...b.childNodes].filter((n) => n.nodeName !== "KBD").map((n) => n.textContent).join("").trim() === ${JSON.stringify(action.text)})?.click()` }, sessionId);
+        await cdp("Runtime.evaluate", { expression: `[...document.querySelectorAll("button, [role=menuitem]")].find((b) => [...b.childNodes].filter((n) => n.nodeName !== "KBD").map((n) => n.textContent).join("").trim() === ${JSON.stringify(action.text)})?.click()` }, sessionId);
       if (action.type === "text") await cdp("Input.insertText", { text: action.text }, sessionId);
       if (action.type === "key") {
         const key = { key: action.key, code: action.key, windowsVirtualKeyCode: action.key === "Enter" ? 13 : 0 };

@@ -521,12 +521,7 @@ function noticeCompletion(thread: ThreadSummary) {
   const current = get().threads[thread.id] ?? get().open[thread.id]?.summary;
   if (current?.archived) return;
   const visible = isThreadVisible(thread.id);
-  if (!visible && !get().unreadCompleted[thread.id]) {
-    badgeClearedOnFocus = false;
-    const unreadCompleted = { ...get().unreadCompleted, [thread.id]: true };
-    set({ unreadCompleted });
-    saveUnreadCompleted(unreadCompleted);
-  }
+  if (!visible && !get().unreadCompleted[thread.id]) setUnread(thread.id);
   alertThread(thread, "complete", hostId, visible);
 }
 
@@ -539,7 +534,18 @@ function noticeTransitions(threads: ThreadSummary[]) {
   }
 }
 
+/** The open thread the user marked unread. It stays marked until they leave it and come back. */
+let keptUnread: string | null = null;
+
+function setUnread(threadId: string) {
+  badgeClearedOnFocus = false;
+  const unreadCompleted = { ...get().unreadCompleted, [threadId]: true };
+  set({ unreadCompleted });
+  saveUnreadCompleted(unreadCompleted);
+}
+
 function clearUnread(threadId: string) {
+  if (keptUnread === threadId) keptUnread = null;
   if (!get().unreadCompleted[threadId]) return;
   const unreadCompleted = { ...get().unreadCompleted };
   delete unreadCompleted[threadId];
@@ -1135,7 +1141,7 @@ export function startSync() {
       }
     }
     const route = get().route;
-    if (route.view === "thread") clearUnread(route.threadId);
+    if (route.view === "thread" && route.threadId !== keptUnread) clearUnread(route.threadId);
   };
   document.addEventListener("visibilitychange", seen);
   document.addEventListener("visibilitychange", reportPresence);
@@ -1238,6 +1244,7 @@ function reportPresence() {
 /** What else changes when the route does: child drawers and find belong to the thread they were opened on. */
 function routePatch(route: Route): Partial<State> {
   const find = get().find;
+  if (route.view !== "thread" || route.threadId !== keptUnread) keptUnread = null;
   return {
     route,
     mobileSidebarOpen: false,
@@ -1691,10 +1698,14 @@ export const actions = {
   restoreUnread(threadId: string) {
     const thread = get().threads[threadId];
     if (!thread || thread.archived || thread.parent || isThreadVisible(threadId) || get().unreadCompleted[threadId]) return;
-    badgeClearedOnFocus = false;
-    const unreadCompleted = { ...get().unreadCompleted, [threadId]: true };
-    set({ unreadCompleted });
-    saveUnreadCompleted(unreadCompleted);
+    setUnread(threadId);
+  },
+
+  /** Marks a thread to come back to; opening it again clears the mark. */
+  markUnread(threadId: string) {
+    const route = get().route;
+    keptUnread = route.view === "thread" && route.threadId === threadId ? threadId : keptUnread;
+    if (!get().unreadCompleted[threadId]) setUnread(threadId);
   },
 
   closeDrawer() {

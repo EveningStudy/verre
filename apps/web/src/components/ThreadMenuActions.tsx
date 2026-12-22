@@ -1,4 +1,4 @@
-import { CopyIcon, SquareTerminalIcon, Trash2Icon } from "lucide-react";
+import { CircleCheckIcon, CircleDotIcon, CopyIcon, SquareTerminalIcon, Trash2Icon } from "lucide-react";
 import type { ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { copyThreadAsMarkdown } from "~/lib/exportThread";
@@ -24,6 +24,19 @@ export function ThreadCopyMarkdownMenuItem({ thread }: { thread: ThreadSummary }
     <MenuItem onClick={() => copyThreadMarkdown(thread, agentName, t)}>
       <CopyIcon />
       {t("thread.copyMarkdown")}
+    </MenuItem>
+  );
+}
+
+/** Unread is the mark for a thread to come back to: it lists the thread under Active until opened. */
+export function ThreadUnreadMenuItem({ thread }: { thread: ThreadSummary }) {
+  const t = useT();
+  const unread = useStore((s) => !!s.unreadCompleted[thread.id]);
+  if (thread.parent || thread.archived) return null;
+  return (
+    <MenuItem onClick={() => (unread ? actions.markSeen(thread.id) : actions.markUnread(thread.id))}>
+      {unread ? <CircleCheckIcon /> : <CircleDotIcon />}
+      {unread ? t("thread.markRead") : t("thread.markUnread")}
     </MenuItem>
   );
 }

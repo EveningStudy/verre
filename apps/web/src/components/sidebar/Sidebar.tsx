@@ -49,7 +49,7 @@ import { FolderBrowser } from "../FolderBrowser";
 import { useNow } from "../hooks";
 import { ProjectMonogram } from "../ProjectMonogram";
 import { RenameDialog } from "../RenameDialog";
-import { ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
+import { ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, ThreadUnreadMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
 import { Button } from "../ui/button";
 import {
   ContextMenu,
@@ -159,6 +159,7 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
         {thread.pinned ? <PinOffIcon /> : <PinIcon />}
         {thread.pinned ? t("thread.unpin") : t("thread.pin")}
       </MenuItem>
+      <ThreadUnreadMenuItem thread={thread} />
       <MenuItem onClick={() => toggleThreadArchive(thread, t)}>
         {thread.archived ? <ArchiveRestoreIcon /> : <ArchiveIcon />}
         {thread.archived ? t("thread.unarchive") : t("thread.archive")}
