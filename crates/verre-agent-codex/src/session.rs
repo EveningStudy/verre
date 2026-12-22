@@ -424,10 +424,8 @@ impl Live {
                 }
             }
             "thread/tokenUsage/updated" => {
-                let usage = &params["tokenUsage"];
-                let window = usage["modelContextWindow"].as_u64();
-                state.usage.last_turn = mapping::tokens(&usage["last"], window);
-                state.usage.total = mapping::tokens(&usage["total"], window);
+                (state.usage.last_turn, state.usage.total) =
+                    mapping::thread_usage(&params["tokenUsage"]);
                 state.usage_turn = turn.map(str::to_owned);
                 self.emit(SessionEvent::Usage(state.usage.clone()));
             }

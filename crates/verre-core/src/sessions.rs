@@ -1170,7 +1170,7 @@ impl Thread {
                         usage.rate_limits.clone(),
                     );
                 }
-                state.usage = usage;
+                state.report_usage(usage);
                 None
             }
             SessionEvent::AuthRequired => None,
@@ -2389,6 +2389,12 @@ impl Timeline {
         self.seq += 1;
     }
 
+    /// A report without token counts, such as a rate-limit refresh, leaves the known ones in place.
+    fn report_usage(&mut self, usage: ThreadUsage) {
+        self.usage.rate_limits.clone_from(&usage.rate_limits);
+        self.merge_history_usage(usage);
+    }
+
     fn merge_history_usage(&mut self, usage: ThreadUsage) {
         if usage.last_turn.is_some() {
             self.usage.last_turn = usage.last_turn;
@@ -3544,6 +3550,31 @@ mod tests {
         assert_eq!(state.items[0].turn_id.as_deref(), Some("turn-1"));
         assert_eq!(state.items[1].turn_id.as_deref(), Some("turn-1"));
         assert!(state.merge_history(history).is_empty());
+    }
+
+    #[test]
+    fn a_rate_limit_report_keeps_the_context_read_from_history() {
+        let mut state = Timeline::new(new_summary("codex", "t1", "t1".into(), None));
+        let context = |used| {
+            Some(TokenUsage {
+                context_used: Some(used),
+                context_window: Some(100),
+                ..TokenUsage::default()
+            })
+        };
+        state.merge_history_usage(ThreadUsage {
+            last_turn: context(50),
+            total: context(50),
+            ..ThreadUsage::default()
+        });
+        state.report_usage(ThreadUsage::default());
+        assert_eq!(state.usage.last_turn, context(50));
+        assert_eq!(state.usage.total, context(50));
+        state.report_usage(ThreadUsage {
+            last_turn: context(60),
+            ..ThreadUsage::default()
+        });
+        assert_eq!(state.usage.last_turn, context(60));
     }
 
     #[test]

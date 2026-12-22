@@ -701,16 +701,30 @@ pub(crate) fn turn_end(turn: &Value, usage: Option<TokenUsage>) -> Option<ItemDr
     })
 }
 
-pub(crate) fn tokens(raw: &Value, window: Option<u64>) -> Option<TokenUsage> {
-    raw.as_object()?;
-    Some(TokenUsage {
-        input: raw["inputTokens"].as_u64(),
-        cached_input: raw["cachedInputTokens"].as_u64(),
-        output: raw["outputTokens"].as_u64(),
-        reasoning: raw["reasoningOutputTokens"].as_u64(),
-        context_used: None,
-        context_window: window,
-    })
+pub(crate) fn thread_usage(raw: &Value) -> (Option<TokenUsage>, Option<TokenUsage>) {
+    let window = raw["modelContextWindow"]
+        .as_u64()
+        .filter(|window| *window > 0);
+    let tokens = |raw: &Value, active_context: bool| {
+        raw.as_object()?;
+        let input = raw["inputTokens"].as_u64();
+        let output = raw["outputTokens"].as_u64();
+        Some(TokenUsage {
+            input,
+            cached_input: raw["cachedInputTokens"].as_u64(),
+            output,
+            reasoning: raw["reasoningOutputTokens"].as_u64(),
+            context_used: active_context
+                .then(|| {
+                    raw["totalTokens"]
+                        .as_u64()
+                        .or_else(|| Some(input?.saturating_add(output?)))
+                })
+                .flatten(),
+            context_window: window,
+        })
+    };
+    (tokens(&raw["last"], true), tokens(&raw["total"], false))
 }
 
 pub(crate) fn limit_id(raw: &Value) -> String {
@@ -897,6 +911,31 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn live_context_counts_the_whole_last_request_and_not_the_thread_total() {
+        let usage = |last: Value| {
+            thread_usage(&json!({
+                "last": last,
+                "total": {"totalTokens": 900, "inputTokens": 800, "outputTokens": 100},
+                "modelContextWindow": 1000
+            }))
+        };
+        let (last, total) = usage(json!({"totalTokens": 50, "inputTokens": 42, "outputTokens": 8}));
+        assert_eq!(last.unwrap().context_used, Some(50));
+        let total = total.unwrap();
+        assert_eq!(total.input, Some(800));
+        assert_eq!(total.context_used, None);
+        assert_eq!(total.context_window, Some(1000));
+        let (last, _) = usage(json!({"totalTokens": 30, "inputTokens": 0, "outputTokens": 0}));
+        assert_eq!(last.unwrap().context_used, Some(30));
+        let (last, _) = usage(json!({"inputTokens": 42, "outputTokens": 8}));
+        assert_eq!(last.unwrap().context_used, Some(50));
+        let (last, total) =
+            thread_usage(&json!({"last": {"inputTokens": 1}, "modelContextWindow": 0}));
+        assert_eq!(last.unwrap().context_window, None);
+        assert_eq!(total, None);
+    }
 
     #[test]
     fn enabled_skills_insert_codex_mentions() {

@@ -603,8 +603,8 @@ export function Composer(props: ComposerProps) {
   }, [overflowKey]);
   const iconProbe = primary.find((option) => option.category !== "model") ?? primary[0];
   const showStop = !!props.running && !!props.onStop;
-  const contextUsed = props.usage?.lastTurn?.contextUsed ?? props.usage?.lastTurn?.input ?? null;
-  const contextWindow = props.usage?.lastTurn?.contextWindow ?? props.usage?.total?.contextWindow ?? null;
+  const contextUsed = props.usage?.lastTurn?.contextUsed ?? null;
+  const contextWindow = props.usage?.lastTurn?.contextWindow ?? null;
   const showContext = usePrefs((s) => s.composerShowContext);
   const showLimits = usePrefs((s) => s.composerShowLimits);
   const limits = useMemo(() => rateLimitSource(props.usage, props.agent), [props.usage, props.agent]);

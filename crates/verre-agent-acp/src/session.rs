@@ -1621,6 +1621,10 @@ impl State {
         if let Some(turn) = &mut self.turn {
             turn.usage = Some(usage.clone());
             self.usage.last_turn = Some(usage);
+        } else {
+            let last = self.usage.last_turn.get_or_insert_default();
+            last.context_used = usage.context_used;
+            last.context_window = usage.context_window;
         }
         self.emit(SessionEvent::Usage(self.usage.clone()));
     }
@@ -1709,6 +1713,26 @@ mod tests {
             ..State::default()
         };
         (state, events)
+    }
+
+    #[test]
+    fn usage_outside_a_turn_moves_the_context_and_keeps_the_turn_counts() {
+        let (mut state, _events) = autonomous_state();
+        state.update_usage(&json!({ "used": 10, "size": 100 }));
+        let last = state.usage.last_turn.as_mut().unwrap();
+        assert_eq!(
+            (last.context_used, last.context_window),
+            (Some(10), Some(100))
+        );
+        last.input = Some(7);
+        last.output = Some(3);
+        state.update_usage(&json!({ "used": 20, "size": 200 }));
+        let last = state.usage.last_turn.as_ref().unwrap();
+        assert_eq!((last.input, last.output), (Some(7), Some(3)));
+        assert_eq!(
+            (last.context_used, last.context_window),
+            (Some(20), Some(200))
+        );
     }
 
     #[test]
