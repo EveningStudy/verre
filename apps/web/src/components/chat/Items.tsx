@@ -38,7 +38,7 @@ import { Tip } from "../ui/overlay";
 import { Kbd, Spinner } from "../ui/primitives";
 import { ChildOutcome, exitCodeOf } from "./ChildOutcome";
 import { Markdown } from "./Markdown";
-import { QuestionCard } from "./QuestionCard";
+import { QuestionCard, useQuestionTitle } from "./QuestionCard";
 import { useUnobservedBefore } from "./threadContext";
 import { useFindReveal } from "./threadFind";
 import { DiffBlock, JsonBlock, TerminalBlock, TextBlock, diffStats } from "./ToolDetails";
@@ -516,6 +516,7 @@ function resolutionLabel(item: ItemOf<"request">, t: Translate) {
 
 export const RequestItem = memo(function RequestItem({ item, threadId }: { item: ItemOf<"request">; threadId: string }) {
   const t = useT();
+  const questionTitle = useQuestionTitle(item, threadId);
   if (item.resolution) {
     const rejected =
       item.resolution.type === "cancelled" ||
@@ -527,7 +528,7 @@ export const RequestItem = memo(function RequestItem({ item, threadId }: { item:
         icon={<ShieldQuestionIcon className="size-4" />}
         label={
           <span className="flex min-w-0 items-baseline gap-1.5">
-            <span className="min-w-0 truncate">{item.title}</span>
+            <span className="min-w-0 truncate">{item.body.type === "questions" ? questionTitle : item.title}</span>
             <span className={cn("shrink-0", rejected ? "text-destructive-foreground" : "text-foreground")}>{resolutionLabel(item, t)}</span>
           </span>
         }

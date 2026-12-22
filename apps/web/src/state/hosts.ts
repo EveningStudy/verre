@@ -5,7 +5,7 @@ import type { ConnectionStatus } from "~/api/protocol";
 import type { HostCheck, SavedHost, ServerEvent, ThreadSummary } from "~/api/types";
 import type { NotificationKind } from "~/lib/notifications";
 import { corePrefs, forgetCorePrefs } from "./corePrefs";
-import { completionCounts, isExcludedCodexThread, needsThreadAttention, transitionKind } from "./threadState";
+import { completionCounts, isExcludedCodexThread, needsThreadAttention, threadAttention, transitionKind } from "./threadState";
 
 /** What a machine this window does not show has waiting for the user. */
 export interface HostActivity {
@@ -139,7 +139,7 @@ export class HostWatch {
   }
 
   private publish() {
-    const awaiting = [...this.threads.values()].filter((thread) => thread.status === "awaiting_input");
+    const awaiting = [...this.threads.values()].filter((thread) => threadAttention(thread) === "input");
     const next: HostActivity = {
       connection: connection(this.id).status(),
       awaiting: awaiting.length,

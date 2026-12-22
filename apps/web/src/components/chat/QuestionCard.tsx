@@ -3,7 +3,7 @@ import { type KeyboardEvent as ReactKeyboardEvent, memo, useEffect, useLayoutEff
 import type { ItemOf, Question } from "~/api/types";
 import { useT } from "~/i18n";
 import { cn } from "~/lib/utils";
-import { actions } from "~/state/store";
+import { actions, useStore } from "~/state/store";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/primitives";
 import { Markdown } from "./Markdown";
@@ -16,6 +16,7 @@ import {
   selectQuestionChoice,
   setQuestionFreeText,
 } from "./questionForm";
+import { keepQuestionProgress, questionProgress } from "./questionProgress";
 import { questionShortcutIndex } from "./questionShortcuts";
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -29,6 +30,14 @@ function isOverlayTarget(target: EventTarget | null): boolean {
   return Boolean(target.closest('[role="dialog"], [aria-modal="true"], [role="menu"], [role="combobox"], [data-slot$="popup"]'));
 }
 
+/** What a request with questions is called: the agent's own words when it gave some. */
+export function useQuestionTitle(item: ItemOf<"request">, threadId: string) {
+  const t = useT();
+  const agentId = useStore((s) => (s.open[threadId]?.summary ?? s.threads[threadId])?.agentId);
+  const agent = useStore((s) => s.agents.find((info) => info.id === agentId)?.name) ?? agentId;
+  return !agent || (item.detail && item.detail === item.title) ? item.title : t("request.agentQuestion", { agent });
+}
+
 export const QuestionCard = memo(function QuestionCard({
   item,
   questions,
@@ -39,8 +48,10 @@ export const QuestionCard = memo(function QuestionCard({
   threadId: string;
 }) {
   const t = useT();
-  const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
-  const [questionIndex, setQuestionIndex] = useState(0);
+  const title = useQuestionTitle(item, threadId);
+  const [restored] = useState(() => questionProgress(threadId, item.requestId, questions));
+  const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>(restored?.answers ?? {});
+  const [questionIndex, setQuestionIndex] = useState(restored?.index ?? 0);
   const [collapsed, setCollapsed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const autoAdvanceTimerRef = useRef<number | null>(null);
@@ -55,6 +66,13 @@ export const QuestionCard = memo(function QuestionCard({
   const resolvedAnswers = buildQuestionAnswers(questions, drafts);
   const canAdvance = activeQuestion !== null && isQuestionSatisfied(activeQuestion, activeDraft);
   const isComplete = resolvedAnswers !== null;
+
+  useEffect(() => {
+    if (questionIndex === 0 && Object.keys(drafts).length === 0) return;
+    keepQuestionProgress(threadId, item.requestId, questions, { answers: drafts, index: questionIndex });
+    // The questions of a request never change, only the object that carries them.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threadId, item.requestId, drafts, questionIndex]);
 
   const clearAutoAdvance = () => {
     if (autoAdvanceTimerRef.current !== null) {
@@ -172,7 +190,7 @@ export const QuestionCard = memo(function QuestionCard({
     ? activeQuestion.header
     : questions.length > 1
       ? t("request.questionNumber", { n: safeIndex + 1 })
-      : item.title;
+      : title;
 
   const primaryDisabled = submitting || (isLastQuestion ? !isComplete : !canAdvance);
   const customActive = activeQuestion?.allowFreeText && !activeQuestion.multiSelect && activeDraft.freeText.trim().length > 0;

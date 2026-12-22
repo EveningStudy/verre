@@ -1,4 +1,5 @@
 import type { BadgeParams, BadgeTone, NotificationMode, NotificationSettings, Settings, ThreadSummary } from "~/api/types";
+import { threadAttention } from "~/state/threadState";
 
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   mode: "notifications",
@@ -111,7 +112,7 @@ export function computeBadgeState(
   let hasInput = false;
   for (const thread of Object.values(threads)) {
     if (thread.parent) continue;
-    if (thread.status === "awaiting_input") {
+    if (threadAttention(thread) === "input") {
       counted.add(thread.id);
       hasInput = true;
     } else if (settings.badgeScope === "attention" && !thread.archived && unreadCompleted[thread.id]) {

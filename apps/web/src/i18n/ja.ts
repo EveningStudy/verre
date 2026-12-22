@@ -208,6 +208,7 @@ export const ja: Record<MessageKey, string> = {
   "request.previous": "前へ",
   "request.optional": "任意",
   "request.questionNumber": "質問 {n}",
+  "request.agentQuestion": "{agent} からの質問",
   "request.otherPlaceholder": "回答を入力",
   "request.customAnswerPlaceholder": "または自由に入力…",
   "request.showQuestion": "質問を表示",

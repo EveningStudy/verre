@@ -32,4 +32,9 @@ pinned: boolean,
  * Automated or internal background session (e.g. Codex `subAgent*`, blank history projection, unlinked `exec`).
  * Hidden from the primary sidebar by default unless explicitly requested.
  */
-internal: boolean, unseenFailureId: string | null, };
+internal: boolean, unseenFailureId: string | null, 
+/**
+ * A question the agent asked without waiting is still unanswered. It outlives its turn, so
+ * an idle thread can have one.
+ */
+openQuestion: boolean, };

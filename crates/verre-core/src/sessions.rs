@@ -152,9 +152,7 @@ impl Sessions {
             .filter(|(_, thread)| Arc::strong_count(thread) == 1)
             .filter_map(|(id, thread)| {
                 let state = thread.state.lock().unwrap();
-                state
-                    .session
-                    .is_none()
+                (state.session.is_none() && state.questions.is_empty())
                     .then(|| (state.last_access.max(state.last_activity), id.clone()))
             })
             .collect();
@@ -187,6 +185,20 @@ impl Sessions {
             let state = thread.state.lock().unwrap();
             state.summary.agent_id == agent_id && state.session.is_some()
         })
+    }
+
+    /// Threads with a question the user has not answered.
+    pub(crate) fn asking(&self) -> Vec<String> {
+        self.snapshot()
+            .into_iter()
+            .filter_map(|thread| {
+                let state = thread.state.lock().unwrap();
+                state
+                    .summary
+                    .open_question
+                    .then(|| state.summary.id.clone())
+            })
+            .collect()
     }
 
     pub(crate) fn has_active_work(&self) -> bool {
@@ -798,6 +810,7 @@ impl Thread {
     pub(crate) fn live_overlay_into(&self, summary: &mut ThreadSummary) {
         let state = self.state.lock().unwrap();
         let live = &state.summary;
+        summary.open_question = live.open_question;
         if state.session.is_some() || live.status != ThreadStatus::Idle {
             summary.live = live.live;
             summary.status = live.status;
@@ -3026,6 +3039,7 @@ impl Timeline {
         if self.status != ThreadStatus::Error {
             self.summary.unseen_failure_id = None;
         }
+        self.summary.open_question = !self.questions.is_empty();
         let asking = self.status == ThreadStatus::Running && !self.questions.is_empty();
         self.summary.status = if self.pending.is_empty() && !asking {
             self.status
@@ -3214,6 +3228,7 @@ fn new_summary(
         origin: None,
         status: ThreadStatus::Idle,
         unseen_failure_id: None,
+        open_question: false,
         live: false,
         resumable: true,
         parent: None,
@@ -4231,6 +4246,10 @@ mod tests {
         assert_eq!(status(&thread), ThreadStatus::Idle);
         assert!(!thread.state.lock().unwrap().active());
         assert_eq!(resolution(&thread, "a"), None);
+        assert!(thread.state.lock().unwrap().summary.open_question);
+        let mut listed = new_summary("codex", "c1", "c1".into(), None);
+        thread.live_overlay_into(&mut listed);
+        assert!(listed.open_question);
 
         session.refuse.store(true, Ordering::Relaxed);
         let answer = answered(&[("0", "main")]);
@@ -4241,8 +4260,28 @@ mod tests {
             "a failed answer can be retried"
         );
         session.refuse.store(false, Ordering::Relaxed);
+        assert!(thread.state.lock().unwrap().summary.open_question);
         reply(&thread, "a", answer.clone()).await.unwrap();
         assert_eq!(resolution(&thread, "a"), Some(answer));
+        assert!(!thread.state.lock().unwrap().summary.open_question);
+    }
+
+    #[tokio::test]
+    async fn an_open_question_keeps_an_idle_thread_active_after_its_session_is_released() {
+        let (_root, core, thread, _session) = asking(&["a"]);
+        core.sessions.insert(thread.clone());
+        confirm(&thread, 0, "t1", StopReason::EndTurn);
+        thread.release(Release::Idle(Duration::ZERO)).await.unwrap();
+        assert!(!thread.state.lock().unwrap().summary.live);
+        let active = core.active_threads().unwrap().threads;
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].status, ThreadStatus::Idle);
+        assert!(active[0].open_question);
+
+        reply(&thread, "a", RequestResolution::Cancelled)
+            .await
+            .unwrap();
+        assert!(core.active_threads().unwrap().threads.is_empty());
     }
 
     #[tokio::test]

@@ -20,6 +20,7 @@ const id = (value) => encodeURIComponent(value);
 const MAIN = id("codex:019a7f3e-raw-log");
 const PENDING = id("devin:lovely-quartz-4821");
 const QUESTION = id("claude:9a8b7c6d-rate-limit");
+const ASKED = id("codex:019b-open-question");
 const PARENT = id("claude:6c1d2e4f-acp-review");
 const LONG = id("codex:0199e0aa-index-hardening");
 const READONLY = id("antigravity:conv-3f9e-landing");
@@ -85,6 +86,16 @@ const shots = [
   ["settings-voice-narrow", `/settings/voice?theme=dark`, { width: 320, height: 2200, scale: 2, mobile: true }, [{ type: "click", text: "Polish" }, { type: "wait", ms: 300 }]],
   ["permission-request", `/t/${PENDING}?theme=dark`, desktop],
   ["question-request", `/t/${QUESTION}?theme=light`, desktop],
+  ["question-after-turn", `/t/${ASKED}?theme=light&lang=zh&asked=1`, desktop, [
+    { type: "focus", selector: "[data-question-card] input" },
+    { type: "text", text: "Only the older one" },
+    { type: "click", text: "Landing page hero copy" },
+    { type: "wait", ms: 500 },
+    { type: "click", text: "Tidy up the release branches" },
+    { type: "wait", ms: 700 },
+  ]],
+  ["question-after-turn-elsewhere", `/t/${MAIN}?theme=dark&asked=1`, desktop],
+  ["phone-question-after-turn", `/t/${ASKED}?theme=dark&lang=zh&asked=1`, phone],
   ["child-session-expanded", `/t/${PARENT}?theme=dark&expand=children`, desktop],
   ["raw-log-panel", `/t/${MAIN}?theme=dark&panel=raw`, desktop],
   ["changes-panel", `/t/${PARENT}?theme=light&panel=changes`, desktop, [{ type: "wait", ms: 300 }, { type: "focus", selector: "[data-right-drawer] [role=button]" }, { type: "key", key: "Enter" }, { type: "wait", ms: 500 }]],

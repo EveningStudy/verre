@@ -208,6 +208,7 @@ export const fr: Record<MessageKey, string> = {
   "request.previous": "Précédent",
   "request.optional": "Facultatif",
   "request.questionNumber": "Question {n}",
+  "request.agentQuestion": "{agent} a une question",
   "request.otherPlaceholder": "Saisissez votre réponse",
   "request.customAnswerPlaceholder": "Ou saisissez votre propre réponse…",
   "request.showQuestion": "Afficher la question",

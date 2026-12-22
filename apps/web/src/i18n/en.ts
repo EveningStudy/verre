@@ -206,6 +206,7 @@ export const en = {
   "request.previous": "Previous",
   "request.optional": "Optional",
   "request.questionNumber": "Question {n}",
+  "request.agentQuestion": "{agent} has a question",
   "request.otherPlaceholder": "Type your answer",
   "request.customAnswerPlaceholder": "Or type your own answer…",
   "request.showQuestion": "Show question",

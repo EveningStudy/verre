@@ -329,19 +329,23 @@ impl Index {
         )
     }
 
-    pub fn active_roots(&self) -> Result<Vec<ThreadSummary>> {
+    /// Root threads at work, waiting for the user or failed unseen, and those among `asking`.
+    pub fn active_roots(&self, asking: &[String]) -> Result<Vec<ThreadSummary>> {
         let conn = self.reader();
         let mut stmt = conn
             .prepare_cached(&format!(
-                "SELECT json_set(a.summary,'$.archived',json(iif(t.archived,'true','false'))), l.data, (SELECT count(*) FROM links WHERE parent=t.id), t.internal
-                 FROM attached a CROSS JOIN threads t ON t.id=a.id LEFT JOIN links l ON l.child=t.id
+                "WITH active(id) AS (
+                     SELECT id FROM attached
+                     WHERE summary->>'status' IN ('running','awaiting_input')
+                        OR (summary->>'status'='error' AND summary->>'unseenFailureId' IS NOT NULL)
+                     UNION SELECT value FROM json_each(?1))
+                 SELECT {SUMMARY}
+                 FROM active CROSS JOIN threads t ON t.id=active.id LEFT JOIN links l ON l.child=t.id
                  WHERE l.parent IS NULL AND {VISIBLE_HISTORY}
-                   AND (a.summary->>'status' IN ('running','awaiting_input')
-                        OR (a.summary->>'status'='error' AND a.summary->>'unseenFailureId' IS NOT NULL))
                  ORDER BY t.updated DESC,t.id"
             ))
             .map_err(internal)?;
-        collect(&mut stmt, [], row_summary)
+        collect(&mut stmt, [json(&asking)?], row_summary)
     }
 
     pub fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
@@ -871,6 +875,7 @@ fn save(conn: &Connection, thread: &ThreadSummary, internal_flag: bool) -> Resul
     summary.live = false;
     summary.status = ThreadStatus::Idle;
     summary.unseen_failure_id = None;
+    summary.open_question = false;
     summary.parent = None;
     summary.child_count = 0;
     conn.execute(
@@ -1352,7 +1357,7 @@ mod tests {
         drop(index);
         assert!(!root.path().join("index.db-wal").exists());
         let reopened = Index::open(root.path()).unwrap();
-        assert!(reopened.active_roots().unwrap().is_empty());
+        assert!(reopened.active_roots(&[]).unwrap().is_empty());
         assert_eq!(
             reopened
                 .reader()
@@ -1577,6 +1582,7 @@ mod tests {
                 origin: None,
                 status: ThreadStatus::Error,
                 unseen_failure_id: None,
+                open_question: false,
                 live: false,
                 resumable: true,
                 parent: None,

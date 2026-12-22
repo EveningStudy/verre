@@ -1666,6 +1666,7 @@ impl Core {
                     && matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Error)
                     && !thread.archived
                     && !thread.pinned
+                    && !thread.open_question
             })
             .collect();
         Ok(candidates)
@@ -1806,7 +1807,7 @@ impl Core {
     pub(crate) fn active_threads(&self) -> Result<ThreadsListResult> {
         let threads = self
             .store
-            .active_roots()?
+            .active_roots(&self.sessions.asking())?
             .into_iter()
             .map(|thread| self.overlay_with_live(thread))
             .filter(|thread| {
@@ -1814,6 +1815,7 @@ impl Core {
                     thread.status,
                     ThreadStatus::Running | ThreadStatus::AwaitingInput
                 ) || (thread.status == ThreadStatus::Error && thread.unseen_failure_id.is_some())
+                    || thread.open_question
             })
             .collect();
         Ok(ThreadsListResult {
@@ -2388,6 +2390,7 @@ pub(crate) fn summary(agent_id: &str, record: SessionRecord) -> ThreadSummary {
         origin: record.origin,
         status: ThreadStatus::Idle,
         unseen_failure_id: None,
+        open_question: false,
         live: false,
         resumable: record.resumable,
         parent: None,

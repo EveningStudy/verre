@@ -564,6 +564,7 @@ export class MockTransport implements Transport {
         origin: "verre",
         status: "running",
         unseenFailureId: null,
+        openQuestion: false,
         live: true,
         resumable: true,
         parent: null,
@@ -616,7 +617,7 @@ export class MockTransport implements Transport {
     }
     this.addItem(thread, { ...this.base(thread, turnId), type: "agent_message", text: reply, streaming: false });
     this.addItem(thread, { ...this.base(thread, turnId), type: "turn_end", stopReason: "end_turn", usage: null, durationMs: 4200 });
-    this.updateSummary(thread, { status: "idle" });
+    this.updateSummary(thread, { status: "idle", openQuestion: false });
     this.emit({ event: "thread.completed", data: { thread: thread.summary } });
     return {};
   }
@@ -767,7 +768,7 @@ export class MockTransport implements Transport {
     "threads.active": () => ({
       threads: [...this.threads.values()].map((thread) => thread.summary).filter((thread) =>
         !thread.parent && (thread.status === "running" || thread.status === "awaiting_input" ||
-          (thread.status === "error" && !!thread.unseenFailureId))),
+          (thread.status === "error" && !!thread.unseenFailureId) || thread.openQuestion)),
       nextCursor: null,
     }),
     "threads.list": (params) => {

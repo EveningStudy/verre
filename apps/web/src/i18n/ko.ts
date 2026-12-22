@@ -208,6 +208,7 @@ export const ko: Record<MessageKey, string> = {
   "request.previous": "이전",
   "request.optional": "선택",
   "request.questionNumber": "질문 {n}",
+  "request.agentQuestion": "{agent}의 질문",
   "request.otherPlaceholder": "답변을 입력하세요",
   "request.customAnswerPlaceholder": "또는 직접 답변을 입력하세요…",
   "request.showQuestion": "질문 펼치기",

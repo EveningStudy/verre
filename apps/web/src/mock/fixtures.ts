@@ -577,6 +577,7 @@ function mainThread(): MockThread {
       origin: "Codex Desktop",
       status: "idle",
       unseenFailureId: null,
+      openQuestion: false,
       live: true,
       resumable: true,
       parent: null,
@@ -720,6 +721,7 @@ function childThreads(): { parent: MockThread; child: MockThread } {
       origin: "cli",
       status: "idle",
       unseenFailureId: null,
+      openQuestion: false,
       live: false,
       resumable: true,
       parent: null,
@@ -756,6 +758,7 @@ function childThreads(): { parent: MockThread; child: MockThread } {
       origin: "codex_exec",
       status: "idle",
       unseenFailureId: null,
+      openQuestion: false,
       live: false,
       resumable: true,
       parent: { threadId: parent.summary.id, callId: "toolu_01exec", confidence: "exact" },
@@ -817,6 +820,7 @@ function pendingThread(): MockThread {
       origin: "verre",
       status: "awaiting_input",
       unseenFailureId: null,
+      openQuestion: false,
       live: true,
       resumable: true,
       parent: null,
@@ -891,6 +895,7 @@ function questionThread(): MockThread {
       origin: "verre",
       status: "awaiting_input",
       unseenFailureId: null,
+      openQuestion: false,
       live: true,
       resumable: true,
       parent: null,
@@ -942,6 +947,7 @@ function toolHeavyThread(): MockThread {
       origin: null,
       status: "idle",
       unseenFailureId: null,
+      openQuestion: false,
       live: false,
       resumable: true,
       parent: null,
@@ -1030,6 +1036,7 @@ function longThread(): MockThread {
       origin: "codex_cli_rs",
       status: "idle",
       unseenFailureId: null,
+      openQuestion: false,
       live: false,
       resumable: true,
       parent: null,
@@ -1047,8 +1054,57 @@ function longThread(): MockThread {
   };
 }
 
+/** Codex asked without waiting and its turn ended; the question is still open. */
+function askedThread(): MockThread {
+  const thread = simpleThread(
+    {
+      id: "codex:019b-open-question",
+      agentId: "codex",
+      nativeId: "019b-open-question",
+      title: "Tidy up the release branches",
+      preview: "Two branches look unused",
+      cwd: ATLAS,
+      updatedAt: now - 2 * HOUR,
+      source: "verre",
+      origin: "verre",
+      resumable: true,
+      openQuestion: true,
+      model: "gpt-5.4",
+    },
+    "Tidy up the release branches.",
+    "Two branches look unused. I left them in place until you decide.",
+    (b) =>
+      b.request({
+        requestId: "async-1",
+        callId: null,
+        title: "Codex has a question",
+        detail: null,
+        body: {
+          type: "questions",
+          questions: [
+            {
+              id: "0",
+              header: null,
+              text: "Which branches may I delete?",
+              choices: [
+                { label: "Both", description: null },
+                { label: "Only release/0.6", description: null },
+              ],
+              multiSelect: false,
+              allowFreeText: true,
+              required: true,
+            },
+          ],
+        },
+        blocking: false,
+        resolution: null,
+      }),
+  );
+  return thread;
+}
+
 function simpleThread(
-  summary: Omit<ThreadSummary, "status" | "unseenFailureId" | "live" | "parent" | "childCount" | "archived" | "createdAt" | "internal" | "pinned"> & Partial<ThreadSummary>,
+  summary: Omit<ThreadSummary, "status" | "unseenFailureId" | "openQuestion" | "live" | "parent" | "childCount" | "archived" | "createdAt" | "internal" | "pinned"> & Partial<ThreadSummary>,
   user: string,
   reply: string,
   extra?: (b: Builder) => void,
@@ -1062,6 +1118,7 @@ function simpleThread(
     summary: {
       status: "idle",
       unseenFailureId: null,
+      openQuestion: false,
       live: false,
       parent: null,
       childCount: 0,
@@ -1089,6 +1146,7 @@ export function buildThreads(): MockThread[] {
     child,
     longThread(),
     toolHeavyThread(),
+    ...(new URLSearchParams(location.search).get("asked") === "1" ? [askedThread()] : []),
     simpleThread(
       {
         id: "codex:019a-quick-regex",

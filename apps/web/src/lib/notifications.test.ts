@@ -24,6 +24,7 @@ function thread(id: string, overrides: Partial<ThreadSummary> = {}): ThreadSumma
     pinned: false,
     internal: false,
     unseenFailureId: null,
+    openQuestion: false,
     ...overrides,
   };
 }

@@ -359,6 +359,10 @@ pub struct ThreadSummary {
     pub internal: bool,
     #[serde(default)]
     pub unseen_failure_id: Option<String>,
+    /// A question the agent asked without waiting is still unanswered. It outlives its turn, so
+    /// an idle thread can have one.
+    #[serde(default)]
+    pub open_question: bool,
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -208,6 +208,7 @@ export const zh: Record<MessageKey, string> = {
   "request.previous": "上一题",
   "request.optional": "可选",
   "request.questionNumber": "问题 {n}",
+  "request.agentQuestion": "{agent} 有问题想问你",
   "request.otherPlaceholder": "输入你的回答",
   "request.customAnswerPlaceholder": "或输入你自己的回答…",
   "request.showQuestion": "展开问题",

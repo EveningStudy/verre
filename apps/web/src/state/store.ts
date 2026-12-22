@@ -24,7 +24,6 @@ import type {
   SlashCommand,
   ThreadEvent,
   ThreadOpenResult,
-  ThreadStatus,
   ThreadSummary,
   ThreadUsage,
   UpdateCheckResult,
@@ -52,10 +51,11 @@ import { connectPrefs, type Filters, flushPrefs, getPrefs, getStoredUnreadComple
 import { type DraftAttachment, keepRecentDrafts, MAX_LOCAL_DRAFT_BYTES, MAX_LOCAL_DRAFTS, MAX_LOCAL_DRAFTS_TOTAL_BYTES, readStoredDraft, storeDraft, type StoredDraft as DraftRecord, storedEntryBytes } from "./draftStorage";
 import { corePrefs, corePrefsSettled } from "./corePrefs";
 import { checkShownHost, hostName, setHosts, shownHostAnswers, useHosts, watchHosts } from "./hosts";
-import { completionCounts, hasUnseenFailure, isBusy, isExcludedCodexThread, needsThreadAttention, transitionKind } from "./threadState";
+import { completionCounts, hasUnseenFailure, isBusy, isExcludedCodexThread, needsThreadAttention, threadAttention, transitionKind } from "./threadState";
+import { forgetQuestionProgress } from "~/components/chat/questionProgress";
 import { errorMessage, toast } from "./toast";
 
-export { hasUnseenFailure, isExcludedCodexThread, needsThreadAttention };
+export { hasUnseenFailure, isExcludedCodexThread, needsThreadAttention, threadAttention };
 
 interface HistoryPage {
   items: Item[];
@@ -478,7 +478,12 @@ function patchOpen(threadId: string, patch: (thread: OpenThread) => Partial<Open
   set({ open: { ...get().open, [threadId]: { ...thread, ...patch(thread) } } });
 }
 
-const ACTIVE_ORDER: Partial<Record<ThreadStatus, number>> = { awaiting_input: 0, error: 1, running: 2 };
+const ACTIVE_ORDER = { input: 0, error: 1, running: 2 };
+
+function activeOrder(thread: ThreadSummary) {
+  const attention = threadAttention(thread);
+  return attention ? ACTIVE_ORDER[attention] : 9;
+}
 
 /** Whether a thread takes side questions right now: a resumable thread whose agent has them. */
 export function canAskSide(state: Pick<State, "threads" | "open" | "agents">, threadId: string) {
@@ -574,6 +579,7 @@ function applyThreadEvent(threadId: string, event: ThreadEvent) {
     case "item_added":
     case "item_updated":
       patchOpen(threadId, (thread) => ({ items: upsertItem(thread.items, event.item) }));
+      if (event.item.type === "request" && event.item.resolution) forgetQuestionProgress(threadId, event.item.requestId);
       if (event.item.type === "tool_call" && event.item.childThreadIds.length > 0) {
         syncMissingChildren(threadId, [event.item]);
       }
@@ -882,7 +888,7 @@ export function isActiveRootThread(
 }
 
 export function compareActive(a: ThreadSummary, b: ThreadSummary) {
-  return (ACTIVE_ORDER[a.status] ?? 9) - (ACTIVE_ORDER[b.status] ?? 9) || b.updatedAt - a.updatedAt;
+  return activeOrder(a) - activeOrder(b) || b.updatedAt - a.updatedAt;
 }
 
 /** Sidebar lists hold root threads only, so child sessions never eat into a page. */
