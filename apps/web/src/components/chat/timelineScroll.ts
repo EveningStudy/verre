@@ -3,6 +3,21 @@
 
 export type FollowMode = "following" | "released";
 
+export function shouldAutoLoadOlder(
+  mode: FollowMode,
+  scroller: Pick<HTMLElement, "scrollTop" | "scrollHeight" | "clientHeight">,
+  upwardUntil: number,
+  downwardUntil: number,
+  now: number,
+  loadAhead: number,
+  bottomSlack: number,
+): boolean {
+  if (mode === "following" || downwardUntil > upwardUntil) return false;
+  const distanceFromBottom = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+  if (distanceFromBottom < bottomSlack && now > upwardUntil) return false;
+  return scroller.scrollTop <= Math.max(loadAhead, scroller.clientHeight);
+}
+
 export interface VisibleAnchor {
   readonly itemId: string;
   readonly offset: number;
