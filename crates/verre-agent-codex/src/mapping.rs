@@ -8,7 +8,7 @@ use verre_agent_api::{codex_internal_source, ItemDraft, Result, SessionRecord, T
 use verre_proto::{
     ContentBlock, ItemKind, MentionKind, MentionTarget, NoticeLevel, PlanEntry, PlanStatus,
     RateLimit, StopReason, ThreadSource, TokenUsage, ToolCall, ToolContent, ToolKind, ToolLocation,
-    ToolStatus,
+    ToolStatus, TurnRun,
 };
 
 use crate::bad_request;
@@ -697,6 +697,7 @@ pub(crate) fn turn_end(turn: &Value, usage: Option<TokenUsage>) -> Option<ItemDr
             stop_reason,
             usage,
             duration_ms: turn["durationMs"].as_u64(),
+            run: TurnRun::default(),
         },
     })
 }

@@ -27,23 +27,25 @@ import {
   XIcon,
 } from "lucide-react";
 import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Item, ItemOf, ToolKind } from "~/api/types";
+import type { ConfigOption, Item, ItemOf, ToolKind } from "~/api/types";
 import { htmlLangTag, type Translate, useLang, useT } from "~/i18n";
-import { clockTime, formatDuration, formatTokens } from "~/lib/format";
+import { clockTime, formatDuration, formatTokens, startTime } from "~/lib/format";
 import { cn, copyText } from "~/lib/utils";
 import { actions, useStore } from "~/state/store";
 import { AgentIcon } from "../AgentIcon";
 import { Button } from "../ui/button";
-import { Tip } from "../ui/overlay";
+import { Popover, PopoverPopup, PopoverTrigger, Tip } from "../ui/overlay";
 import { Kbd, Spinner } from "../ui/primitives";
 import { ChildOutcome, exitCodeOf } from "./ChildOutcome";
 import { Markdown } from "./Markdown";
+import { recordedLabel } from "./optionChoices";
 import { QuestionCard, useQuestionTitle } from "./QuestionCard";
 import { useUnobservedBefore } from "./threadContext";
 import { useFindReveal } from "./threadFind";
 import { DiffBlock, JsonBlock, TerminalBlock, TextBlock, diffStats } from "./ToolDetails";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import { subagentActivity, subagentItems } from "./subagent";
+import type { TurnMeta } from "./turnMeta";
 
 const toolIcons: Record<ToolKind, typeof WrenchIcon> = {
   read: FileTextIcon,
@@ -637,18 +639,23 @@ export const AnswerFooter = memo(function AnswerFooter({ answerText }: { answerT
 
 export const TurnEnd = memo(function TurnEnd({
   item,
+  turn,
+  options,
   answerText,
   isLast,
   onFork,
   forkLabel,
 }: {
   item: ItemOf<"turn_end">;
+  turn?: TurnMeta;
+  options?: ConfigOption[];
   answerText?: string;
   isLast?: boolean;
   onFork?: () => void;
   forkLabel?: string;
 }) {
   const t = useT();
+  const lang = useLang();
   const forkText = forkLabel ?? t("item.forkFromHere");
   const stopLabel = item.stopReason !== "end_turn" ? t(`item.stop.${item.stopReason}`) : null;
   const duration = item.durationMs != null ? t("item.turnEnd", { duration: formatDuration(item.durationMs) }) : null;
@@ -656,10 +663,21 @@ export const TurnEnd = memo(function TurnEnd({
     item.usage && (item.usage.input != null || item.usage.output != null)
       ? t("item.turnTokens", { input: formatTokens(item.usage.input), output: formatTokens(item.usage.output) })
       : null;
+  const { model, effort, thinkingMs } = item.run ?? {};
+  const setup = [
+    model && recordedLabel(options?.find((option) => option.category === "model"), model),
+    effort && recordedLabel(options?.find((option) => option.category === "thought_level"), effort),
+  ].filter(Boolean).join(" · ");
+  const started = turn?.startedAt != null ? t("item.turnStarted", { time: startTime(turn.startedAt, htmlLangTag(lang)) }) : null;
+  const details = [
+    [started, duration && t("item.turnTook", { duration })].filter(Boolean).join(" · "),
+    thinkingMs ? t("item.turnThinking", { duration: formatDuration(Math.max(1000, thinkingMs)) }) : "",
+    tokens ?? "",
+  ].filter(Boolean);
   const hasCopy = !!answerText?.trim();
-  if (!stopLabel && !duration && !tokens && !hasCopy && !onFork) return null;
+  if (!stopLabel && !setup && !duration && !tokens && !hasCopy && !onFork) return null;
 
-  const meta = duration ?? tokens;
+  const meta = [turn?.changed ? setup : "", duration ?? tokens ?? ""].filter(Boolean).join(" · ") || setup;
   return (
     <div className="group/turn-footer flex items-center gap-2 px-0.5 pt-0.5 text-[11px] tabular-nums text-muted-foreground/75">
       {stopLabel ? (
@@ -685,13 +703,20 @@ export const TurnEnd = memo(function TurnEnd({
         </div>
       ) : null}
       {meta ? (
-        duration && tokens ? (
-          <Tip label={tokens}>
-            <span className="cursor-default select-none">{duration}</span>
-          </Tip>
-        ) : (
-          <span className="select-none">{meta}</span>
-        )
+        <Popover>
+          <PopoverTrigger
+            openOnHover
+            delay={200}
+            aria-label={`${t("item.turnDetails")}: ${meta}`}
+            className="cursor-pointer select-none rounded-sm outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-popup-open:text-foreground pointer-coarse:-my-2 pointer-coarse:py-2"
+          >
+            {meta}
+          </PopoverTrigger>
+          <PopoverPopup side="top" className="gap-0.5 px-3 py-2 text-xs tabular-nums text-muted-foreground">
+            {setup ? <span className="font-medium text-foreground">{setup}</span> : null}
+            {details.map((line) => <span key={line}>{line}</span>)}
+          </PopoverPopup>
+        </Popover>
       ) : null}
     </div>
   );

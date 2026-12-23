@@ -9,7 +9,7 @@ use serde_json::Value;
 use verre_agent_api::{AgentError, ItemDraft, Result, SessionPage, SessionRecord, Transcript};
 use verre_proto::{
     rpc::ErrorCode, ContentBlock, ItemKind, StopReason, ThreadSource, TokenUsage, ToolContent,
-    ToolStatus,
+    ToolStatus, TurnRun,
 };
 use verre_store_sqlite::open_readonly;
 
@@ -169,6 +169,8 @@ fn read_session(db: &Connection, id: &str) -> rusqlite::Result<Option<Transcript
             Some("assistant") => {
                 if let Some(turn) = &mut turn {
                     turn.observe_usage(metadata);
+                    turn.model =
+                        mapping::string(metadata, "generation_model").or(turn.model.take());
                 }
                 if let Some(text) = text(&message["thinking"]["thinking"]) {
                     transcript.items.push(draft(
@@ -276,15 +278,21 @@ fn read_session(db: &Connection, id: &str) -> rusqlite::Result<Option<Transcript
                 .zip(finished.started_at)
                 .and_then(|(end, start)| end.checked_sub(start))
                 .and_then(|duration| u64::try_from(duration).ok());
-            transcript.items.push(ItemDraft::turn_end(
-                &finished.id,
-                reason,
-                ts,
-                duration,
-                finished
-                    .usage
-                    .filter(|usage| *usage != TokenUsage::default()),
-            ));
+            transcript.items.push(
+                ItemDraft::turn_end(
+                    &finished.id,
+                    reason,
+                    ts,
+                    duration,
+                    finished
+                        .usage
+                        .filter(|usage| *usage != TokenUsage::default()),
+                )
+                .with_run(TurnRun {
+                    model: finished.model,
+                    ..TurnRun::default()
+                }),
+            );
         }
     }
     Ok(Some(transcript))
@@ -296,6 +304,7 @@ struct Turn {
     started_at: Option<i64>,
     requests: HashSet<String>,
     usage: Option<TokenUsage>,
+    model: Option<String>,
 }
 
 impl Turn {

@@ -1,7 +1,7 @@
 import { ArrowDownIcon, LayersIcon } from "lucide-react";
 import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ThreadTurn } from "~/api/bindings/ThreadTurn";
-import type { ContentBlock, Item, ItemOf, RewindFilesResult } from "~/api/types";
+import type { ConfigOption, ContentBlock, Item, ItemOf, RewindFilesResult } from "~/api/types";
 import { type MessageKey, type Translate, useT } from "~/i18n";
 import { formatDuration, samePath } from "~/lib/format";
 import { cn } from "~/lib/utils";
@@ -49,6 +49,7 @@ import {
 } from "./TurnRail";
 import { WorkLogRow } from "./WorkLog";
 import { subagentItems } from "./subagent";
+import { type TurnMeta, turnMeta } from "./turnMeta";
 
 /** The window counts rendered rows, not items: a long run of tool calls folds into one row. */
 const INITIAL_ROWS = 60;
@@ -308,6 +309,8 @@ function ItemView({
   item,
   threadId,
   answerText,
+  turn,
+  options,
   isLastTurn,
   onFork,
   forkLabel,
@@ -318,6 +321,8 @@ function ItemView({
   item: Item;
   threadId: string;
   answerText?: string;
+  turn?: TurnMeta;
+  options?: ConfigOption[];
   isLastTurn?: boolean;
   onFork?: () => void;
   forkLabel?: string;
@@ -341,7 +346,7 @@ function ItemView({
     case "notice":
       return <NoticeRow item={item} />;
     case "turn_end":
-      return <TurnEnd item={item} answerText={answerText} isLast={isLastTurn} onFork={onFork} forkLabel={forkLabel} />;
+      return <TurnEnd item={item} turn={turn} options={options} answerText={answerText} isLast={isLastTurn} onFork={onFork} forkLabel={forkLabel} />;
   }
 }
 
@@ -553,6 +558,8 @@ function TimelineRows({ rows, model, items, threadId, isPrimary }: { rows: Segme
   );
   const observed = useStore((s) => !!(s.threads[threadId] ?? s.open[threadId]?.summary)?.live) || running;
   const { answers, lastTurnEndId } = model;
+  const turns = useMemo(() => turnMeta(items), [items]);
+  const options = useStore((s) => s.open[threadId]?.options);
   const segments = rows;
 
   const forkFor = (item: Item, isLastTurn: boolean): { onFork?: () => void; forkLabel?: string } => {
@@ -635,6 +642,8 @@ function TimelineRows({ rows, model, items, threadId, isPrimary }: { rows: Segme
                 item={item}
                 threadId={threadId}
                 answerText={item.type === "turn_end" ? answers.ends.get(item.id) : undefined}
+                turn={turns.get(item.id)}
+                options={item.type === "turn_end" ? options : undefined}
                 isLastTurn={isLastTurn}
                 onFork={fork.onFork}
                 forkLabel={fork.forkLabel}

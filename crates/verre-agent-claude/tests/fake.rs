@@ -294,7 +294,11 @@ async fn test() {
                     stop_reason: StopReason::EndTurn,
                     duration_ms: Some(123),
                     usage: Some(usage),
+                    run,
                 } => {
+                    assert_eq!(run.model.as_deref(), Some("claude-opus-5-6"));
+                    assert_eq!(run.effort.as_deref(), Some("high"));
+                    assert_eq!(run.thinking_ms, Some(80));
                     assert_eq!(usage.input, Some(7));
                     assert_eq!(item.turn_id.as_deref(), Some(ASSISTANT_ID));
                     assert_eq!(item.id, format!("turn:{ASSISTANT_ID}"));
@@ -447,8 +451,9 @@ async fn test() {
         .map(|entry| serde_json::from_str(&entry.text).unwrap())
         .collect();
     assert_eq!(sent[0]["request"], json!({"subtype":"initialize"}));
+    assert_eq!(sent[1]["request"], json!({"subtype":"get_settings"}));
     assert_eq!(
-        sent[1]["message"],
+        sent[2]["message"],
         json!({"role":"user","content":[{"type":"text","text":PROMPT}]})
     );
     assert!(!agent.has_native_name(session.native_id()).await.unwrap());
@@ -1205,6 +1210,7 @@ fn fake(args: &[String]) {
                         }),
                         _ => json!({
                             "effective":{"fastMode":true},
+                            "applied":{"model":"claude-opus-5-6","effort":"high"},
                             "sources":[
                                 {"source":"userSettings","settings":{"fastMode":true}}
                             ]
@@ -1561,9 +1567,10 @@ fn assistant(id: &str, parent: Option<&str>, block: Value) {
     } else {
         "message"
     };
+    let thinking = (block["type"] == "thinking").then_some(40);
     emit(
-        json!({"type":"assistant","uuid":id,"parent_tool_use_id":parent,
-        "message":{"id":message_id,"content":[block]}}),
+        json!({"type":"assistant","uuid":id,"parent_tool_use_id":parent,"thinking_duration_ms":thinking,
+        "message":{"id":message_id,"model":"claude-opus-5-6","content":[block]}}),
     );
 }
 

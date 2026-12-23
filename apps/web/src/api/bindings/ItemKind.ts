@@ -6,10 +6,11 @@ import type { PlanEntry } from "./PlanEntry";
 import type { StopReason } from "./StopReason";
 import type { TokenUsage } from "./TokenUsage";
 import type { ToolCall } from "./ToolCall";
+import type { TurnRun } from "./TurnRun";
 import type { JsonValue } from "./serde_json/JsonValue";
 
 export type ItemKind = { "type": "user_message", content: Array<ContentBlock>, } | { "type": "agent_message", 
 /**
  * Markdown.
  */
-text: string, streaming: boolean, } | { "type": "reasoning", text: string, streaming: boolean, } | { "type": "tool_call" } & ToolCall | { "type": "plan", entries: Array<PlanEntry>, } | { "type": "request" } & InteractionRequest | { "type": "notice", level: NoticeLevel, text: string, detail: JsonValue | null, } | { "type": "turn_end", stopReason: StopReason, usage: TokenUsage | null, durationMs: number | null, };
+text: string, streaming: boolean, } | { "type": "reasoning", text: string, streaming: boolean, } | { "type": "tool_call" } & ToolCall | { "type": "plan", entries: Array<PlanEntry>, } | { "type": "request" } & InteractionRequest | { "type": "notice", level: NoticeLevel, text: string, detail: JsonValue | null, } | { "type": "turn_end", stopReason: StopReason, usage: TokenUsage | null, durationMs: number | null, run?: TurnRun, };

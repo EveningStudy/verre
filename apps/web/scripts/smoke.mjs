@@ -435,7 +435,7 @@ try {
   assert.equal(await evaluate("window.completionNotifications"), 1, "cancelling the queued turn cannot send a completion notification");
   await click('button[aria-label="Copy response"]');
   await waitFor(async () => (await evaluate("navigator.clipboard.readText()")) === "Fake stream", "copied response");
-  const duration = await visiblePoint(".group\\/turn-footer span", "4s");
+  const duration = await visiblePoint(".group\\/turn-footer button", "4s");
   await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...duration });
   await textOnScreen("12 in · 7 out");
   await sendPrompt("Show a reviewable failure");

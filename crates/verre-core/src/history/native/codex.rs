@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Row};
 use serde_json::json;
 use verre_agent_api::{codex_internal_source, codex_web_source, ItemDraft, Transcript};
 use verre_proto::{
-    ContentBlock, ItemKind, StopReason, ThreadUsage, TokenUsage, ToolContent, ToolStatus,
+    ContentBlock, ItemKind, StopReason, ThreadUsage, TokenUsage, ToolContent, ToolStatus, TurnRun,
 };
 use verre_store_antigravity::sqlite::open_readonly;
 
@@ -617,6 +617,7 @@ pub(in crate::history) fn fallback(root: &Path, id: &str) -> Result<Option<Trans
     if let Some(mut transcript) = projection {
         if let Ok(rollout) = read_rollouts(&parts, id, false) {
             transcript.usage = rollout.usage;
+            add_turn_ends(&mut transcript.items, rollout.items);
         }
         return Ok(Some(transcript));
     }
@@ -637,6 +638,7 @@ pub(in crate::history) fn fallback(root: &Path, id: &str) -> Result<Option<Trans
                 {
                     Ok(mut projected) if !projected.items.is_empty() => {
                         projected.usage = transcript.usage;
+                        add_turn_ends(&mut projected.items, transcript.items);
                         return Ok(Some(projected));
                     }
                     Ok(_) => {}
@@ -690,16 +692,49 @@ fn state_rollout(root: &Path, id: &str) -> Result<Option<PathBuf>> {
     Ok(path.filter(|path| path.is_file() && rollout_id(path) == Some(id)))
 }
 
+/// The projection keeps no turn ends among its items, so they come from the rollout.
+fn add_turn_ends(items: &mut Vec<ItemDraft>, ends: Vec<ItemDraft>) {
+    let mut ends: HashMap<_, _> = ends
+        .into_iter()
+        .filter_map(|end| Some((end.turn_id.clone()?, end)))
+        .collect();
+    let mut last = HashMap::new();
+    for (index, item) in items.iter().enumerate() {
+        if let Some(turn) = &item.turn_id {
+            last.insert(turn.clone(), index);
+        }
+    }
+    *items = std::mem::take(items)
+        .into_iter()
+        .enumerate()
+        .flat_map(|(index, item)| {
+            let end = item
+                .turn_id
+                .as_ref()
+                .filter(|turn| last[*turn] == index)
+                .and_then(|turn| ends.remove(turn));
+            std::iter::once(item).chain(end)
+        })
+        .collect();
+}
+
+/// Without `include_items` only the usage and the turn ends are read.
 fn read_rollouts(parts: &[PathBuf], id: &str, include_items: bool) -> Result<Transcript> {
     static TOKEN_COUNT: LazyLock<Finder<'static>> =
         LazyLock::new(|| Finder::new(b"\"token_count\""));
     static EVENT_MSG: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(b"\"event_msg\""));
+    static TURN_CONTEXT: LazyLock<Finder<'static>> =
+        LazyLock::new(|| Finder::new(b"\"turn_context\""));
+    static TURN_EDGE: LazyLock<[Finder<'static>; 3]> = LazyLock::new(|| {
+        ["\"task_started\"", "\"task_complete\"", "\"turn_aborted\""].map(Finder::new)
+    });
     static EXEC_CMD: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(b"\"exec_command_"));
 
     let mut items: Vec<ItemDraft> = Vec::new();
     let mut positions = HashMap::new();
     let mut usage = ThreadUsage::default();
     let mut turn_usage = None;
+    let mut run = TurnRun::default();
     for path in parts {
         let part = path
             .file_name()
@@ -707,10 +742,16 @@ fn read_rollouts(parts: &[PathBuf], id: &str, include_items: bool) -> Result<Tra
             .unwrap_or_default();
         for (index, line) in raw_lines(path)?.enumerate() {
             if !include_items {
-                if TOKEN_COUNT.find(&line).is_none() {
+                if TOKEN_COUNT.find(&line).is_none()
+                    && TURN_CONTEXT.find(&line).is_none()
+                    && TURN_EDGE.iter().all(|edge| edge.find(&line).is_none())
+                {
                     continue;
                 }
-            } else if EVENT_MSG.find(&line).is_none() && EXEC_CMD.find(&line).is_none() {
+            } else if EVENT_MSG.find(&line).is_none()
+                && EXEC_CMD.find(&line).is_none()
+                && TURN_CONTEXT.find(&line).is_none()
+            {
                 continue;
             }
             let Ok(row) = serde_json::from_slice::<Value>(&line) else {
@@ -724,13 +765,19 @@ fn read_rollouts(parts: &[PathBuf], id: &str, include_items: bool) -> Result<Tra
                 }
                 continue;
             }
-            if !include_items {
+            if row["type"] == "turn_context" {
+                run = TurnRun {
+                    model: string(payload, "model"),
+                    effort: string(payload, "effort"),
+                    thinking_ms: None,
+                };
                 continue;
             }
             let ts = timestamp(&row["timestamp"]);
             let kind = match payload["type"].as_str() {
                 Some("task_started") if row["type"] == "event_msg" => {
                     turn_usage = None;
+                    run = TurnRun::default();
                     continue;
                 }
                 Some("task_complete") if row["type"] == "event_msg" => {
@@ -741,7 +788,8 @@ fn read_rollouts(parts: &[PathBuf], id: &str, include_items: bool) -> Result<Tra
                             ts,
                             payload["duration_ms"].as_u64(),
                             turn_usage.take(),
-                        );
+                        )
+                        .with_run(std::mem::take(&mut run));
                         upsert_rollout_item(&mut items, &mut positions, item);
                     } else {
                         verre_agent_api::drift::report(
@@ -760,11 +808,13 @@ fn read_rollouts(parts: &[PathBuf], id: &str, include_items: bool) -> Result<Tra
                             ts,
                             payload["duration_ms"].as_u64(),
                             turn_usage.take(),
-                        );
+                        )
+                        .with_run(std::mem::take(&mut run));
                         upsert_rollout_item(&mut items, &mut positions, item);
                     }
                     continue;
                 }
+                _ if !include_items => continue,
                 Some("item_started" | "item_completed") if row["type"] == "event_msg" => {
                     if let Some(item) = rollout_item(payload, ts) {
                         upsert_rollout_item(&mut items, &mut positions, item);
@@ -1448,12 +1498,14 @@ mod tests {
 {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":9},"total_token_usage":{"input_tokens":9},"model_context_window":200000}}}
 {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":42,"cached_input_tokens":12,"output_tokens":8,"reasoning_output_tokens":3,"total_tokens":50},"total_token_usage":{"input_tokens":100,"cached_input_tokens":24,"output_tokens":20,"reasoning_output_tokens":6,"total_tokens":120},"model_context_window":828400}}}
 {"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{}}}
+{"type":"turn_context","payload":{"turn_id":"turn","model":"gpt-fixture","effort":"high"}}
+{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn","duration_ms":1500}}
 "#,
         )
         .unwrap();
 
         let transcript = fallback(root.path(), id).unwrap().unwrap();
-        assert_eq!(transcript.items.len(), 1);
+        assert_eq!(transcript.items.len(), 2);
         assert_eq!(
             transcript.usage,
             ThreadUsage {
@@ -1493,8 +1545,28 @@ mod tests {
                 (id, item.to_string()),
             )
             .unwrap();
+        projection
+            .execute(
+                "INSERT INTO thread_items VALUES (?1,2,?2,'next',NULL,0,NULL)",
+                (
+                    id,
+                    json!({"id": "later", "type": "agentMessage", "text": "later"}).to_string(),
+                ),
+            )
+            .unwrap();
         let projected = fallback(root.path(), id).unwrap().unwrap();
-        assert_eq!(projected.items[0].id, "projected");
+        let ids: Vec<_> = projected
+            .items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(ids, ["projected", "turn:end", "later"]);
+        assert_eq!(projected.items[1].kind, transcript.items[1].kind);
+        assert!(matches!(
+            &projected.items[1].kind,
+            ItemKind::TurnEnd { duration_ms: Some(1500), run, .. }
+                if run.model.as_deref() == Some("gpt-fixture")
+        ));
         assert_eq!(projected.usage, transcript.usage);
     }
 
@@ -1539,15 +1611,21 @@ mod tests {
                     output: Some(3),
                     ..
                 }),
-            }
+                run: TurnRun {
+                    model: Some(model),
+                    effort: Some(effort),
+                    thinking_ms: None,
+                },
+            } if model == "gpt-fixture" && effort == "high"
         ));
         assert!(matches!(
             &second.kind,
             ItemKind::TurnEnd {
                 duration_ms: None,
                 usage: None,
+                run,
                 ..
-            }
+            } if *run == TurnRun::default()
         ));
     }
 

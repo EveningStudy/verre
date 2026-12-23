@@ -428,8 +428,17 @@ impl ItemDraft {
                 stop_reason,
                 duration_ms,
                 usage,
+                run: verre_proto::TurnRun::default(),
             },
         }
+    }
+
+    #[must_use]
+    pub fn with_run(mut self, turn_run: verre_proto::TurnRun) -> Self {
+        if let ItemKind::TurnEnd { run, .. } = &mut self.kind {
+            *run = turn_run;
+        }
+        self
     }
 }
 

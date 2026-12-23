@@ -1044,7 +1044,7 @@ async fn devin_history_replay() {
             Some(4),
             json!({"role":"assistant","content":"saved response","metadata":{
                 "created_at":"2026-11-25T12:00:03Z",
-                "finish_reason":"stop", "request_id":"request",
+                "finish_reason":"stop", "request_id":"request", "generation_model":"swe-fixture",
                 "metrics":{"input_tokens":42,"output_tokens":7}
             }}),
         ),
@@ -1122,7 +1122,9 @@ async fn devin_history_replay() {
                 stop_reason: StopReason::EndTurn,
                 duration_ms: Some(3000),
                 usage: Some(usage),
+                run,
             } if usage.input == Some(42) && usage.output == Some(7)
+                && run.model.as_deref() == Some("swe-fixture")
         ));
     }
     assert!(offline.wire_log().await.is_none());
@@ -1165,6 +1167,7 @@ async fn acp_replay_boundaries() {
             stop_reason: StopReason::EndTurn,
             duration_ms: None,
             usage: None,
+            ..
         }
     ));
     agent.shutdown().await;
@@ -1217,6 +1220,7 @@ async fn kiro_native_history_metadata() {
             stop_reason: StopReason::EndTurn,
             duration_ms: Some(4242),
             usage: None,
+            ..
         }
     ));
     write_log(&events[..3]);

@@ -826,7 +826,9 @@ fn trim_start(bytes: &[u8]) -> &[u8] {
 mod tests {
     use super::*;
     use serde_json::json;
-    use verre_proto::{ItemKind, NoticeLevel, StopReason, ToolCall, ToolContent, ToolStatus};
+    use verre_proto::{
+        ItemKind, NoticeLevel, StopReason, ToolCall, ToolContent, ToolStatus, TurnRun,
+    };
 
     fn read_fixture(rows: &str) -> Transcript {
         let root = tempfile::tempdir().unwrap();
@@ -916,9 +918,48 @@ mod tests {
                     stop_reason: StopReason::EndTurn,
                     usage: None,
                     duration_ms: None,
+                    run: TurnRun::default(),
                 }
             );
         }
+    }
+
+    #[test]
+    fn a_turn_tells_what_it_ran_with() {
+        let transcript = read_fixture(
+            r#"{"type":"user","uuid":"one","timestamp":"2026-11-23T00:00:00.000Z","message":{"content":"First"}}
+{"type":"assistant","uuid":"one-a","timestamp":"2026-11-23T00:00:03.000Z","effort":"high","thinkingDurationMs":1200,"message":{"id":"m1","model":"claude-opus-5-6","content":[{"type":"thinking","thinking":"Hm"}]}}
+{"type":"assistant","uuid":"side","isSidechain":true,"effort":"low","thinkingDurationMs":9000,"message":{"id":"m2","model":"claude-haiku-5-5","content":[{"type":"text","text":"Aside"}]}}
+{"type":"assistant","uuid":"one-b","timestamp":"2026-11-23T00:00:05.000Z","effort":"high","thinkingDurationMs":300,"message":{"id":"m3","model":"claude-opus-5-6","content":[{"type":"text","text":"Done"}]}}
+{"type":"user","uuid":"two","timestamp":"2026-11-23T00:01:00.000Z","message":{"content":"Second"}}
+{"type":"assistant","uuid":"two-a","timestamp":"2026-11-23T00:01:02.000Z","message":{"id":"m4","model":"claude-sonnet-5-6","content":[{"type":"text","text":"Started"}]}}
+{"type":"user","timestamp":"2026-11-23T01:00:00.000Z","message":{"content":"<task-notification><task-id>t</task-id><status>completed</status><summary>Done</summary></task-notification>"}}
+{"type":"assistant","uuid":"two-b","timestamp":"2026-11-23T01:00:04.000Z","message":{"id":"m5","model":"<synthetic>","content":[{"type":"text","text":"Finished"}]}}
+"#,
+        );
+        let ends: Vec<_> = transcript
+            .items
+            .into_iter()
+            .filter_map(|item| match item.kind {
+                ItemKind::TurnEnd {
+                    duration_ms, run, ..
+                } => Some((duration_ms, run)),
+                _ => None,
+            })
+            .collect();
+        let run = |model: &str, effort: Option<&str>, thinking_ms| TurnRun {
+            model: Some(model.into()),
+            effort: effort.map(Into::into),
+            thinking_ms,
+        };
+        assert_eq!(
+            ends,
+            [
+                (Some(5000), run("claude-opus-5-6", Some("high"), Some(1500))),
+                // The hour before a background task woke Claude again is not working time.
+                (None, run("claude-sonnet-5-6", None, None)),
+            ]
+        );
     }
 
     fn user(id: &str, parent: Option<&str>, text: &str) -> Value {

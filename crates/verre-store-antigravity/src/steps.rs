@@ -790,6 +790,7 @@ mod tests {
                 stop_reason: StopReason::EndTurn,
                 duration_ms: Some(3_000),
                 usage: None,
+                ..
             }
         ));
     }

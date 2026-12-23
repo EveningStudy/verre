@@ -300,7 +300,7 @@ export class MockTransport implements Transport {
     this.updateSummary(thread, { status: "running", live: true, preview: prompt.slice(0, 80) });
 
     const finish = (stopReason: ItemOf<"turn_end">["stopReason"]) => {
-      this.addItem(thread, { ...this.base(thread, turnId), type: "turn_end", stopReason, durationMs: Date.now() - started, usage: LIVE_USAGE });
+      this.addItem(thread, { ...this.base(thread, turnId), type: "turn_end", stopReason, durationMs: Date.now() - started, usage: LIVE_USAGE, run: { model: "claude-opus-5-6", effort: "high", thinkingMs: 1200 } });
       thread.usage = { ...thread.usage, lastTurn: LIVE_USAGE };
       this.threadEvent(thread.summary.id, { type: "usage", usage: thread.usage });
       this.updateSummary(thread, { status: "idle" });
@@ -636,7 +636,7 @@ export class MockTransport implements Transport {
       if (call) this.updateItem(thread, { ...call, status: "completed" });
     }
     this.addItem(thread, { ...this.base(thread, turnId), type: "agent_message", text: reply, streaming: false });
-    this.addItem(thread, { ...this.base(thread, turnId), type: "turn_end", stopReason: "end_turn", usage: null, durationMs: 4200 });
+    this.addItem(thread, { ...this.base(thread, turnId), type: "turn_end", stopReason: "end_turn", usage: null, durationMs: 4200, run: { model: null, effort: null, thinkingMs: null } });
     this.updateSummary(thread, { status: "idle", openQuestion: false });
     this.emit({ event: "thread.completed", data: { thread: thread.summary } });
     return {};

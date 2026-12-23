@@ -18,7 +18,8 @@ import { addAttachment, AttachmentError, IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_MESSA
 import { toast } from "~/state/toast";
 import { Menu, MenuItem, MenuItemHint, MenuPopup, MenuTrigger, Popover, PopoverPopup, PopoverTrigger, Tip } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
-import { OptionPicker, composerControlClass, isDangerChoice } from "./OptionPicker";
+import { OptionPicker, composerControlClass } from "./OptionPicker";
+import { isDangerChoice } from "./optionChoices";
 import { RateLimitBadge, type UsageTone, rateLimitSource, usageChipClass, usageValueClass } from "./RateLimits";
 import { type TranscriptSpan, VoiceButton } from "./VoiceButton";
 import { useComposerFit } from "./composerFit";

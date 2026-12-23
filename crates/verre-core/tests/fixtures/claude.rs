@@ -384,6 +384,7 @@ pub fn fake() {
         let request = &row["request"];
         let id = &row["request_id"];
         let response = match request["subtype"].as_str().unwrap() {
+            "get_settings" => json!({}),
             "initialize" => json!({
                 "current_permission_mode":mode,
                 "claude_code_version":"legacy-fixture",

@@ -101,6 +101,8 @@ struct Timeline {
     native_children: HashMap<String, Vec<String>>,
     native_user_ids: HashMap<String, String>,
     confirmed_turn_ends: HashSet<String>,
+    /// The model and effort shown when the running turn began.
+    turn_run: Option<TurnRun>,
     index_dirty: bool,
     /// Set when the agent could not replay the thread's past messages, so the items hold only
     /// what happened since it was opened. The index keeps what it held before and files these
@@ -1162,7 +1164,12 @@ impl Thread {
                 self.turn_confirmed(&core, generation, initial);
                 return true;
             }
-            SessionEvent::Item(draft) => {
+            SessionEvent::Item(mut draft) => {
+                if let ItemKind::TurnEnd { run, .. } = &mut draft.kind {
+                    if let Some(shown) = state.turn_run.take() {
+                        run.fill(&shown);
+                    }
+                }
                 state.session_items = true;
                 if let ItemKind::UserMessage { content } = &draft.kind {
                     if !state.by_id.contains_key(&draft.id) {
@@ -1200,6 +1207,9 @@ impl Thread {
                 None
             }
             SessionEvent::Status(status) => {
+                if status == ThreadStatus::Running && state.turn_run.is_none() {
+                    state.turn_run = Some(shown_run(&state.options));
+                }
                 state.status = status;
                 None
             }
@@ -1247,6 +1257,7 @@ impl Thread {
                     state.active() || !state.pending.is_empty() || !state.queue.is_empty();
                 let shutting_down = core.is_shutting_down();
                 closed_session = state.session.take();
+                state.turn_run = None;
                 state.summary.live = false;
                 state.generation += 1;
                 if !state.queue.is_empty() {
@@ -1548,6 +1559,9 @@ impl Thread {
             let mut state = self.state.lock().unwrap();
             state.last_activity = Instant::now();
             let was_active = state.active();
+            if !was_active {
+                state.turn_run = Some(shown_run(&state.options));
+            }
             state.status = ThreadStatus::Running;
             state.update_status();
             state.changed(core);
@@ -2407,6 +2421,21 @@ fn raw_prefix_len(entries: &[RawEntry]) -> usize {
     prefix
 }
 
+fn shown_run(options: &[ConfigOption]) -> TurnRun {
+    let shown = |category| {
+        options
+            .iter()
+            .find(|option| option.category == category)
+            .map(|option| option.current_value.clone())
+            .filter(|value| !value.is_empty() && value != "default")
+    };
+    TurnRun {
+        model: shown(ConfigCategory::Model),
+        effort: shown(ConfigCategory::ThoughtLevel),
+        thinking_ms: None,
+    }
+}
+
 impl Timeline {
     fn confirm_turn_end(&mut self, id: String) -> bool {
         self.by_id.get(&id).is_some_and(|&index| {
@@ -2478,6 +2507,7 @@ impl Timeline {
             native_children: HashMap::new(),
             native_user_ids: HashMap::new(),
             confirmed_turn_ends: HashSet::new(),
+            turn_run: None,
             index_dirty: false,
             history_part: None,
             options_live: false,
@@ -2725,17 +2755,22 @@ impl Timeline {
                 }
                 if let (
                     ItemKind::TurnEnd {
-                        usage, duration_ms, ..
+                        usage,
+                        duration_ms,
+                        run,
+                        ..
                     },
                     ItemKind::TurnEnd {
                         usage: old_usage,
                         duration_ms: old_duration,
+                        run: old_run,
                         ..
                     },
                 ) = (&mut draft.kind, &existing.kind)
                 {
                     *usage = usage.take().or_else(|| old_usage.clone());
                     *duration_ms = duration_ms.or(*old_duration);
+                    run.fill(old_run);
                 }
             }
             self.decorate(&mut draft.kind);
@@ -2932,17 +2967,20 @@ impl Timeline {
                                 usage,
                                 duration_ms,
                                 stop_reason,
+                                run,
                             },
                             ItemKind::TurnEnd {
                                 usage: old_usage,
                                 duration_ms: old_duration,
                                 stop_reason: old_reason,
+                                run: old_run,
                             },
                         ) = (&mut draft.kind, &live.kind)
                         {
                             *usage = usage.take().or_else(|| old_usage.clone());
                             *duration_ms = duration_ms.or(*old_duration);
                             *stop_reason = *old_reason;
+                            run.fill(old_run);
                             if live.turn_id.is_none()
                                 && matches!(old_reason, StopReason::Cancelled | StopReason::Error)
                             {
@@ -4266,6 +4304,53 @@ mod tests {
         async fn shutdown(&self) {}
     }
 
+    #[test]
+    fn a_watched_turn_keeps_the_settings_shown_when_it_began() {
+        let (_root, _core, thread, _) = asking(&[]);
+        let options = |model: &str, effort: &str| {
+            let option = |id: &str, category, value: &str| ConfigOption {
+                id: id.into(),
+                name: id.into(),
+                description: None,
+                category,
+                current_value: value.into(),
+                choices: Vec::new(),
+            };
+            SessionEvent::Options(vec![
+                option("model", ConfigCategory::Model, model),
+                option("effort", ConfigCategory::ThoughtLevel, effort),
+            ])
+        };
+        let turn = |id: &str, model: Option<&str>| {
+            thread.handle(0, SessionEvent::Status(ThreadStatus::Running));
+            thread.handle(0, options("later", "low"));
+            thread.handle(
+                0,
+                SessionEvent::Item(
+                    ItemDraft::turn_end(id, StopReason::EndTurn, None, None, None).with_run(
+                        TurnRun {
+                            model: model.map(Into::into),
+                            ..TurnRun::default()
+                        },
+                    ),
+                ),
+            );
+            thread.handle(0, SessionEvent::Status(ThreadStatus::Idle));
+            let state = thread.state.lock().unwrap();
+            let ItemKind::TurnEnd { run, .. } = &state.items.last().unwrap().kind else {
+                panic!("expected the end of the turn");
+            };
+            (run.model.clone(), run.effort.clone())
+        };
+        turn("t0", None);
+        thread.handle(0, options("first", "high"));
+        let some = |value: &str| Some(value.to_owned());
+        assert_eq!(turn("t1", None), (some("first"), some("high")));
+        // What the agent reports itself wins, and "default" names nothing.
+        thread.handle(0, options("first", "default"));
+        assert_eq!(turn("t2", Some("native")), (some("native"), None));
+    }
+
     /// A running thread whose agent asked `ids` without waiting, each a request with two questions.
     fn asking(ids: &[&str]) -> (tempfile::TempDir, Arc<Core>, Arc<Thread>, Arc<Asker>) {
         let root = tempfile::tempdir().unwrap();
@@ -4961,6 +5046,7 @@ mod tests {
                 stop_reason: StopReason::EndTurn,
                 usage: None,
                 duration_ms: Some(100),
+                run: TurnRun::default(),
             },
         });
 
@@ -5277,6 +5363,7 @@ mod tests {
                 stop_reason: StopReason::Cancelled,
                 usage: None,
                 duration_ms: Some(30),
+                run: TurnRun::default(),
             },
         });
         cancelled.merge_history(vec![

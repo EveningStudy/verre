@@ -467,6 +467,7 @@ impl FakeSession {
                 stop_reason,
                 usage: None,
                 duration_ms: None,
+                run: verre_proto::TurnRun::default(),
             },
         );
     }
@@ -545,6 +546,7 @@ impl Session for FakeSession {
                     ..Default::default()
                 }),
                 duration_ms: Some(4_000),
+                run: verre_proto::TurnRun::default(),
             },
         );
         for _ in 0..2 {

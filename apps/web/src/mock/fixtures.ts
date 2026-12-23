@@ -373,8 +373,8 @@ class Builder {
     return this;
   }
 
-  end(durationMs: number, tokens: TokenUsage | null, stopReason: ItemOf<"turn_end">["stopReason"] = "end_turn") {
-    this.items.push({ ...this.base(500), type: "turn_end", stopReason, usage: tokens, durationMs });
+  end(durationMs: number, tokens: TokenUsage | null, stopReason: ItemOf<"turn_end">["stopReason"] = "end_turn", run: ItemOf<"turn_end">["run"] = MOCK_RUN) {
+    this.items.push({ ...this.base(500), type: "turn_end", stopReason, usage: tokens, durationMs, run });
     return this;
   }
 
@@ -382,6 +382,8 @@ class Builder {
     return this.ts;
   }
 }
+
+const MOCK_RUN = { model: "claude-opus-5-6", effort: "high", thinkingMs: 14_000 };
 
 const RAW_LOG_PANEL_DIFF = `@@ -1,9 +1,14 @@
  import { useThreadStore } from "~/state/store";
@@ -561,7 +563,7 @@ function mainThread(): MockThread {
     })
     .notice("warning", "Codex compacted the conversation to stay within the context window.")
     .agent("All 23 `verre-core` tests pass, including `raw::tests::rotates_at_size_cap`. Nothing else changed.")
-    .end(41_000, usage(61_904, 812));
+    .end(41_000, usage(61_904, 812), "end_turn", { model: "claude-sonnet-5-6", effort: "medium", thinkingMs: null });
 
   return {
     summary: {

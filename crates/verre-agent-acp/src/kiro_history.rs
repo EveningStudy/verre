@@ -7,7 +7,7 @@ use std::{
 
 use serde_json::Value;
 use verre_agent_api::{ItemDraft, SessionRecord, Transcript};
-use verre_proto::{ContentBlock, ItemKind, StopReason};
+use verre_proto::{ContentBlock, ItemKind, StopReason, TurnRun};
 
 use crate::{mapping, SpawnSpec};
 
@@ -281,6 +281,7 @@ fn reconcile_turns(transcript: &mut Transcript, turns: &[NativeTurn], native_for
                             stop_reason: reason,
                             duration_ms: duration,
                             usage: None,
+                            run: TurnRun::default(),
                         },
                     }),
                 }

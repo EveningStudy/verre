@@ -35,6 +35,15 @@ export function clockTime(ts: number | null | undefined, withMs = false, locale?
   });
 }
 
+/** The time of day, with the date unless it is today. */
+export function startTime(ts: number, locale?: string, now = new Date()) {
+  const date = new Date(ts);
+  const time = { hour: "2-digit", minute: "2-digit", hour12: false } as const;
+  if (date.toDateString() === now.toDateString()) return date.toLocaleTimeString(activeLocale(locale), time);
+  const year = date.getFullYear() === now.getFullYear() ? {} : ({ year: "numeric" } as const);
+  return date.toLocaleString(activeLocale(locale), { month: "short", day: "numeric", ...year, ...time });
+}
+
 export function formatDuration(ms: number | null | undefined) {
   if (ms == null) return "";
   const seconds = Math.round(ms / 1000);

@@ -16,6 +16,7 @@ import {
   PopoverPopup,
   PopoverTrigger,
 } from "../ui/overlay";
+import { type Choice, prepare } from "./optionChoices";
 
 const categoryIcons = {
   model: CpuIcon,
@@ -30,56 +31,6 @@ const SEARCHABLE_AFTER = 12;
 export const composerControlClass =
   "relative inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-(--control-radius) border border-transparent px-2 font-medium text-base text-foreground/80 outline-none transition-colors hover:bg-accent hover:text-foreground data-popup-open:bg-accent data-popup-open:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-64 sm:text-sm [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg]:-mx-0.5 [&_svg:not([class*='text-'])]:text-muted-foreground [&_svg:not([class*='size-'])]:size-4.5 sm:[&_svg:not([class*='size-'])]:size-4";
 
-type Choice = ConfigOption["choices"][number] & { label: string; section: string };
-
-const DANGER_TERMS = [
-  "bypass",
-  "yolo",
-  "danger",
-  "full-access",
-  "full_access",
-  "full access",
-  "unrestricted",
-  "autonomous",
-  "dontask",
-  "dont-ask",
-  "skip-permissions",
-  "skip_permissions",
-  "trust-all",
-  "allow-all",
-  "turbo",
-];
-
-/** Mirrors the core's danger rules so a mode that relaxes safeguards is flagged even when an
- * agent (or an older core) did not mark it. */
-export function isDangerChoice(option: Pick<ConfigOption, "id" | "name" | "category">, choice: ConfigOption["choices"][number]) {
-  if (choice.danger) return true;
-  const key = `${option.id} ${option.name}`.toLowerCase();
-  const governs = option.category === "mode" || /mode|perm|approval|sandbox|autopilot|trust|safety|policy/.test(key);
-  if (!governs) return false;
-  const texts = [choice.value, choice.name].map((text) => text.trim().toLowerCase());
-  if (key.includes("approval") && texts[0] === "never") return true;
-  if (key.includes("autopilot") && texts.some((text) => ["on", "true", "enabled", "always"].includes(text))) return true;
-  return texts.some((text) => DANGER_TERMS.some((term) => text.includes(term)));
-}
-
-/** Some agents report a choice only by its id ("acceptEdits", "xhigh"). Show that id as words; the value is untouched. */
-function readable(choice: ConfigOption["choices"][number]): string {
-  if (choice.name !== choice.value || !/^[A-Za-z][A-Za-z0-9_-]*$/.test(choice.name)) return choice.name;
-  const words = choice.name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").toLowerCase();
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
-/** Agents report choices with their own labels. A shared " · Provider" suffix becomes a group. */
-export function prepare(option: ConfigOption): Choice[] {
-  const suffixed = option.choices.length > 1 && option.choices.every((choice) => / · [^·]+$/.test(choice.name));
-  return option.choices.map((choice) => {
-    const danger = isDangerChoice(option, choice);
-    if (choice.group || !suffixed) return { ...choice, danger, label: readable(choice), section: choice.group ?? "" };
-    const index = choice.name.lastIndexOf(" · ");
-    return { ...choice, danger, label: choice.name.slice(0, index), section: choice.name.slice(index + 3) };
-  });
-}
 
 function sections(choices: Choice[]) {
   const map = new Map<string, Choice[]>();

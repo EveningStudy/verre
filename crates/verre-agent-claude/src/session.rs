@@ -58,6 +58,8 @@ struct State {
     model: String,
     mode: String,
     effort: String,
+    /// The level Claude resolved from its settings, model and environment.
+    applied_effort: Option<String>,
     speed: String,
     /// User-level `settings.json` allows native fast-mode opt-in (before `get_settings` check).
     native_fast_mode_candidate: bool,
@@ -242,6 +244,7 @@ impl ClaudeSession {
                 .unwrap_or_else(|| "default".into()),
             mode: choices.get("mode").cloned().unwrap_or_default(),
             effort: choices.get("effort").cloned().unwrap_or_default(),
+            applied_effort: None,
             speed: choices.get("speed").cloned().unwrap_or_default(),
             native_fast_mode_candidate,
             startup: Some(Startup::new()),
@@ -332,6 +335,11 @@ impl ClaudeSession {
         self.initialize_inner(false).await
     }
 
+    async fn settings(&self) -> Result<Value> {
+        self.control(json!({"subtype":"get_settings"}), Duration::from_secs(15))
+            .await
+    }
+
     async fn wait_for_startup(&self, limit: Duration) -> Result<Value> {
         let started = Instant::now();
         let stalled = async {
@@ -370,19 +378,20 @@ impl ClaudeSession {
             state.commands = slash_commands(&reply["commands"]);
             state.initialize = reply;
             let explicit = (!state.speed.is_empty()).then(|| state.speed.clone());
-            // Query Claude's merged settings when fastMode may be enabled by user/managed settings,
-            // so project/local `fastMode: false` and `fastModePerSessionOptIn: true` are respected.
+            // Fast mode may be enabled by user or managed settings, so it is read from Claude's merged
+            // settings, where project/local `fastMode: false` and `fastModePerSessionOptIn: true` count.
             let check_native = explicit.is_none()
                 && state.initialize["fast_mode_state"] != "on"
                 && state.initialize["fast_mode_disabled_reason"] == "sdk_opt_in_required";
             (explicit, check_native)
         };
-        if check_native_fast {
+        if check_native_fast || apply_native_fast {
             let candidate = self.state.lock().unwrap().native_fast_mode_candidate;
-            let enabled = match self
-                .control(json!({"subtype":"get_settings"}), Duration::from_secs(15))
-                .await
-            {
+            let settings = self.settings().await;
+            let effort = settings.as_ref().ok().and_then(applied_effort);
+            self.state.lock().unwrap().applied_effort = effort;
+            let enabled = match settings {
+                _ if !check_native_fast => false,
                 Ok(settings) => native_fast_mode_enabled_from_settings(&settings),
                 Err(error) if error.message.starts_with("Unsupported control request") => candidate,
                 Err(error) => {
@@ -932,7 +941,16 @@ impl Session for ClaudeSession {
             _ => return Err(bad_request(format!("Unknown Claude option: {option_id}"))),
         };
         self.control(request, Duration::from_secs(15)).await?;
+        let effort = match option_id {
+            // Each model has its own default level.
+            "model" => Some(self.settings().await.ok().as_ref().and_then(applied_effort)),
+            "effort" => Some(Some(value.to_owned())),
+            _ => None,
+        };
         let mut state = self.state.lock().unwrap();
+        if let Some(effort) = effort {
+            state.applied_effort = effort;
+        }
         match option_id {
             "model" => {
                 value.clone_into(&mut state.model);
@@ -1474,6 +1492,10 @@ impl State {
         } else if self.usage.total.is_some() {
             events.push(SessionEvent::Usage(self.usage.clone()));
         }
+        let mut run = self.timeline.take_run();
+        if run.model.is_some() && run.effort.is_none() {
+            run.effort.clone_from(&self.applied_effort);
+        }
         let assistant_uuid = self.timeline.take_last_assistant_uuid();
         let id = string(row, "uuid")
             .or(self.timeline.turn.as_deref())
@@ -1515,6 +1537,7 @@ impl State {
                 stop_reason: reason,
                 usage: usage_this_turn,
                 duration_ms: row["duration_ms"].as_u64(),
+                run,
             },
         );
         turn_end.turn_id = assistant_uuid.or_else(|| self.timeline.turn.clone());
@@ -1728,6 +1751,10 @@ fn supports_context_summary(initialize: &Value) -> bool {
 /// `fastMode: true`, `fastModePerSessionOptIn` is not `true`, and `userSettings` or
 /// `policySettings` explicitly enabled `fastMode: true` (so an untrusted repo cannot opt in,
 /// while any project/local/managed `fastMode: false` still disables it).
+fn applied_effort(settings: &Value) -> Option<String> {
+    string(&settings["applied"], "effort").map(str::to_owned)
+}
+
 fn native_fast_mode_enabled_from_settings(settings: &Value) -> bool {
     let Some(effective) = settings.get("effective").and_then(Value::as_object) else {
         return false;

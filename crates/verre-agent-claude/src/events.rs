@@ -7,7 +7,7 @@ use serde_json::{json, Map, Value};
 use verre_agent_api::{ItemDraft, SessionEvent};
 use verre_proto::{
     ContentBlock, ItemKind, NoticeLevel, StopReason, ToolCall, ToolContent, ToolKind, ToolLocation,
-    ToolStatus,
+    ToolStatus, TurnRun,
 };
 
 use crate::string;
@@ -17,6 +17,9 @@ pub(crate) struct Timeline {
     pub turn: Option<String>,
     last_assistant_uuid: Option<String>,
     last_assistant_ts: Option<i64>,
+    /// When the turn's message was recorded. Unknown once anything else may have woken Claude.
+    started_at: Option<i64>,
+    run: TurnRun,
     historical: bool,
     notice_sequence: usize,
     calls: HashMap<String, Call>,
@@ -79,8 +82,34 @@ impl Timeline {
         self.api_error.take()
     }
 
+    pub fn take_run(&mut self) -> TurnRun {
+        std::mem::take(&mut self.run)
+    }
+
+    fn observe_run(&mut self, row: &Value) {
+        // Claude Code writes some replies itself, as `<synthetic>`.
+        if let Some(model) =
+            string(&row["message"], "model").filter(|model| !model.starts_with('<'))
+        {
+            self.run.model = Some(model.into());
+        }
+        if let Some(effort) = string(row, "effort") {
+            self.run.effort = Some(effort.into());
+        }
+        if let Some(thinking) = ["thinking_duration_ms", "thinkingDurationMs"]
+            .into_iter()
+            .find_map(|key| row[key].as_u64())
+        {
+            self.run.thinking_ms = Some(self.run.thinking_ms.unwrap_or_default() + thinking);
+        }
+    }
+
     pub fn finish_history_turn(&mut self, events: &mut Vec<SessionEvent>) {
         let ts = self.last_assistant_ts;
+        let duration_ms = ts
+            .zip(self.started_at.take())
+            .and_then(|(end, start)| u64::try_from(end.checked_sub(start)?).ok());
+        let run = self.take_run();
         let interrupted = self.take_interrupted();
         let failed = self.take_api_error().is_some();
         let uuid = self
@@ -100,7 +129,8 @@ impl Timeline {
                         StopReason::EndTurn
                     },
                     usage: None,
-                    duration_ms: None,
+                    duration_ms,
+                    run,
                 },
             }));
         }
@@ -171,6 +201,7 @@ impl Timeline {
             }
             if parent.is_none() {
                 self.api_error = None;
+                self.observe_run(row);
             }
             let mut index = row["apiBlockIndex"]
                 .as_u64()
@@ -236,6 +267,7 @@ impl Timeline {
                 self.api_error = None;
             }
             self.turn = Some(id.into());
+            self.started_at = ts;
         }
         self.emit(
             self.draft(id.to_owned(), ts, ItemKind::UserMessage { content }),
@@ -352,6 +384,9 @@ impl Timeline {
         ts: Option<i64>,
         events: &mut Vec<SessionEvent>,
     ) {
+        if parent.is_none() && !matches!(injected, InjectedUser::Interrupted) {
+            self.started_at = None;
+        }
         let (id, level, text, detail) = match injected {
             InjectedUser::Task(body) => {
                 let detail: Map<String, Value> =

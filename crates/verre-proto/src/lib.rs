@@ -675,7 +675,36 @@ pub enum ItemKind {
         usage: Option<TokenUsage>,
         #[ts(type = "number | null")]
         duration_ms: Option<u64>,
+        #[serde(default)]
+        #[ts(as = "Option<TurnRun>", optional)]
+        run: TurnRun,
     },
+}
+
+/// What a turn ran with. The agent's own record decides; for a turn Verre watched without one it is
+/// the setting the agent showed when the turn began. Anything unknown stays empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TurnRun {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Time the agent measured for its reasoning.
+    #[ts(type = "number | null")]
+    pub thinking_ms: Option<u64>,
+}
+
+impl TurnRun {
+    /// Fills what is unknown from `other`.
+    pub fn fill(&mut self, other: &Self) {
+        if self.model.is_none() {
+            self.model.clone_from(&other.model);
+        }
+        if self.effort.is_none() {
+            self.effort.clone_from(&other.effort);
+        }
+        self.thinking_ms = self.thinking_ms.or(other.thinking_ms);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

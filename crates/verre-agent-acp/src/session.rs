@@ -20,7 +20,7 @@ use verre_agent_api::{
 use verre_proto::{
     rpc::ErrorCode, ConfigCategory, ConfigOption, ContentBlock, InteractionRequest, ItemKind,
     NoticeLevel, PermissionOptionKind, PlanEntry, PlanStatus, RequestBody, RequestResolution,
-    SlashCommand, StopReason, ThreadStatus, ThreadUsage, TokenUsage, ToolStatus,
+    SlashCommand, StopReason, ThreadStatus, ThreadUsage, TokenUsage, ToolStatus, TurnRun,
 };
 
 use crate::{
@@ -688,6 +688,7 @@ impl AcpSession {
                     stop_reason: reason,
                     duration_ms,
                     usage,
+                    run: TurnRun::default(),
                 },
             },
             (None, _) => ItemDraft::turn_end(&turn.id, reason, None, duration_ms, usage),
@@ -1681,6 +1682,7 @@ fn replay_turns(
                                 stop_reason: StopReason::EndTurn,
                                 duration_ms: None,
                                 usage: None,
+                                run: TurnRun::default(),
                             },
                         },
                         (false, _) => {
