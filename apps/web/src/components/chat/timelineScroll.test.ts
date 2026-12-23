@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type FollowMode, shouldAutoLoadOlder } from "./timelineScroll";
+import { type FollowMode, shouldAutoLoadOlder, shouldPrefillLatest } from "./timelineScroll";
 
 describe("shouldAutoLoadOlder", () => {
   const now = 1000;
@@ -29,5 +29,20 @@ describe("shouldAutoLoadOlder", () => {
   it("prefetches near the top but not beyond the prefetch distance", () => {
     expect(shouldLoad("released", 200, 3000)).toBe(true);
     expect(shouldLoad("released", 701, 3000, 1200)).toBe(false);
+  });
+});
+
+describe("shouldPrefillLatest", () => {
+  const short = { scrollHeight: 700, clientHeight: 700 };
+
+  it("fills a byte-limited initial page without paging a full folded tail", () => {
+    expect(shouldPrefillLatest(short, 8, 0)).toBe(true);
+    expect(shouldPrefillLatest(short, 199, 1)).toBe(true);
+    expect(shouldPrefillLatest(short, 200, 0)).toBe(false);
+  });
+
+  it("stops when the viewport fills or the bounded prefill budget is used", () => {
+    expect(shouldPrefillLatest({ ...short, scrollHeight: 900 }, 8, 0)).toBe(false);
+    expect(shouldPrefillLatest(short, 8, 3)).toBe(false);
   });
 });

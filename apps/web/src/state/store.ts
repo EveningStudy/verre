@@ -1803,9 +1803,9 @@ export const actions = {
   },
 
   /** Fetches the previous page of items. Drops results if the thread reopened or the reader left history. */
-  async loadOlder(threadId: string, wanted: () => boolean = () => true): Promise<"loaded" | "failed" | "skipped"> {
+  async loadOlder(threadId: string, wanted: () => boolean = () => true, keepLatest = false): Promise<"loaded" | "failed" | "skipped"> {
     const thread = timelineThread(get().open[threadId]);
-    if (!thread || thread.loadingNewer || !thread.hasMore || thread.loadingOlder) return "skipped";
+    if (!thread || thread.loadingNewer || !thread.hasMore || thread.loadingOlder || (keepLatest && thread.history)) return "skipped";
     const before = thread.items[0]?.ordinal ?? Number.MAX_SAFE_INTEGER;
     const generation = generations.get(threadId);
     patchOpen(threadId, () => ({ loadingOlder: true }));
@@ -1823,6 +1823,7 @@ export const actions = {
         const known = new Set(base.map((item) => item.id));
         const items = [...result.items.filter((item) => !known.has(item.id)), ...base];
         if (thread.history || items.length > 1400) {
+          if (keepLatest) return { loadingOlder: false };
           const older = items.slice(0, 1200);
           const lastOlder = older.at(-1);
           if (!lastOlder) return { loadingOlder: false };
