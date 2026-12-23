@@ -117,6 +117,8 @@ export const en = {
   "thread.from": "from {source}",
   "drawer.child": "Child session",
   "drawer.openFull": "Open full",
+  "thread.attach": "Resume session",
+  "thread.attached": "Session resumed.",
   "thread.detach": "Release agent process",
   "thread.detached": "Agent process released. The next message resumes the session.",
   "thread.detachBackgroundTitle": "Background work is still running",

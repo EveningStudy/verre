@@ -27,7 +27,6 @@ import {
   SettingsIcon,
   SquarePenIcon,
   SquareTerminalIcon,
-  UnplugIcon,
   XIcon,
 } from "lucide-react";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -50,7 +49,7 @@ import { FolderBrowser } from "../FolderBrowser";
 import { useNow } from "../hooks";
 import { ProjectMonogram } from "../ProjectMonogram";
 import { RenameDialog } from "../RenameDialog";
-import { ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, ThreadUnreadMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
+import { canAttach, ThreadConnectionMenuItem, ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, ThreadUnreadMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
 import { Button } from "../ui/button";
 import {
   ContextMenu,
@@ -197,12 +196,7 @@ function ThreadMenuItems({ thread }: { thread: ThreadSummary }) {
         <ScrollTextIcon />
         {t("thread.rawLog")}
       </MenuItem>
-      {thread.live ? (
-        <MenuItem onClick={() => void actions.detach(thread.id).then((done) => done && toast.info(t("thread.detached")))}>
-          <UnplugIcon />
-          {t("thread.detach")}
-        </MenuItem>
-      ) : null}
+      <ThreadConnectionMenuItem thread={thread} />
       <ThreadDeleteMenuItem thread={thread} onDelete={remove} />
     </>
   );
@@ -241,6 +235,10 @@ const ThreadRow = memo(function ThreadRow({
       <button
         type="button"
         aria-current={active ? "page" : undefined}
+        onDoubleClick={(event) => {
+          if (parentId || !canAttach(thread) || (event.target as Element).closest('[role="button"]')) return;
+          void actions.attach(thread.id);
+        }}
         onClick={() => {
           if (!parentId) {
             actions.navigate({ view: "thread", threadId: thread.id });

@@ -119,6 +119,8 @@ export const ko: Record<MessageKey, string> = {
   "thread.from": "{source}에서",
   "drawer.child": "하위 세션",
   "drawer.openFull": "전체 화면으로 열기",
+  "thread.attach": "세션 재개",
+  "thread.attached": "세션이 재개되었습니다.",
   "thread.detach": "에이전트 프로세스 해제",
   "thread.detached": "에이전트 프로세스를 해제했습니다. 다음 메시지를 보내면 세션이 다시 시작됩니다.",
   "thread.detachBackgroundTitle": "백그라운드 작업이 실행 중입니다",

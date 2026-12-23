@@ -20,7 +20,6 @@ import {
   ScrollTextIcon,
   SquareArrowOutUpRightIcon,
   SquareTerminalIcon,
-  UnplugIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ContentBlock, ThreadSummary } from "~/api/types";
@@ -38,7 +37,7 @@ import { useEditedFiles } from "../drawer/ChangesPanel";
 import { RightDrawer } from "../RightDrawer";
 import { MobileSidebarButton } from "../Shell";
 import { isQuickChatFolder, isScratchOrTempPath } from "~/lib/quickChats";
-import { ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, ThreadUnreadMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
+import { ThreadConnectionMenuItem, ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, ThreadUnreadMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger, Tip } from "../ui/overlay";
 import { Badge, Spinner } from "../ui/primitives";
@@ -530,13 +529,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
                 {t("open.copyPath")}
               </MenuItem>
             ) : null}
-            <MenuItem
-              disabled={!summary.live}
-              onClick={() => void actions.detach(threadId).then((done) => done && toast.info(t("thread.detached")))}
-            >
-              <UnplugIcon />
-              {t("thread.detach")}
-            </MenuItem>
+            <ThreadConnectionMenuItem thread={summary} />
             <ThreadDeleteMenuItem thread={summary} onDelete={() => setDeleting(true)} />
             {cwd || source ? (
               <>

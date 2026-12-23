@@ -119,6 +119,8 @@ export const ja: Record<MessageKey, string> = {
   "thread.from": "{source} から",
   "drawer.child": "子セッション",
   "drawer.openFull": "全画面で開く",
+  "thread.attach": "セッションを再開",
+  "thread.attached": "セッションを再開しました。",
   "thread.detach": "エージェントプロセスを解放",
   "thread.detached": "エージェントプロセスを解放しました。次のメッセージでセッションを再開します。",
   "thread.detachBackgroundTitle": "バックグラウンド処理が実行中です",

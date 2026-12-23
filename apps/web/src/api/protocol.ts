@@ -122,6 +122,7 @@ export interface Methods {
   "threads.respond": [ThreadRespondParams, Empty];
   "threads.update": [ThreadUpdateParams, ThreadResult];
   "threads.acknowledgeFailure": [ThreadAcknowledgeFailureParams, ThreadResult];
+  "threads.attach": [ThreadIdParams, Empty];
   "threads.detach": [ThreadDetachParams, Empty];
   "threads.deletePreview": [ThreadIdParams, string[]];
   "threads.delete": [ThreadDeleteParams, Empty];

@@ -1,4 +1,4 @@
-import { CircleCheckIcon, CircleDotIcon, CopyIcon, SquareTerminalIcon, Trash2Icon } from "lucide-react";
+import { CircleCheckIcon, CircleDotIcon, CopyIcon, PlugIcon, SquareTerminalIcon, Trash2Icon, UnplugIcon } from "lucide-react";
 import type { ThreadSummary } from "~/api/types";
 import { useT } from "~/i18n";
 import { copyThreadAsMarkdown } from "~/lib/exportThread";
@@ -85,6 +85,29 @@ export function ThreadResumeMenuItem({ thread, cwd }: { thread: ThreadSummary; c
     <MenuItem onClick={() => void copyText(resume).then((ok) => (ok ? toast.success(t("common.copied")) : undefined))}>
       <SquareTerminalIcon />
       {t("thread.copyResume")}
+    </MenuItem>
+  );
+}
+
+export function canAttach(thread: ThreadSummary) {
+  return !thread.live && thread.resumable && !thread.archived;
+}
+
+export function ThreadConnectionMenuItem({ thread }: { thread: ThreadSummary }) {
+  const t = useT();
+  if (thread.live) {
+    return (
+      <MenuItem onClick={() => void actions.detach(thread.id).then((done) => done && toast.info(t("thread.detached")))}>
+        <UnplugIcon />
+        {t("thread.detach")}
+      </MenuItem>
+    );
+  }
+  if (!canAttach(thread)) return null;
+  return (
+    <MenuItem onClick={() => void actions.attach(thread.id)}>
+      <PlugIcon />
+      {t("thread.attach")}
     </MenuItem>
   );
 }

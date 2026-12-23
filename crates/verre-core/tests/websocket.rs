@@ -1129,6 +1129,20 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     assert_eq!(dormant["options"][0]["currentValue"], "updated");
     assert_eq!(dormant["options"], reopened["options"]);
     assert!(fake.shutdowns.load(Ordering::Relaxed) > 0);
+    assert_eq!(dormant["thread"]["live"], false);
+    assert_eq!(fake.attaches.load(Ordering::Relaxed), 0);
+    tokio::join!(
+        first.call("threads.attach", json!({"threadId": id})),
+        second.call("threads.attach", json!({"threadId": id})),
+    );
+    second
+        .until_event(id, |event| event["thread"]["live"] == true)
+        .await;
+    let attached = second.call("threads.open", json!({"threadId": id})).await;
+    assert_eq!(attached["thread"]["live"], true);
+    assert_eq!(attached["items"], dormant["items"]);
+    assert_eq!(attached["options"], dormant["options"]);
+    assert_eq!(fake.attaches.load(Ordering::Relaxed), 1);
     first
         .call(
             "threads.send",
@@ -1239,6 +1253,12 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         )
         .await;
     assert_eq!(next["threads"][0]["id"], "fake:readonly");
+    assert_eq!(
+        first
+            .request("threads.attach", json!({"threadId": "fake:readonly"}))
+            .await["error"]["code"],
+        "not_resumable"
+    );
     assert_eq!(
         first
             .request(
@@ -1379,6 +1399,12 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
             json!({"threadId": "fake:history", "archived": true}),
         )
         .await;
+    assert_eq!(
+        first
+            .request("threads.attach", json!({"threadId": "fake:history"}))
+            .await["error"]["code"],
+        "bad_request"
+    );
     let archived_hit = first
         .call("search.threads", json!({"query": "Renamed"}))
         .await;

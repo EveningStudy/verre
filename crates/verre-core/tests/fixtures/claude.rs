@@ -62,6 +62,13 @@ pub async fn exercise() {
         })
     );
 
+    client.call("threads.attach", thread.clone()).await;
+    let attached = client.call("threads.open", thread.clone()).await;
+    assert_eq!(attached["thread"]["live"], true);
+    assert_eq!(attached["thread"]["status"], "idle");
+    assert_eq!(attached["items"], opened["items"]);
+    client.call("threads.detach", thread.clone()).await;
+
     let checkpoint = json!({"threadId": THREAD_ID, "userMessageId": CHECKPOINT});
     let mut preview = checkpoint.clone();
     preview["dryRun"] = json!(true);
