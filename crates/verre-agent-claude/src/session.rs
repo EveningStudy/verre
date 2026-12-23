@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::{json, Value};
@@ -29,6 +29,12 @@ use crate::{
 
 const DISABLE_CHECKPOINTING: &str = "CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING";
 const ENABLE_CHECKPOINTING: &str = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING";
+const DISABLE_DANGEROUS_RM_TIMEOUT: &str = "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT";
+
+/// Mirrors Claude Code CLI's two-minute countdown for critical-path `rm` safety prompts in
+/// `bypassPermissions` mode so unattended sessions do not stall indefinitely.
+pub(crate) const DANGEROUS_RM_TIMEOUT: Duration = Duration::from_secs(120);
+const DANGEROUS_RM_MAX_TIMEOUTS: u8 = 3;
 
 /// How long Claude Code may start without a sign of progress.
 const STARTUP_QUIET: Duration = Duration::from_secs(60);
@@ -71,6 +77,8 @@ struct State {
     context_refresh: Option<watch::Sender<bool>>,
     has_native_title: bool,
     startup: Option<Startup>,
+    dangerous_rm_timeout: Option<Duration>,
+    unanswered_rm_timeouts: u8,
 }
 
 /// Claude Code answers `initialize` only after the user's `SessionStart` hooks finish.
@@ -120,11 +128,47 @@ impl Startup {
     }
 }
 
+struct AbortOnDrop(Option<tokio::task::JoinHandle<()>>);
+
+impl AbortOnDrop {
+    fn new(handle: tokio::task::JoinHandle<()>) -> Self {
+        Self(Some(handle))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
 struct Permission {
     request: InteractionRequest,
     input: Value,
     suggestions: Vec<Value>,
+    decision_reason: Option<String>,
     draft: ItemDraft,
+    timer: Option<AbortOnDrop>,
+}
+
+impl Permission {
+    fn disarm_timer(&mut self) {
+        if let Some(timer) = &mut self.timer {
+            timer.disarm();
+        }
+    }
+}
+
+enum PermissionAction {
+    Pending,
+    AutoDenyAfter { id: String, timeout: Duration },
+    AutoDenyNow { id: String, response: Value },
 }
 
 pub(crate) enum LaunchMode {
@@ -136,19 +180,34 @@ pub(crate) enum LaunchMode {
     },
 }
 
+pub(crate) struct LaunchConfig<'a> {
+    pub(crate) projects: &'a Path,
+    pub(crate) id: String,
+    pub(crate) cwd: Option<PathBuf>,
+    pub(crate) mode: LaunchMode,
+    pub(crate) choices: BTreeMap<String, String>,
+    pub(crate) dangerous_rm_timeout: Duration,
+}
+
 impl ClaudeSession {
     pub fn launch(
         mut spec: SpawnSpec,
-        projects: &Path,
-        id: String,
-        cwd: Option<PathBuf>,
-        mode: LaunchMode,
-        choices: BTreeMap<String, String>,
+        config: LaunchConfig<'_>,
         sink: EventSink,
     ) -> Result<Arc<Self>> {
+        let LaunchConfig {
+            projects,
+            id,
+            cwd,
+            mode,
+            choices,
+            dangerous_rm_timeout,
+        } = config;
         spec.cwd = cwd.or(spec.cwd);
         let resume = matches!(mode, LaunchMode::Resume | LaunchMode::Fork { .. });
         let native = crate::process_env::prepare_spawn_env(&mut spec, projects, resume);
+        let dangerous_rm_timeout =
+            (!disable_dangerous_rm_timeout(&spec)).then_some(dangerous_rm_timeout);
         let checkpointing_configured =
             crate::process_env::has_env_key(&spec.env, DISABLE_CHECKPOINTING)
                 || crate::process_env::has_env_key(&spec.env, ENABLE_CHECKPOINTING)
@@ -248,6 +307,7 @@ impl ClaudeSession {
             speed: choices.get("speed").cloned().unwrap_or_default(),
             native_fast_mode_candidate,
             startup: Some(Startup::new()),
+            dangerous_rm_timeout,
             ..State::default()
         };
         state.context.windows = windows;
@@ -667,9 +727,10 @@ impl ClaudeSession {
         }
     }
 
-    async fn accept(&self, row: &Value) {
+    async fn accept(self: &Arc<Self>, row: &Value) {
         let mut events = Vec::new();
         let mut unsupported = None;
+        let mut auto_deny = None;
         {
             let mut state = self.state.lock().unwrap();
             if let Some(startup) = &mut state.startup {
@@ -693,7 +754,22 @@ impl ClaudeSession {
                     let request = &row["request"];
                     if let Some(id) = string(row, "request_id") {
                         if request["subtype"] == "can_use_tool" {
-                            state.permission(id, request, &mut events);
+                            match state.permission(id, request, &mut events) {
+                                PermissionAction::Pending => {}
+                                PermissionAction::AutoDenyAfter { id, timeout } => {
+                                    let handle = tokio::spawn(Self::auto_deny_after(
+                                        Arc::downgrade(self),
+                                        id.clone(),
+                                        timeout,
+                                    ));
+                                    if let Some(permission) = state.permissions.get_mut(&id) {
+                                        permission.timer = Some(AbortOnDrop::new(handle));
+                                    }
+                                }
+                                PermissionAction::AutoDenyNow { id, response } => {
+                                    auto_deny = Some((id, response));
+                                }
+                            }
                         } else {
                             unsupported = Some(id);
                         }
@@ -809,12 +885,58 @@ impl ClaudeSession {
                 self.emit(event);
             }
         }
+        if let Some((id, response)) = auto_deny {
+            let _ = self
+                .write(json!({"type":"control_response","response":{
+                    "subtype":"success","request_id":id,"response":response
+                }}))
+                .await;
+        }
         if let Some(id) = unsupported {
             let _ = self
                 .write(json!({"type":"control_response","response":{
                     "subtype":"error","request_id":id,"error":"Unsupported host control request"
                 }}))
                 .await;
+        }
+    }
+
+    async fn auto_deny_after(weak: Weak<Self>, request_id: String, timeout: Duration) {
+        tokio::time::sleep(timeout).await;
+        let Some(session) = weak.upgrade() else {
+            return;
+        };
+        let (permission, answer) = {
+            let mut state = session.state.lock().unwrap();
+            if state.closed {
+                return;
+            }
+            let Some(mut permission) = state.permissions.remove(&request_id) else {
+                return;
+            };
+            // Avoid aborting this running task when `permission` drops.
+            permission.disarm_timer();
+            let answer = auto_deny_response(
+                permission.request.call_id.as_deref(),
+                permission.decision_reason.as_deref(),
+                false,
+            );
+            (permission, answer)
+        };
+        let sent = session
+            .write(json!({"type":"control_response","response":{
+                "subtype":"success","request_id":request_id,"response":answer
+            }}))
+            .await;
+        let mut state = session.state.lock().unwrap();
+        if sent.is_ok() {
+            state.unanswered_rm_timeouts = state.unanswered_rm_timeouts.saturating_add(1);
+            let status = state.status();
+            drop(state);
+            session.emit(resolved(permission, RequestResolution::TimedOut));
+            session.emit(SessionEvent::Status(status));
+        } else if !state.closed && !state.prompts.is_empty() {
+            state.permissions.insert(request_id, permission);
         }
     }
 
@@ -857,6 +979,7 @@ impl Session for ClaudeSession {
                 ));
             }
             let active = state.timeline.turn.clone();
+            state.unanswered_rm_timeouts = 0;
             state.prompts.push_back(Some(id.clone()));
             let mut events = Vec::new();
             state.timeline.user(&id, content, &mut events);
@@ -957,7 +1080,10 @@ impl Session for ClaudeSession {
                 self.emit(SessionEvent::Model(Some(value.to_owned())));
                 state.refresh_context(true);
             }
-            "mode" => value.clone_into(&mut state.mode),
+            "mode" => {
+                value.clone_into(&mut state.mode);
+                state.unanswered_rm_timeouts = 0;
+            }
             "effort" => value.clone_into(&mut state.effort),
             "speed" => value.clone_into(&mut state.speed),
             _ => unreachable!(),
@@ -987,6 +1113,7 @@ impl Session for ClaudeSession {
             .await;
         let mut state = self.state.lock().unwrap();
         if sent.is_ok() {
+            state.unanswered_rm_timeouts = 0;
             self.emit(resolved(permission, resolution));
             self.emit(SessionEvent::Status(state.status()));
         } else if !state.closed && !state.prompts.is_empty() {
@@ -1292,9 +1419,15 @@ impl State {
         options
     }
 
-    fn permission(&mut self, id: &str, source: &Value, events: &mut Vec<SessionEvent>) {
+    fn permission(
+        &mut self,
+        id: &str,
+        source: &Value,
+        events: &mut Vec<SessionEvent>,
+    ) -> PermissionAction {
         let tool = string(source, "tool_name").unwrap_or("Tool");
         let input = source.get("input").cloned().unwrap_or_else(|| json!({}));
+        let decision_reason = string(source, "decision_reason").map(str::to_owned);
         let suggestions = source["permission_suggestions"]
             .as_array()
             .filter(|suggestions| {
@@ -1311,7 +1444,7 @@ impl State {
             _ => format!("Allow {tool}?"),
         };
         let detail = if is_question {
-            string(source, "decision_reason").map(str::to_owned)
+            decision_reason.clone()
         } else {
             let payload = ["plan", "command", "file_path"]
                 .into_iter()
@@ -1319,7 +1452,10 @@ impl State {
                 .map(str::to_owned)
                 .unwrap_or_else(|| input.to_string());
             Some(
-                match string(source, "decision_reason").or_else(|| string(source, "blocked_path")) {
+                match decision_reason
+                    .as_deref()
+                    .or_else(|| string(source, "blocked_path"))
+                {
                     Some(reason) => format!("{reason}\n\n{payload}"),
                     None => payload,
                 },
@@ -1374,13 +1510,41 @@ impl State {
             ));
             RequestBody::Permission { options }
         };
+        let call_id = string(source, "tool_use_id").map(str::to_owned);
+        let timed_removal = self
+            .dangerous_rm_timeout
+            .filter(|_| is_bypass_dangerous_removal(&self.mode, source));
+        if timed_removal.is_some() && self.unanswered_rm_timeouts >= DANGEROUS_RM_MAX_TIMEOUTS {
+            let request = InteractionRequest {
+                request_id: id.into(),
+                call_id: call_id.clone(),
+                title,
+                detail,
+                body,
+                blocking: true,
+                expires_at: None,
+                resolution: Some(RequestResolution::TimedOut),
+            };
+            let draft =
+                self.timeline
+                    .draft(format!("request:{id}"), None, ItemKind::Request(request));
+            events.push(SessionEvent::Item(draft));
+            return PermissionAction::AutoDenyNow {
+                id: id.into(),
+                response: auto_deny_response(call_id.as_deref(), decision_reason.as_deref(), true),
+            };
+        }
+        let expires_at = timed_removal.map(|timeout| {
+            now_ms().saturating_add(timeout.as_millis().min(i64::MAX as u128) as i64)
+        });
         let request = InteractionRequest {
             request_id: id.into(),
-            call_id: string(source, "tool_use_id").map(str::to_owned),
+            call_id,
             title,
             detail,
             body,
             blocking: true,
+            expires_at,
             resolution: None,
         };
         let draft = self.timeline.draft(
@@ -1394,11 +1558,20 @@ impl State {
                 request,
                 input,
                 suggestions,
+                decision_reason,
                 draft: draft.clone(),
+                timer: None,
             },
         );
         events.push(SessionEvent::Item(draft));
         events.push(SessionEvent::Status(ThreadStatus::AwaitingInput));
+        match timed_removal {
+            Some(timeout) => PermissionAction::AutoDenyAfter {
+                id: id.into(),
+                timeout,
+            },
+            None => PermissionAction::Pending,
+        }
     }
 
     fn cancel_permissions(&mut self, events: &mut Vec<SessionEvent>) {
@@ -1654,9 +1827,87 @@ impl Permission {
 }
 
 fn resolved(mut permission: Permission, resolution: RequestResolution) -> SessionEvent {
+    permission.request.expires_at = None;
     permission.request.resolution = Some(resolution);
     permission.draft.kind = ItemKind::Request(permission.request);
     SessionEvent::Item(permission.draft)
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(i64::MAX as u128) as i64
+}
+
+fn disable_dangerous_rm_timeout(spec: &SpawnSpec) -> bool {
+    let env_value = crate::process_env::get_env_value(&spec.env, DISABLE_DANGEROUS_RM_TIMEOUT)
+        .map(std::ffi::OsStr::to_os_string)
+        .or_else(|| std::env::var_os(DISABLE_DANGEROUS_RM_TIMEOUT));
+    env_value
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+        .map(str::trim)
+        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+}
+
+fn is_bypass_dangerous_removal(mode: &str, source: &Value) -> bool {
+    if mode != "bypassPermissions" {
+        return false;
+    }
+    if string(source, "decision_reason_code") == Some("wide_removal") {
+        return true;
+    }
+    if !matches!(string(source, "tool_name"), Some("Bash" | "Monitor")) {
+        return false;
+    }
+    if !matches!(
+        string(source, "decision_reason_type"),
+        Some("safetyCheck" | "subcommandResults")
+    ) {
+        return false;
+    }
+    if source.get("classifier_approvable").and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
+    if string(source, "decision_reason_code").is_some() {
+        return false;
+    }
+    string(source, "decision_reason").is_some_and(|reason| {
+        let lower = reason.to_ascii_lowercase();
+        lower.contains("dangerous rm")
+            || lower.contains("dangerous removal")
+            || lower.contains("catastrophic removal")
+            || lower.contains("would remove")
+            || lower.contains("could remove")
+            || lower.contains("may remove files")
+            || lower.contains("removal target")
+            || lower.contains("runs rm")
+            || lower.contains("relative glob target")
+    })
+}
+
+fn auto_deny_response(
+    tool_use_id: Option<&str>,
+    reason: Option<&str>,
+    unattended_streak: bool,
+) -> Value {
+    let prefix = if unattended_streak {
+        "Auto-denied because earlier dangerous-removal prompts went unanswered in this unattended session."
+    } else {
+        "Auto-denied after waiting 2 minutes with no user response."
+    };
+    let message = match reason.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(reason) => format!("{prefix} {reason}"),
+        None => prefix.to_owned(),
+    };
+    json!({
+        "behavior": "deny",
+        "message": message,
+        "interrupt": false,
+        "toolUseID": tool_use_id,
+    })
 }
 
 fn permission_option(id: &str, label: &str, kind: PermissionOptionKind) -> PermissionOption {
@@ -2191,6 +2442,153 @@ mod tests {
             SessionEvent::Item(ItemDraft { kind: ItemKind::Notice { text, .. }, .. })
             if text == "Tool crashed")));
         assert!(!events.contains(&SessionEvent::AuthRequired));
+    }
+
+    #[test]
+    fn bypass_dangerous_removal_matches_only_safety_removal_checks() {
+        let wide_removal = json!({
+            "tool_name": "Bash",
+            "decision_reason": "Dangerous rm operation on critical path: /d/ad-up",
+            "decision_reason_type": "safetyCheck",
+            "decision_reason_code": "wide_removal",
+            "classifier_approvable": false,
+            "suppress_always_allow_rule": true,
+        });
+        assert!(is_bypass_dangerous_removal(
+            "bypassPermissions",
+            &wide_removal
+        ));
+        assert!(!is_bypass_dangerous_removal("default", &wide_removal));
+        assert!(!is_bypass_dangerous_removal("auto", &wide_removal));
+
+        // Older / codeless dangerous rm safety checks (for example cd + relative glob or unparsed Bash).
+        let codeless_rm = json!({
+            "tool_name": "Bash",
+            "decision_reason": "Dangerous rm operation not ruled out — the shell may read this command differently than it was parsed",
+            "decision_reason_type": "subcommandResults",
+            "classifier_approvable": false,
+            "suppress_always_allow_rule": true,
+        });
+        assert!(is_bypass_dangerous_removal(
+            "bypassPermissions",
+            &codeless_rm
+        ));
+
+        // Non-removal prompts must never auto-deny in bypassPermissions.
+        for non_removal in [
+            json!({
+                "tool_name": "AskUserQuestion",
+                "decision_reason": "User input required",
+            }),
+            json!({
+                "tool_name": "Bash",
+                "decision_reason": "Matched ask rule",
+                "decision_reason_type": "rule",
+            }),
+            json!({
+                "tool_name": "Bash",
+                "decision_reason": "Reads outside working directories are blocked",
+                "decision_reason_type": "safetyCheck",
+                "decision_reason_code": "outside_reads_blocked",
+                "classifier_approvable": false,
+            }),
+            json!({
+                "tool_name": "Bash",
+                "decision_reason": "Hook asked user",
+                "decision_reason_type": "hook",
+            }),
+            json!({
+                "tool_name": "Bash",
+                "decision_reason": "Protected sensitive file",
+                "decision_reason_type": "safetyCheck",
+                "classifier_approvable": true,
+            }),
+            json!({
+                "tool_name": "PowerShell",
+                "decision_reason": "could not fully check your permission rules",
+                "decision_reason_type": "safetyCheck",
+                "classifier_approvable": false,
+            }),
+        ] {
+            assert!(
+                !is_bypass_dangerous_removal("bypassPermissions", &non_removal),
+                "unexpectedly matched {non_removal}"
+            );
+        }
+    }
+
+    #[test]
+    fn dangerous_rm_timeout_respects_disable_env_and_three_strike_streak() {
+        let mut spec = SpawnSpec::new("claude");
+        assert!(!disable_dangerous_rm_timeout(&spec));
+        spec.env
+            .insert(DISABLE_DANGEROUS_RM_TIMEOUT.into(), "1".into());
+        assert!(disable_dangerous_rm_timeout(&spec));
+        spec.env
+            .insert(DISABLE_DANGEROUS_RM_TIMEOUT.into(), "true".into());
+        assert!(disable_dangerous_rm_timeout(&spec));
+        spec.env
+            .insert(DISABLE_DANGEROUS_RM_TIMEOUT.into(), "0".into());
+        assert!(!disable_dangerous_rm_timeout(&spec));
+
+        let mut state = State {
+            mode: "bypassPermissions".into(),
+            dangerous_rm_timeout: Some(Duration::from_secs(120)),
+            ..State::default()
+        };
+        let req = json!({
+            "tool_name": "Bash",
+            "tool_use_id": "call-1",
+            "input": {"command": "rm -rf /d/ad-up"},
+            "decision_reason": "Dangerous rm operation on critical path: /d/ad-up",
+            "decision_reason_type": "safetyCheck",
+            "decision_reason_code": "wide_removal",
+            "classifier_approvable": false,
+            "suppress_always_allow_rule": true,
+        });
+        let mut events = Vec::new();
+        let action = state.permission("r1", &req, &mut events);
+        assert!(matches!(action, PermissionAction::AutoDenyAfter { .. }));
+        assert!(matches!(
+            &events[0],
+            SessionEvent::Item(ItemDraft {
+                kind: ItemKind::Request(InteractionRequest {
+                    expires_at: Some(_),
+                    resolution: None,
+                    ..
+                }),
+                ..
+            })
+        ));
+        state.permissions.clear();
+        state.unanswered_rm_timeouts = DANGEROUS_RM_MAX_TIMEOUTS;
+        events.clear();
+        let action = state.permission("r4", &req, &mut events);
+        match action {
+            PermissionAction::AutoDenyNow { id, response } => {
+                assert_eq!(id, "r4");
+                assert_eq!(response["behavior"], "deny");
+                assert_eq!(response["interrupt"], false);
+                assert_eq!(response["toolUseID"], "call-1");
+                assert!(response["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("unattended session"));
+            }
+            _ => panic!("expected immediate auto-deny after three timeouts"),
+        }
+        assert!(state.permissions.is_empty());
+        assert!(matches!(
+            events.as_slice(),
+            [SessionEvent::Item(ItemDraft {
+                kind: ItemKind::Request(InteractionRequest {
+                    expires_at: None,
+                    resolution: Some(RequestResolution::TimedOut),
+                    ..
+                }),
+                ..
+            })]
+        ));
     }
 
     #[test]

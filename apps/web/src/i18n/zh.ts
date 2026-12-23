@@ -210,6 +210,8 @@ export const zh: Record<MessageKey, string> = {
   "request.chosen": "你选择了：{label}",
   "request.answered": "已回答",
   "request.cancelled": "已取消",
+  "request.timedOut": "已自动拒绝",
+  "request.autoDenyIn": "{time} 后自动拒绝",
   "request.submit": "提交",
   "request.submitting": "提交中…",
   "request.next": "下一题",

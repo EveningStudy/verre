@@ -576,6 +576,8 @@ pub enum RequestResolution {
         answers: BTreeMap<String, Vec<String>>,
     },
     Cancelled,
+    /// The host auto-denied the request after it went unanswered.
+    TimedOut,
 }
 
 /// Something the agent asks of the user. Stays in the timeline after it is resolved.
@@ -593,6 +595,10 @@ pub struct InteractionRequest {
     /// as a user message, and the request can still be answered after the turn ends.
     #[serde(default = "default_true")]
     pub blocking: bool,
+    /// Unix timestamp in milliseconds when the host will auto-deny this request if unanswered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number | null")]
+    pub expires_at: Option<i64>,
     pub resolution: Option<RequestResolution>,
 }
 

@@ -210,6 +210,8 @@ export const ja: Record<MessageKey, string> = {
   "request.chosen": "選択: {label}",
   "request.answered": "回答済み",
   "request.cancelled": "キャンセル済み",
+  "request.timedOut": "自動拒否済み",
+  "request.autoDenyIn": "{time}後に自動拒否",
   "request.submit": "送信",
   "request.submitting": "送信中…",
   "request.next": "次へ",

@@ -27,7 +27,7 @@ mod process_env;
 mod session;
 
 pub use history::read_session_record;
-use session::{ClaudeSession, LaunchMode};
+use session::{ClaudeSession, LaunchConfig, LaunchMode};
 
 const NO_HOOKS: &str = r#"{"disableAllHooks":true}"#;
 const TITLE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -35,6 +35,7 @@ const TITLE_TIMEOUT: Duration = Duration::from_secs(45);
 pub struct ClaudeAgent {
     spec: Option<SpawnSpec>,
     projects: PathBuf,
+    dangerous_rm_timeout: Duration,
     sessions: Mutex<Vec<Weak<ClaudeSession>>>,
 }
 
@@ -59,6 +60,7 @@ impl Default for ClaudeAgent {
         Self {
             spec: executable.map(SpawnSpec::new),
             projects: config.map(|dir| dir.join("projects")).unwrap_or_default(),
+            dangerous_rm_timeout: session::DANGEROUS_RM_TIMEOUT,
             sessions: Mutex::default(),
         }
     }
@@ -73,8 +75,15 @@ impl ClaudeAgent {
         Self {
             spec,
             projects: projects.into(),
+            dangerous_rm_timeout: session::DANGEROUS_RM_TIMEOUT,
             sessions: Mutex::default(),
         }
+    }
+
+    #[doc(hidden)]
+    pub fn with_dangerous_rm_timeout(mut self, timeout: Duration) -> Self {
+        self.dangerous_rm_timeout = timeout;
+        self
     }
 
     fn spawn_spec(&self) -> Result<&SpawnSpec> {
@@ -153,11 +162,14 @@ impl ClaudeAgent {
     ) -> Result<Arc<ClaudeSession>> {
         let session = ClaudeSession::launch(
             self.spawn_spec()?.clone(),
-            &self.projects,
-            id,
-            cwd,
-            mode,
-            choices,
+            LaunchConfig {
+                projects: &self.projects,
+                id,
+                cwd,
+                mode,
+                choices,
+                dangerous_rm_timeout: self.dangerous_rm_timeout,
+            },
             sink,
         )?;
         {
@@ -220,11 +232,14 @@ impl ClaudeAgent {
         spec.args.push(NO_HOOKS.into());
         let session = ClaudeSession::launch(
             spec,
-            &self.projects,
-            uuid()?,
-            cwd.map(Path::to_path_buf),
-            LaunchMode::New,
-            BTreeMap::new(),
+            LaunchConfig {
+                projects: &self.projects,
+                id: uuid()?,
+                cwd: cwd.map(Path::to_path_buf),
+                mode: LaunchMode::New,
+                choices: BTreeMap::new(),
+                dangerous_rm_timeout: self.dangerous_rm_timeout,
+            },
             sink,
         )?;
         if let Err(error) = session.initialize_probe().await {

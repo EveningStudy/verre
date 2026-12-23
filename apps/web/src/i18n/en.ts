@@ -208,6 +208,8 @@ export const en = {
   "request.chosen": "You chose: {label}",
   "request.answered": "Answered",
   "request.cancelled": "Cancelled",
+  "request.timedOut": "Auto-denied",
+  "request.autoDenyIn": "Auto-denies in {time}",
   "request.submit": "Submit",
   "request.submitting": "Submitting…",
   "request.next": "Next",

@@ -4394,6 +4394,7 @@ mod tests {
                         detail: None,
                         body: RequestBody::Questions { questions },
                         blocking: false,
+                        expires_at: None,
                         resolution: None,
                     }),
                 }),

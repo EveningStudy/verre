@@ -210,6 +210,8 @@ export const ko: Record<MessageKey, string> = {
   "request.chosen": "선택됨: {label}",
   "request.answered": "응답 완료",
   "request.cancelled": "취소됨",
+  "request.timedOut": "자동 거부됨",
+  "request.autoDenyIn": "{time} 후 자동 거부",
   "request.submit": "제출",
   "request.submitting": "제출 중…",
   "request.next": "다음",

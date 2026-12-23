@@ -210,6 +210,8 @@ export const de: Record<MessageKey, string> = {
   "request.chosen": "Gewählt: {label}",
   "request.answered": "Beantwortet",
   "request.cancelled": "Abgebrochen",
+  "request.timedOut": "Automatisch abgelehnt",
+  "request.autoDenyIn": "Automatische Ablehnung in {time}",
   "request.submit": "Senden",
   "request.submitting": "Wird gesendet…",
   "request.next": "Weiter",

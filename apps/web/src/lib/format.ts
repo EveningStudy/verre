@@ -53,6 +53,13 @@ export function formatDuration(ms: number | null | undefined) {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
+export function formatCountdown(ms: number) {
+  const seconds = Math.max(0, Math.ceil(ms / 1000));
+  const minutes = Math.floor(seconds / 60);
+  const rem = seconds % 60;
+  return `${minutes}:${String(rem).padStart(2, "0")}`;
+}
+
 export function formatTokens(n: number | null | undefined) {
   if (n == null) return "–";
   if (n < 1000) return String(n);

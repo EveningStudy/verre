@@ -26,10 +26,10 @@ import {
   WrenchIcon,
   XIcon,
 } from "lucide-react";
-import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ConfigOption, Item, ItemOf, ToolKind } from "~/api/types";
 import { htmlLangTag, type Translate, useLang, useT } from "~/i18n";
-import { clockTime, formatDuration, formatTokens, startTime } from "~/lib/format";
+import { clockTime, formatCountdown, formatDuration, formatTokens, startTime } from "~/lib/format";
 import { cn, copyText } from "~/lib/utils";
 import { actions, useStore } from "~/state/store";
 import { AgentIcon } from "../AgentIcon";
@@ -508,6 +508,7 @@ function resolutionLabel(item: ItemOf<"request">, t: Translate) {
   const resolution = item.resolution;
   if (!resolution) return null;
   if (resolution.type === "cancelled") return t("request.cancelled");
+  if (resolution.type === "timed_out") return t("request.timedOut");
   if (resolution.type === "answered") {
     const answers = Object.values(resolution.answers).flat().join(", ");
     return answers ? `${t("request.answered")}: ${answers}` : t("request.answered");
@@ -516,12 +517,35 @@ function resolutionLabel(item: ItemOf<"request">, t: Translate) {
   return t("request.chosen", { label: option?.label ?? resolution.optionId });
 }
 
+function useCountdown(expiresAt: number | null | undefined) {
+  const [remainingMs, setRemainingMs] = useState<number | null>(() => (expiresAt != null ? Math.max(0, expiresAt - Date.now()) : null));
+  useEffect(() => {
+    if (expiresAt == null) {
+      setRemainingMs(null);
+      return;
+    }
+    const tick = () => {
+      const next = Math.max(0, expiresAt - Date.now());
+      setRemainingMs(next);
+      return next;
+    };
+    if (tick() <= 0) return;
+    const timer = window.setInterval(() => {
+      if (tick() <= 0) window.clearInterval(timer);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [expiresAt]);
+  return remainingMs;
+}
+
 export const RequestItem = memo(function RequestItem({ item, threadId }: { item: ItemOf<"request">; threadId: string }) {
   const t = useT();
   const questionTitle = useQuestionTitle(item, threadId);
+  const remainingMs = useCountdown(item.resolution ? null : item.expiresAt);
   if (item.resolution) {
     const rejected =
       item.resolution.type === "cancelled" ||
+      item.resolution.type === "timed_out" ||
       (item.resolution.type === "selected" &&
         item.body.type === "permission" &&
         item.body.options.find((o) => o.id === (item.resolution as { optionId: string }).optionId)?.kind.startsWith("reject"));
@@ -549,7 +573,14 @@ export const RequestItem = memo(function RequestItem({ item, threadId }: { item:
       <div className="flex items-start gap-2.5 px-3.5 pt-3">
         <ShieldQuestionIcon className="mt-0.5 size-4 shrink-0 text-warning-foreground" />
         <div className="min-w-0 flex-1">
-          <div className="text-xs font-medium text-warning-foreground">{t("request.waiting")}</div>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-xs font-medium text-warning-foreground">
+            <span>{t("request.waiting")}</span>
+            {remainingMs != null ? (
+              <span className="font-normal tabular-nums text-warning-foreground/80">
+                {t("request.autoDenyIn", { time: formatCountdown(remainingMs) })}
+              </span>
+            ) : null}
+          </div>
           <div className="mt-0.5 text-sm font-medium text-foreground">{item.title}</div>
           {item.detail ? (
             <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-background/70 px-2.5 py-1.5 font-mono text-xs text-foreground/90">

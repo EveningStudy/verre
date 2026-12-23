@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { basename, contextLevel, formatBytes, normalizePathKey, relativeToCwd, samePath, shortVersion, tildePath } from "./format";
+import { basename, contextLevel, formatBytes, formatCountdown, normalizePathKey, relativeToCwd, samePath, shortVersion, tildePath } from "./format";
 
 describe("contextLevel", () => {
   const usage = { input: 9, cachedInput: null, output: null, reasoning: null, contextUsed: null, contextWindow: null };
@@ -49,6 +49,15 @@ describe("tildePath", () => {
 });
 
 describe("small formatters", () => {
+  it("formats countdowns", () => {
+    expect(formatCountdown(120_000)).toBe("2:00");
+    expect(formatCountdown(119_001)).toBe("2:00");
+    expect(formatCountdown(65_000)).toBe("1:05");
+    expect(formatCountdown(9_100)).toBe("0:10");
+    expect(formatCountdown(0)).toBe("0:00");
+    expect(formatCountdown(-500)).toBe("0:00");
+  });
+
   it("formats sizes", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(1536)).toBe("1.5 KB");

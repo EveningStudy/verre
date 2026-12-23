@@ -14,4 +14,8 @@ callId: string | null, title: string, detail: string | null, body: RequestBody,
  * Whether the agent waits for the answer. When false it keeps working, the answer goes out
  * as a user message, and the request can still be answered after the turn ends.
  */
-blocking: boolean, resolution: RequestResolution | null, };
+blocking: boolean, 
+/**
+ * Unix timestamp in milliseconds when the host will auto-deny this request if unanswered.
+ */
+expiresAt?: number | null, resolution: RequestResolution | null, };

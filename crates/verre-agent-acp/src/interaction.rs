@@ -140,6 +140,7 @@ impl Interaction {
                 detail,
                 body,
                 blocking: true,
+                expires_at: None,
                 resolution: None,
             },
         ))

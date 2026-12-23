@@ -440,6 +440,7 @@ impl FakeSession {
                     ],
                 },
                 blocking: true,
+                expires_at: None,
                 resolution: None,
             }),
         );

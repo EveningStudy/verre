@@ -596,10 +596,148 @@ async fn test() {
     incoming_turn(temp.path()).await;
     rollback(&agent, temp.path(), &project).await;
     verre_entrypoint_history_and_native_fast_mode().await;
+    bypass_wide_removal_timeout_and_streak(temp.path()).await;
     agent.shutdown().await;
     println!(
         "fake Claude passed: no injection, streaming, permissions, interrupt, history, resume, fork, rewind, side questions, env & fastMode"
     );
+}
+
+async fn bypass_wide_removal_timeout_and_streak(root: &Path) {
+    let mut spec = SpawnSpec::new(env::current_exe().unwrap());
+    spec.env
+        .insert("FAKE_CLAUDE_MODE".into(), "wide_removal".into());
+    let agent = ClaudeAgent::from_spec(Some(spec), root)
+        .with_dangerous_rm_timeout(Duration::from_millis(120));
+    let (sink, mut events) = unbounded_channel();
+    let session = agent
+        .start(
+            StartRequest {
+                cwd: root.into(),
+                content: vec![text("clean up")],
+                options: BTreeMap::from([("mode".into(), "bypassPermissions".into())]),
+                gate: Default::default(),
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+
+    // First three wide_removal prompts show a countdown and auto-deny on timeout; the fourth is
+    // immediately auto-denied without entering AwaitingInput.
+    let mut timed_out_ids = Vec::new();
+    let mut saw_pending_with_expiry = Vec::new();
+    let mut saw_pending_r4 = false;
+    loop {
+        if let SessionEvent::Item(item) = next(&mut events).await {
+            match item.kind {
+                ItemKind::Request(req) if req.resolution.is_none() => {
+                    if req.request_id == "rm-4" {
+                        saw_pending_r4 = true;
+                    }
+                    assert!(
+                        req.expires_at.is_some(),
+                        "expected countdown expires_at on {}",
+                        req.request_id
+                    );
+                    saw_pending_with_expiry.push(req.request_id);
+                }
+                ItemKind::Request(req) if req.resolution == Some(RequestResolution::TimedOut) => {
+                    assert_eq!(req.expires_at, None);
+                    timed_out_ids.push(req.request_id);
+                }
+                ItemKind::TurnEnd {
+                    stop_reason: StopReason::EndTurn,
+                    ..
+                } => break,
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(saw_pending_with_expiry, ["rm-1", "rm-2", "rm-3"]);
+    assert!(
+        !saw_pending_r4,
+        "4th wide_removal must auto-deny immediately"
+    );
+    assert_eq!(timed_out_ids, ["rm-1", "rm-2", "rm-3", "rm-4"]);
+
+    // Sending a new user message resets the unattended timeout streak, so rm-5 gets a countdown
+    // again and can be manually allowed before it expires.
+    session.send(vec![text("try again")]).await.unwrap();
+    let mut answered = false;
+    loop {
+        if let SessionEvent::Item(item) = next(&mut events).await {
+            match item.kind {
+                ItemKind::Request(req) if req.request_id == "rm-5" && req.resolution.is_none() => {
+                    assert!(req.expires_at.is_some());
+                    session
+                        .respond(
+                            "rm-5",
+                            RequestResolution::Selected {
+                                option_id: "allow".into(),
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    answered = true;
+                }
+                ItemKind::TurnEnd {
+                    stop_reason: StopReason::EndTurn,
+                    ..
+                } => break,
+                _ => {}
+            }
+        }
+    }
+    assert!(answered);
+    session.detach().await;
+    agent.shutdown().await;
+
+    // CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT=1 disables the auto-deny countdown.
+    let mut disabled_spec = SpawnSpec::new(env::current_exe().unwrap());
+    disabled_spec
+        .env
+        .insert("FAKE_CLAUDE_MODE".into(), "wide_removal".into());
+    disabled_spec.env.insert(
+        "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT".into(),
+        "1".into(),
+    );
+    let disabled = ClaudeAgent::from_spec(Some(disabled_spec), root)
+        .with_dangerous_rm_timeout(Duration::from_millis(50));
+    let (sink, mut events) = unbounded_channel();
+    let session = disabled
+        .start(
+            StartRequest {
+                cwd: root.into(),
+                content: vec![text("clean up")],
+                options: BTreeMap::from([("mode".into(), "bypassPermissions".into())]),
+                gate: Default::default(),
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+    loop {
+        if let SessionEvent::Item(item) = next(&mut events).await {
+            if let ItemKind::Request(req) = item.kind {
+                assert_eq!(req.request_id, "rm-1");
+                assert_eq!(req.expires_at, None);
+                tokio::time::sleep(Duration::from_millis(90)).await;
+                session
+                    .respond(
+                        "rm-1",
+                        RequestResolution::Selected {
+                            option_id: "deny".into(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                break;
+            }
+        }
+    }
+    session.detach().await;
+    disabled.shutdown().await;
 }
 
 async fn incoming_turn(root: &Path) {
@@ -1067,6 +1205,7 @@ fn fake(args: &[String]) {
         extra.is_empty()
             || extra == ["--effort", "low"]
             || extra == ["--model", "opus"]
+            || extra == ["--permission-mode", "bypassPermissions"]
             || extra == PROBE_ARGS
             || matches!(
                 extra
@@ -1177,13 +1316,19 @@ fn fake(args: &[String]) {
                                 "fast_mode_disabled_reason":"sdk_opt_in_required"
                             })
                         } else {
+                            let initial_mode =
+                                if extra == ["--permission-mode", "bypassPermissions"] {
+                                    "bypassPermissions"
+                                } else {
+                                    "default"
+                                };
                             json!({
                                 "models":[
                                     {"value":"haiku","displayName":"Haiku","supportedEffortLevels":["low"],"defaultEffortLevel":"low"},
                                     {"value":"default","displayName":"Default","supportedEffortLevels":["low","high"],"defaultEffortLevel":"low"}
                                 ],
                                 "commands":[{"name":"help","description":"Help","argumentHint":""}],
-                                "claude_code_version":"test-version","current_permission_mode":"default",
+                                "claude_code_version":"test-version","current_permission_mode":initial_mode,
                                 "account":{"subscriptionType":"pro","apiProvider":"vertex"}
                             })
                         }
@@ -1378,6 +1523,17 @@ fn fake(args: &[String]) {
                     "modelUsage":{"custom":{"contextWindow":1000000,"inputTokens":900}}}),
                 );
             }
+            "user" if mode.as_deref() == Some("wide_removal") => {
+                emit(row.clone());
+                let text = row["message"]["content"][0]["text"].as_str().unwrap();
+                if text == "clean up" {
+                    wide_removal_permission("rm-1", "/d/ad-up");
+                } else if text == "try again" {
+                    wide_removal_permission("rm-5", "/d/ad-up-2");
+                } else {
+                    panic!("unexpected wide_removal prompt: {text}");
+                }
+            }
             "user" if mode.as_deref() == Some("native_fast_mode") => {
                 emit(row);
                 emit(json!({"type":"result","uuid":"fast-result","is_error":false}));
@@ -1478,6 +1634,51 @@ fn fake(args: &[String]) {
                 folded = Some(row);
             }
             "user" => assert_eq!(row["message"]["content"][0]["text"], "interrupt me"),
+            "control_response" if mode.as_deref() == Some("wide_removal") => {
+                let response = &row["response"];
+                assert_eq!(response["subtype"], "success");
+                let answer = &response["response"];
+                match response["request_id"].as_str().unwrap() {
+                    "rm-1" => {
+                        if env::var("CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT").as_deref()
+                            == Ok("1")
+                        {
+                            assert_eq!(answer["behavior"], "deny");
+                            assert_eq!(answer["message"], "Denied by user");
+                            emit(json!({"type":"result","uuid":"rm-disabled","subtype":"success"}));
+                        } else {
+                            assert_eq!(answer["behavior"], "deny");
+                            assert_eq!(answer["interrupt"], false);
+                            assert!(answer["message"].as_str().unwrap().contains("2 minutes"));
+                            wide_removal_permission("rm-2", "/d/ad-up");
+                        }
+                    }
+                    "rm-2" => {
+                        assert_eq!(answer["behavior"], "deny");
+                        assert_eq!(answer["interrupt"], false);
+                        wide_removal_permission("rm-3", "/d/ad-up");
+                    }
+                    "rm-3" => {
+                        assert_eq!(answer["behavior"], "deny");
+                        assert_eq!(answer["interrupt"], false);
+                        wide_removal_permission("rm-4", "/d/ad-up");
+                    }
+                    "rm-4" => {
+                        assert_eq!(answer["behavior"], "deny");
+                        assert_eq!(answer["interrupt"], false);
+                        assert!(answer["message"]
+                            .as_str()
+                            .unwrap()
+                            .contains("unattended session"));
+                        emit(json!({"type":"result","uuid":"rm-turn-1","subtype":"success"}));
+                    }
+                    "rm-5" => {
+                        assert_eq!(answer["behavior"], "allow");
+                        emit(json!({"type":"result","uuid":"rm-turn-2","subtype":"success"}));
+                    }
+                    other => panic!("unexpected wide_removal request_id: {other}"),
+                }
+            }
             "control_response" => {
                 let response = &row["response"];
                 assert_eq!(response["subtype"], "success");
@@ -1548,6 +1749,19 @@ fn fake(args: &[String]) {
 
 fn suggestion() -> Value {
     json!({"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"echo answer"}],"behavior":"allow","destination":"localSettings"})
+}
+
+fn wide_removal_permission(id: &str, path: &str) {
+    emit(json!({"type":"control_request","request_id":id,"request":{
+        "subtype":"can_use_tool","tool_name":"Bash","tool_use_id":format!("{id}-call"),
+        "input":{"command":format!("rm -rf {path}")},
+        "permission_suggestions":[],
+        "decision_reason":format!("Dangerous rm operation on critical path: {path}"),
+        "decision_reason_type":"safetyCheck",
+        "decision_reason_code":"wide_removal",
+        "classifier_approvable":false,
+        "suppress_always_allow_rule":true
+    }}));
 }
 
 fn permission(id: &str, tool: &str, input: Value, suggestions: Value) {

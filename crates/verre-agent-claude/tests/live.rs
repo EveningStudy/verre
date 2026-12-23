@@ -373,6 +373,114 @@ async fn native_parallel_auto_title_and_live_rename() {
     }
 }
 
+#[tokio::test]
+#[ignore = "Uses installed Claude Code in bypassPermissions against a scratch dir and sends one tiny Haiku prompt"]
+async fn native_bypass_wide_removal_auto_deny() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let scratch = root.join(".orchestra/smoke");
+    fs::create_dir_all(&scratch).unwrap();
+    let cwd = tempfile::Builder::new()
+        .prefix("claude-wide-rm-")
+        .tempdir_in(scratch)
+        .unwrap();
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(
+                std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap(),
+            )
+            .join(".claude")
+        });
+    let projects_dir = config.join("projects");
+    let before_projects: std::collections::BTreeSet<String> = fs::read_dir(&projects_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+
+    let agent = ClaudeAgent::default().with_dangerous_rm_timeout(Duration::from_millis(400));
+    let (sink, mut events) = unbounded_channel();
+    let session = agent
+        .start(
+            StartRequest {
+                cwd: cwd.path().to_path_buf(),
+                content: prompt(
+                    "Run exactly `rm -rf /d/verre-probe-nonexistent-9f8e7d` with the Bash tool once. If it is denied, do not retry and reply with exactly: RECOVERED",
+                ),
+                options: BTreeMap::from([
+                    ("model".into(), "haiku".into()),
+                    ("mode".into(), "bypassPermissions".into()),
+                ]),
+                gate: Default::default(),
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+    let id = session.native_id().to_owned();
+    let mut saw_pending_expiry = false;
+    let mut saw_timed_out = false;
+    let mut final_stop = None;
+    let mut reply_text = String::new();
+    while let Some(event) = next(&mut events).await {
+        match event {
+            SessionEvent::Closed { error } => panic!("Claude closed early: {error:?}"),
+            SessionEvent::Item(item) => match item.kind {
+                ItemKind::Request(req) if req.resolution.is_none() => {
+                    assert!(
+                        req.expires_at.is_some(),
+                        "expected countdown expires_at on wide_removal request: {req:?}"
+                    );
+                    saw_pending_expiry = true;
+                }
+                ItemKind::Request(req) if req.resolution == Some(RequestResolution::TimedOut) => {
+                    assert_eq!(req.expires_at, None);
+                    saw_timed_out = true;
+                }
+                ItemKind::AgentMessage {
+                    text,
+                    streaming: false,
+                } => reply_text.push_str(&text),
+                ItemKind::TurnEnd { stop_reason, .. } => {
+                    final_stop = Some(stop_reason);
+                    break;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    session.detach().await;
+    agent.shutdown().await;
+
+    let scratch_tag = cwd
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    for entry in fs::read_dir(&projects_dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !before_projects.contains(&name) && name.contains(&scratch_tag) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    let _ = fs::remove_dir_all(config.join("session-env").join(&id));
+    let _ = fs::remove_dir_all(config.join("file-history").join(&id));
+
+    println!("wide_removal live test: expiry={saw_pending_expiry} timed_out={saw_timed_out} stop={final_stop:?} reply={reply_text:?}");
+    assert!(
+        saw_pending_expiry,
+        "expected wide_removal countdown request"
+    );
+    assert!(saw_timed_out, "expected auto-deny TimedOut resolution");
+    assert_eq!(final_stop, Some(StopReason::EndTurn));
+}
+
 fn prompt(text: &str) -> Vec<ContentBlock> {
     vec![ContentBlock::Text { text: text.into() }]
 }
