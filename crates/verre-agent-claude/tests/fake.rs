@@ -547,12 +547,59 @@ async fn test() {
         forked.detach().await;
     }
     context_usage(temp.path()).await;
+    incoming_turn(temp.path()).await;
     rollback(&agent, temp.path(), &project).await;
     verre_entrypoint_history_and_native_fast_mode().await;
     agent.shutdown().await;
     println!(
         "fake Claude passed: no injection, streaming, permissions, interrupt, history, resume, fork, rewind, side questions, env & fastMode"
     );
+}
+
+async fn incoming_turn(root: &Path) {
+    let mut spec = SpawnSpec::new(env::current_exe().unwrap());
+    spec.env.insert("FAKE_CLAUDE_MODE".into(), "peer".into());
+    let agent = ClaudeAgent::from_spec(Some(spec), root);
+    let (sink, mut events) = unbounded_channel();
+    let session = agent.attach(ID, Some(root), sink).await.unwrap();
+    let mut statuses = Vec::new();
+    loop {
+        match next(&mut events).await {
+            SessionEvent::Status(status) => statuses.push(status),
+            SessionEvent::Item(item) if matches!(item.kind, ItemKind::UserMessage { .. }) => {
+                panic!("A peer replay must not create a local prompt");
+            }
+            SessionEvent::Model(Some(model)) if model == "before-request" => {
+                assert!(statuses.is_empty())
+            }
+            SessionEvent::Model(Some(model)) if model == "before-reply" => break,
+            _ => {}
+        }
+    }
+    assert_eq!(statuses, [ThreadStatus::Running]);
+    assert_eq!(
+        session.set_option("effort", "low").await.unwrap_err().code,
+        ErrorCode::Busy
+    );
+    session.interrupt().await.unwrap();
+    let mut cancelled = false;
+    loop {
+        match next(&mut events).await {
+            SessionEvent::Item(item) => {
+                if let ItemKind::TurnEnd { stop_reason, .. } = item.kind {
+                    assert_eq!(stop_reason, StopReason::Cancelled);
+                    cancelled = true;
+                }
+            }
+            SessionEvent::Status(status) => {
+                assert_eq!(status, ThreadStatus::Idle);
+                assert!(cancelled);
+                break;
+            }
+            _ => {}
+        }
+    }
+    session.detach().await;
 }
 
 async fn context_usage(root: &Path) {
@@ -1212,7 +1259,26 @@ fn fake(args: &[String]) {
                 emit(
                     json!({"type":"control_response","response":{"subtype":"success","request_id":row["request_id"],"response":response}}),
                 );
-                if req["subtype"] == "interrupt" {
+                if mode.as_deref() == Some("peer") && req["subtype"] == "initialize" {
+                    emit(
+                        json!({"type":"system","subtype":"status","status":"requesting","parent_tool_use_id":"child"}),
+                    );
+                    emit(
+                        json!({"type":"system","subtype":"status","status":"requesting","isSidechain":true}),
+                    );
+                    emit(json!({"type":"system","subtype":"status","status":"compacting"}));
+                    emit(json!({"type":"system","subtype":"init","model":"before-request"}));
+                    emit(json!({"type":"system","subtype":"status","status":"requesting"}));
+                    emit(json!({"type":"system","subtype":"status","status":"requesting"}));
+                    emit(
+                        json!({"type":"user","isReplay":true,"origin":{"kind":"peer"},"message":{"role":"user","content":"Incoming"}}),
+                    );
+                    emit(json!({"type":"result","subtype":"success","parent_tool_use_id":"child"}));
+                    emit(json!({"type":"system","subtype":"init","model":"before-reply"}));
+                }
+                if req["subtype"] == "interrupt" && mode.as_deref() == Some("peer") {
+                    emit(json!({"type":"result","is_error":true,"uuid":"interrupted"}));
+                } else if req["subtype"] == "interrupt" {
                     emit(
                         json!({"type":"user","uuid":"stop-marker","parent_tool_use_id":null,
                         "message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}),
