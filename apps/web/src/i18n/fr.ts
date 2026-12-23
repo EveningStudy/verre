@@ -119,6 +119,8 @@ export const fr: Record<MessageKey, string> = {
   "thread.from": "depuis {source}",
   "drawer.child": "Sous-session",
   "drawer.openFull": "Ouvrir en grand",
+  "thread.attach": "Reprendre la session",
+  "thread.attached": "Session reprise.",
   "thread.detach": "Libérer le processus de l’agent",
   "thread.detached": "Processus libéré. Le prochain message reprendra la session.",
   "thread.detachBackgroundTitle": "Des tâches s’exécutent en arrière-plan",

@@ -1456,6 +1456,15 @@ impl Thread {
         Ok(session)
     }
 
+    pub(crate) async fn resume(self: &Arc<Self>) -> Result<()> {
+        let _operation = self.operations.lock().await;
+        if self.core().overlay(self.summary()).archived {
+            return Err(bad_request("Unarchive the thread before resuming it"));
+        }
+        self.attach(None).await?;
+        Ok(())
+    }
+
     pub(crate) async fn confirm_send(&self, key: &(String, String)) -> bool {
         let _operation = self.operations.lock().await;
         self.state.lock().unwrap().accepted_sends.contains(key)

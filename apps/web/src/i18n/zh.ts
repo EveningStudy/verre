@@ -119,6 +119,8 @@ export const zh: Record<MessageKey, string> = {
   "thread.from": "来自 {source}",
   "drawer.child": "子会话",
   "drawer.openFull": "完整打开",
+  "thread.attach": "恢复会话",
+  "thread.attached": "会话已恢复。",
   "thread.detach": "释放代理进程",
   "thread.detached": "代理进程已释放。发送下一条消息时会自动恢复会话。",
   "thread.detachBackgroundTitle": "后台任务仍在运行",

@@ -119,6 +119,8 @@ export const zhHant: Record<MessageKey, string> = {
   "thread.from": "來自 {source}",
   "drawer.child": "子工作階段",
   "drawer.openFull": "完整開啟",
+  "thread.attach": "恢復工作階段",
+  "thread.attached": "工作階段已恢復。",
   "thread.detach": "釋放代理處理程序",
   "thread.detached": "代理處理程序已釋放。傳送下一則訊息時會自動恢復工作階段。",
   "thread.detachBackgroundTitle": "背景工作仍在執行",

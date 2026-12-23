@@ -2181,6 +2181,14 @@ export const actions = {
       .catch((error) => toast.error(errorMessage(error)));
   },
 
+  async attach(threadId: string) {
+    try {
+      await client().request("threads.attach", { threadId });
+      toast.info(translate(resolvedLanguage(usePrefs.getState().language), "thread.attached"));
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
+  },
   async detach(threadId: string, force = false): Promise<boolean> {
     try {
       await client().request("threads.detach", force ? { threadId, force } : { threadId });

@@ -891,6 +891,13 @@ export class MockTransport implements Transport {
       for (const thread of threads) this.updateSummary(thread, { archived: true });
       return { failures: {}, archivedCount: threads.length, archivedThreadIds: threads.map(({ summary }) => summary.id) };
     },
+    "threads.attach": ({ threadId }) => {
+      const thread = this.thread(threadId);
+      if (thread.summary.archived) throw new RpcFailure("bad_request", "Unarchive the thread before resuming it");
+      if (!thread.summary.resumable) throw new RpcFailure("not_resumable", "This session is read-only history");
+      if (!thread.summary.live) this.updateSummary(thread, { live: true });
+      return {};
+    },
     "threads.detach": (params) => {
       this.updateSummary(this.thread(params.threadId), { live: false });
       return {};
