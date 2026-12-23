@@ -485,7 +485,7 @@ impl Index {
         let mut affected = HashSet::from([thread.id.clone()]);
         let mut published = affected.clone();
         let chosen = match (&old, native, projection) {
-            (Some(old), Some(_), _) if old.live => old,
+            (Some(old), Some(_), _) if old.live && !thread.live => old,
             (Some(old), None, Some(_)) => old,
             _ => thread,
         };
@@ -525,7 +525,7 @@ impl Index {
             && (classified(chosen)
                 || (chosen.live && (classified(thread) || old.as_ref().is_some_and(classified))));
         save(&tx, chosen, internal_flag)?;
-        if native.is_none() && projection.is_none() {
+        if projection.is_none() && (native.is_none() || thread.live) {
             if thread.live {
                 tx.execute(
                     "INSERT OR REPLACE INTO attached VALUES (?1,?2)",
@@ -842,6 +842,12 @@ fn migrate_internal(conn: &mut Connection) -> rusqlite::Result<()> {
     }
     if version < 5 {
         tx.execute_batch("UPDATE threads SET indexed=NULL; PRAGMA user_version=5;")?;
+    }
+    if version < 6 {
+        // Older scans marked Claude files current even when a live thread kept its opening title.
+        tx.execute_batch(
+            "UPDATE threads SET mark=NULL WHERE agent='claude'; PRAGMA user_version=6;",
+        )?;
     }
     // An older version may have rewritten a thread's documents without touching message_items,
     // or removed threads without their remembered options.
@@ -1700,11 +1706,37 @@ mod tests {
                 .unwrap()
                 .pragma_query_value(None, "user_version", |row| row.get(0))
                 .unwrap();
-            assert_eq!(version, 5);
+            assert_eq!(version, 6);
         }
         assert!(parent(&snapshot, "claude:desktop").unwrap().is_some());
         snapshot.commit().unwrap();
         assert!(parent(&reader, "claude:desktop").unwrap().is_none());
+    }
+
+    #[test]
+    fn refreshes_cached_claude_titles_once_without_reindexing_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(dir.path()).unwrap();
+        index.execute_for_test(
+            "PRAGMA user_version=5;
+             INSERT INTO threads(id,agent,source,updated,archived,summary,mark,indexed) VALUES
+             ('claude:a','claude','verre',1,0,'{}','old|verre','old'),
+             ('codex:b','codex','cli',1,0,'{}','same','same');",
+        );
+        drop(index);
+        let index = Index::open(dir.path()).unwrap();
+        assert_eq!(
+            index.marks("claude").unwrap(),
+            [("claude:a".into(), None, Some("old".into()))]
+        );
+        assert_eq!(index.marks("codex").unwrap()[0].1.as_deref(), Some("same"));
+        index.execute_for_test("UPDATE threads SET mark='fresh' WHERE agent='claude'");
+        drop(index);
+        let index = Index::open(dir.path()).unwrap();
+        assert_eq!(
+            index.marks("claude").unwrap()[0].1.as_deref(),
+            Some("fresh")
+        );
     }
 
     #[test]

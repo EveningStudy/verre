@@ -44,27 +44,9 @@ pub(crate) fn list(root: &Path) -> Result<Vec<SessionRecord>> {
         if validate_id(&id).is_err() {
             continue;
         }
-        let Some((mut record, has_cut)) = open_optional(&path)
-            .and_then(|file| {
-                file.map(|file| session_record(file, &id, &HashSet::new()))
-                    .transpose()
-            })
-            .map_err(io_error)?
-        else {
+        let Some(record) = read_session_record(&path, &id)? else {
             continue;
         };
-        if has_cut {
-            let rewound = rewound_rows(&path).map_err(io_error)?;
-            if !rewound.is_empty() {
-                let Some(file) = open_optional(&path).map_err(io_error)? else {
-                    continue;
-                };
-                (record, _) = session_record(file, &id, &rewound).map_err(io_error)?;
-            }
-        }
-        if record.cwd.is_none() && record.preview.is_none() && record.created_at.is_none() {
-            continue;
-        }
         if records
             .get(&*id)
             .is_none_or(|existing| existing.updated_at < record.updated_at)
@@ -537,6 +519,27 @@ impl HistoryUsage {
     }
 }
 
+/// Read the same catalog metadata for a single changed file as for a full listing.
+pub fn read_session_record(path: &Path, id: &str) -> Result<Option<SessionRecord>> {
+    let Some(file) = open_optional(path).map_err(io_error)? else {
+        return Ok(None);
+    };
+    let (mut record, has_cut) = session_record(file, id, &HashSet::new()).map_err(io_error)?;
+    if has_cut {
+        let rewound = rewound_rows(path).map_err(io_error)?;
+        if !rewound.is_empty() {
+            let Some(file) = open_optional(path).map_err(io_error)? else {
+                return Ok(None);
+            };
+            (record, _) = session_record(file, id, &rewound).map_err(io_error)?;
+        }
+    }
+    Ok(
+        (record.cwd.is_some() || record.preview.is_some() || record.created_at.is_some())
+            .then_some(record),
+    )
+}
+
 fn session_record(
     file: File,
     id: &str,
@@ -564,8 +567,9 @@ fn session_record(
         internal: false,
     };
     let mut title = None;
+    let mut generated = None;
     let mut summary = None;
-    let mut fallback_prompt = None;
+    let mut last_prompt = None;
     let mut last_activity = None;
     let mut has_cut = false;
     scan(file, |line| {
@@ -575,8 +579,12 @@ fn session_record(
         if !has_type(line, |kind| match kind {
             b"custom-title" | b"ai-title" | b"summary" | b"relocated" => true,
             b"last-prompt" => true,
-            b"user" => record.preview.is_none(),
-            b"assistant" => record.model.is_none(),
+            b"user" | b"assistant" => {
+                (kind == b"user" && record.preview.is_none())
+                    || (kind == b"assistant" && record.model.is_none())
+                    || (record.parent_native_id.is_none()
+                        && memmem::find(line, b"\"parentSessionId\"").is_some())
+            }
             _ => false,
         }) {
             return;
@@ -590,15 +598,15 @@ fn session_record(
         match string(&row, "type") {
             Some("custom-title") => title = nonempty(&row, "customTitle").or(title.take()),
             Some("ai-title") if rewound.is_empty() => {
-                summary = nonempty(&row, "aiTitle").or(summary.take())
+                generated = nonempty(&row, "aiTitle").or(generated.take())
             }
             Some("summary") if rewound.is_empty() => {
                 summary = nonempty(&row, "summary").or(summary.take())
             }
             Some("last-prompt") => {
                 has_cut |= row["rewound"] == true && row["cutUuid"].is_string();
-                if rewound.is_empty() && fallback_prompt.is_none() {
-                    fallback_prompt = nonempty(&row, "lastPrompt");
+                if rewound.is_empty() {
+                    last_prompt = nonempty(&row, "lastPrompt").or(last_prompt.take());
                 }
             }
             Some("relocated") => {
@@ -612,6 +620,9 @@ fn session_record(
                     .take()
                     .or_else(|| string(&row, "cwd").map(PathBuf::from));
                 record.created_at = record.created_at.or_else(|| timestamp(&row));
+                if record.parent_native_id.is_none() {
+                    record.parent_native_id = nonempty(&row, "parentSessionId");
+                }
                 if record.origin.is_none() {
                     record.origin = nonempty(&row, "entrypoint");
                 }
@@ -634,9 +645,13 @@ fn session_record(
         record.updated_at = last_activity;
     }
     record.source = source(record.origin.as_deref());
-    record.preview = record.preview.or(fallback_prompt);
+    if record.preview.is_none() {
+        record.preview.clone_from(&last_prompt);
+    }
     record.title = title
+        .or(generated)
         .or(summary)
+        .or(last_prompt)
         .or_else(|| {
             record.preview.as_ref().map(|preview| {
                 preview
@@ -939,6 +954,63 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn resume_title_uses_the_latest_value_at_the_highest_priority() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let path = project.join("01a07c95-7d45-7983-a759-ad414c92947e.jsonl");
+        let mut rows = String::new();
+        for (row, expected) in [
+            (user("one", None, "Opening"), "Opening"),
+            (
+                json!({"type":"last-prompt","lastPrompt":"Earlier"}),
+                "Earlier",
+            ),
+            (
+                json!({"type":"last-prompt","lastPrompt":"Latest"}),
+                "Latest",
+            ),
+            (json!({"type":"summary","summary":"Summary"}), "Summary"),
+            (
+                json!({"type":"ai-title","aiTitle":"Generated"}),
+                "Generated",
+            ),
+            (json!({"type":"summary","summary":"Later"}), "Generated"),
+            (json!({"type":"ai-title","aiTitle":"Revised"}), "Revised"),
+            (json!({"type":"custom-title","customTitle":"Mine"}), "Mine"),
+            (json!({"type":"ai-title","aiTitle":"Late"}), "Mine"),
+            (json!({"type":"custom-title","customTitle":" "}), "Mine"),
+            (
+                json!({"type":"custom-title","customTitle":"Child","isSidechain":true}),
+                "Mine",
+            ),
+        ] {
+            rows.push_str(&format!("{row}\n"));
+            fs::write(&path, &rows).unwrap();
+            let catalog = list(root.path()).unwrap();
+            assert_eq!(catalog[0].title, expected);
+            assert_eq!(catalog[0].preview.as_deref(), Some("Opening"));
+        }
+    }
+
+    #[test]
+    fn title_metadata_preserves_late_parent_links_and_message_time() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session.jsonl");
+        let rows = [
+            user("one", None, "Opening"),
+            answer("reply", "one", "Response"),
+            json!({"type":"user","parentSessionId":"parent","timestamp":"2026-01-01T00:00:00.000Z"}),
+            json!({"type":"ai-title","aiTitle":"Generated"}),
+        ];
+        fs::write(&path, rows.map(|row| row.to_string()).join("\n")).unwrap();
+        let record = read_session_record(&path, "session").unwrap().unwrap();
+        assert_eq!(record.parent_native_id.as_deref(), Some("parent"));
+        assert_eq!(record.updated_at, 1_767_225_600_000);
+        assert_eq!(record.title, "Generated");
     }
 
     #[test]

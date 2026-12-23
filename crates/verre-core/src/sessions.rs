@@ -70,6 +70,7 @@ type StartingOptions = (String, AgentOptionsResult);
 
 struct Timeline {
     summary: ThreadSummary,
+    awaiting_title_write: bool,
     session: Option<Arc<dyn Session>>,
     generation: u64,
     last_activity: Instant,
@@ -1194,6 +1195,7 @@ impl Thread {
                 exit_code,
             } => state.settle_tool(&call_id, status, exit_code),
             SessionEvent::Title(title) => {
+                state.awaiting_title_write |= state.summary.title != title;
                 state.summary.title = title;
                 state.summary.internal = crate::storage::classified(&state.summary);
                 None
@@ -1427,6 +1429,7 @@ impl Thread {
         let previous = {
             let mut state = self.state.lock().unwrap();
             let previous = state.session.replace(session.clone());
+            state.awaiting_title_write = false;
             if let Some(previous) = &previous {
                 state.generation += 1;
                 self.persist_log(&core, &summary.id, previous);
@@ -1929,6 +1932,35 @@ impl Thread {
         sent
     }
 
+    pub(crate) fn mark_claude_history(
+        &self,
+        listed: &ThreadSummary,
+        hint: Option<&str>,
+        mark: &str,
+    ) -> Result<crate::storage::Changes> {
+        let core = self.core();
+        let mut state = self.state.lock().unwrap();
+        if state.session.is_none() {
+            return core
+                .store
+                .mark(listed, hint, mark, &core.overlay(listed.clone()).title);
+        }
+        // A live rename can arrive before the corresponding JSONL row.
+        let mut live = state.summary.clone();
+        if live.title == listed.title {
+            state.awaiting_title_write = false;
+        } else if !state.awaiting_title_write {
+            live.title.clone_from(&listed.title);
+        }
+        let thread = core.overlay(live.clone());
+        let changes = core.store.mark(&live, hint, mark, &thread.title)?;
+        if state.summary.title != live.title {
+            state.summary.title = live.title;
+            state.emit(&core, ThreadEvent::Summary { thread });
+        }
+        Ok(changes)
+    }
+
     pub(crate) fn set_native_title(&self, title: String) {
         let core = self.core();
         let mut state = self.state.lock().unwrap();
@@ -1937,8 +1969,13 @@ impl Thread {
         }
         state.summary.title = title;
         state.summary.internal = crate::storage::classified(&state.summary);
-        let thread = core.overlay(state.summary.clone());
-        state.emit(&core, ThreadEvent::Summary { thread });
+        if state.session.is_some() && state.summary.agent_id == "claude" {
+            state.awaiting_title_write = true;
+            state.changed_without_bump(&core);
+        } else {
+            let thread = core.overlay(state.summary.clone());
+            state.emit(&core, ThreadEvent::Summary { thread });
+        }
     }
 
     pub(crate) fn overlay_changed(&self) -> ThreadSummary {
@@ -2328,6 +2365,7 @@ impl Timeline {
         Self {
             status: summary.status,
             summary,
+            awaiting_title_write: false,
             session: None,
             generation: 0,
             last_activity: Instant::now(),
