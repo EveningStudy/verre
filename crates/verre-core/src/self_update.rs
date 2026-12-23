@@ -299,11 +299,23 @@ async fn download(url: &str, progress: &Progress) -> Result<Vec<u8>> {
 /// The new binary has to start on this machine and be the announced version: the manifest is not
 /// signed, so this is also what keeps an older signed release from being passed off as new.
 async fn try_out(binary: &Path, version: &str) -> Result<()> {
-    let run = tokio::process::Command::new(binary)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
+    let run = async {
+        loop {
+            let output = tokio::process::Command::new(binary)
+                .arg("--version")
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .output()
+                .await;
+            match output {
+                // A process started while the file was being written holds it open until its own exec.
+                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                output => return output,
+            }
+        }
+    };
     let output = tokio::time::timeout(Duration::from_secs(20), run)
         .await
         .map_err(|_| internal("The new version did not start in time"))?
@@ -456,6 +468,23 @@ mod tests {
             .install(Arc::new(|_| {}), Arc::new(|| true))
             .await;
         assert_eq!(again.unwrap_err().code, ErrorCode::Busy);
+    }
+
+    #[tokio::test]
+    async fn waits_until_nothing_holds_the_new_binary_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("verre");
+        std::fs::write(&path, program("1.1.0")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        let (tried, ()) = tokio::join!(try_out(&path, "1.1.0"), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(held);
+        });
+        tried.unwrap();
     }
 
     #[tokio::test]
