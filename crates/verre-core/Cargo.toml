@@ -10,14 +10,14 @@ rust-version.workspace = true
 [features]
 default = []
 claude = ["dep:verre-agent-claude"]
-codex = ["dep:verre-agent-codex", "dep:verre-store-antigravity", "dep:zstd"]
+codex = ["dep:verre-agent-codex", "dep:verre-store-antigravity", "dep:zstd", "dep:humantime"]
 acp = ["dep:verre-agent-acp", "dep:winreg", "dep:zstd"]
 antigravity-store = ["acp", "dep:verre-store-antigravity"]
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
 getrandom = "0.3"
-humantime = "2"
+humantime = { version = "2", optional = true }
 ignore = "0.4"
 mime_guess = "2"
 notify = "8.2"

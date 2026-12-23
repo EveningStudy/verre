@@ -774,18 +774,27 @@ impl Core {
                         })
                         .unwrap_or_else(|| UNTITLED.into());
                 }
-                let title = self.overlay(entry.thread.clone()).title;
-                let store = self.store.clone();
-                let mark = entry.mark.clone();
-                let hint = entry.hint;
-                let thread = entry.thread.clone();
                 let _edit_guard = self.history_edits.read().await;
                 if self.session_change_gen.load(Ordering::Acquire) != change_gen {
                     self.request_history_refresh();
                     return Ok(Synced::default());
                 }
-                let updated =
-                    blocking(move || store.mark(&thread, hint.as_deref(), &mark, &title)).await?;
+                let actor = if id == "claude" {
+                    self.sessions.get(&entry.thread.id)
+                } else {
+                    None
+                };
+                let mark = entry.mark.clone();
+                let hint = entry.hint;
+                let thread = entry.thread.clone();
+                let updated = if let Some(actor) = actor {
+                    blocking(move || actor.mark_claude_history(&thread, hint.as_deref(), &mark))
+                        .await?
+                } else {
+                    let title = self.overlay(thread.clone()).title;
+                    let store = self.store.clone();
+                    blocking(move || store.mark(&thread, hint.as_deref(), &mark, &title)).await?
+                };
                 drop(_edit_guard);
                 changes.upserted.extend(updated.upserted);
                 if changes.upserted.len() >= 32 && id != "deepseek" {
@@ -1531,7 +1540,12 @@ mod tests {
             if let Some(usage) = &self.initial_usage {
                 sink.send(SessionEvent::Usage(usage.clone())).unwrap();
             }
-            Ok(Arc::new(LiveSession("in-memory".into(), sink)))
+            let id = if self.id == "claude" {
+                "00000000-0000-4000-8000-000000000001"
+            } else {
+                "in-memory"
+            };
+            Ok(Arc::new(LiveSession(id.into(), sink)))
         }
 
         async fn attach(
@@ -1811,6 +1825,89 @@ mod tests {
             "Refreshed DSH title"
         );
         assert_eq!(search("searchable answer").len(), 2);
+    }
+
+    #[cfg(feature = "claude")]
+    #[tokio::test]
+    async fn claude_titles_follow_the_file_while_attached_and_after_release() {
+        let root = tempfile::tempdir().unwrap();
+        let projects = root.path().join("projects");
+        let project = projects.join("test");
+        fs::create_dir_all(&project).unwrap();
+        let agent = Arc::new(InventoryAgent {
+            id: "claude",
+            auth: Mutex::new(None),
+            listing: Mutex::new(Ok(SessionPage::default())),
+            initial_usage: None,
+        });
+        let registry = Registry::new([agent as Arc<dyn Agent>])
+            .unwrap()
+            .watch_history("claude", vec![projects]);
+        let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
+        let core = Core::new(home, registry);
+        let (live, actor) = core
+            .start(ThreadStartParams {
+                agent_id: "claude".into(),
+                cwd: project.to_string_lossy().into_owned(),
+                options: BTreeMap::new(),
+                content: vec![ContentBlock::Text {
+                    text: "Opening".into(),
+                }],
+                client_message_id: None,
+                recover_only: None,
+            })
+            .await
+            .unwrap();
+        let path = project.join(format!("{}.jsonl", live.native_id));
+        let mut rows = format!(
+            "{}\n",
+            json!({"type":"user","cwd":project,"message":{"content":"Opening"}})
+        );
+        let listed = || {
+            core.threads(ThreadsListParams::default())
+                .unwrap()
+                .threads
+                .remove(0)
+        };
+        for (row, title) in [
+            (
+                json!({"type":"last-prompt","lastPrompt":"Latest"}),
+                "Latest",
+            ),
+            (
+                json!({"type":"ai-title","aiTitle":"Generated"}),
+                "Generated",
+            ),
+            (json!({"type":"ai-title","aiTitle":"Stale"}), "Mine"),
+            (json!({"type":"custom-title","customTitle":"Mine"}), "Mine"),
+            (json!({"type":"ai-title","aiTitle":"Late"}), "Mine"),
+            (
+                json!({"type":"custom-title","customTitle":"Renamed"}),
+                "Renamed",
+            ),
+        ] {
+            rows.push_str(&format!("{row}\n"));
+            fs::write(&path, &rows).unwrap();
+            core.refresh_history().await;
+            let mut expected = live.clone();
+            expected.title = title.into();
+            assert_eq!(actor.summary(), expected);
+            assert_eq!(listed(), expected);
+            if title == "Generated" {
+                actor.set_native_title("Mine".into());
+                assert_eq!(listed().title, "Mine");
+            }
+        }
+        actor.detach(true).await.unwrap();
+        core.refresh_history().await;
+        assert!(!listed().live);
+        assert_eq!(listed().title, "Renamed");
+        assert_eq!(fs::read_to_string(&path).unwrap(), rows);
+        rows.push_str(r#"{"type":"custom-title","customTitle":"Offline"}"#);
+        fs::write(path, rows).unwrap();
+        core.refresh_history().await;
+        assert_eq!(listed().title, "Offline");
+        assert_eq!(actor.summary().title, "Offline");
     }
 
     #[tokio::test]

@@ -26,6 +26,7 @@ mod history;
 mod process_env;
 mod session;
 
+pub use history::read_session_record;
 use session::{ClaudeSession, LaunchMode};
 
 const TITLE_TIMEOUT: Duration = Duration::from_secs(45);
