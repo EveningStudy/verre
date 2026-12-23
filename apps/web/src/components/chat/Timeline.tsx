@@ -30,7 +30,9 @@ import {
   hasScrollableHistory,
   isScrollbarHit,
   isTimelineScrollTarget,
+  loadAheadPx,
   markInteractedScroller,
+  shouldAutoLoadNewer,
   shouldAutoLoadOlder,
   shouldPrefillLatest,
   timelineScrollKeyDirection,
@@ -55,8 +57,6 @@ import { type TurnMeta, turnMeta } from "./turnMeta";
 const INITIAL_ROWS = 60;
 const PAGE_ROWS = 40;
 const WINDOW_ROWS = INITIAL_ROWS + PAGE_ROWS;
-/** Older history starts loading this far (or one screen, if taller) before the reader reaches it. */
-const AUTO_LOAD_PX = 600;
 const BOTTOM_SLACK = 48;
 const USER_INTENT_MS = 320;
 const TOUCH_DRAG_PX = 10;
@@ -966,6 +966,7 @@ function ScrollingTimeline({
   const [stalled, setStalled] = useState(false);
   const stalledRef = useRef(stalled);
   stalledRef.current = stalled;
+  const newerStalledRef = useRef(false);
   const backfillPagesRef = useRef(0);
   const latestPrefillPagesRef = useRef(0);
   const backfillingRef = useRef(false);
@@ -1098,6 +1099,7 @@ function ScrollingTimeline({
         windowAnchorRef.current = captureVisibleAnchor(target);
       }
     });
+    newerStalledRef.current = fetched === "failed";
     if (fetched !== "loaded" || !mountedRef.current) return;
     const after = timelineThread(useStore.getState().open[threadId]);
     if (!after) return;
@@ -1187,11 +1189,12 @@ function ScrollingTimeline({
     const shiftOlder = (targetScroller: HTMLDivElement, list: Segment[], prevFirst: number) => {
       const target = Math.max(0, prevFirst - PAGE_ROWS);
       const anchor = captureVisibleAnchor(targetScroller);
-      const anchorRow = anchor ? rowContaining(list, anchor.itemId) : -1;
+      const bottomItem = visibleRowRange(targetScroller)?.bottom ?? anchor?.itemId;
+      const bottomRow = bottomItem ? rowContaining(list, bottomItem) : -1;
       let nextFirst = target;
       let chosenAnchor = anchor;
-      if (anchorRow >= nextFirst + WINDOW_ROWS) {
-        const minKeep = anchorRow - WINDOW_ROWS + 1;
+      if (bottomRow >= nextFirst + WINDOW_ROWS) {
+        const minKeep = bottomRow - WINDOW_ROWS + 1;
         if (minKeep < prevFirst) {
           nextFirst = minKeep;
         } else {
@@ -1272,12 +1275,21 @@ function ScrollingTimeline({
     // top then does not mean the reader wants to leave the latest messages.
     if (!shouldAutoLoadOlder(
       followRef.current, scroller, userUpUntilRef.current, userDownUntilRef.current,
-      performance.now(), AUTO_LOAD_PX, BOTTOM_SLACK,
+      performance.now(), BOTTOM_SLACK,
     )) return;
     void revealOlder();
   }, [prefillLatest, revealOlder]);
   const continueUpwardRef = useRef(continueUpward);
   continueUpwardRef.current = continueUpward;
+
+  /** Keeps history arriving below a reader heading down. A page of folded tool calls can add no
+   * height, and then no scroll event follows to ask for the next one. */
+  const continueDownward = useCallback(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller || !restoredRef.current || !hasNewerRef.current || newerStalledRef.current) return;
+    if (!shouldAutoLoadNewer(followRef.current, scroller, userUpUntilRef.current, userDownUntilRef.current)) return;
+    revealNewer();
+  }, [revealNewer]);
 
   const noteUpwardIntent = useCallback((scroller: HTMLDivElement) => {
     userUpUntilRef.current = performance.now() + USER_INTENT_MS;
@@ -1802,6 +1814,12 @@ function ScrollingTimeline({
     return () => cancelAnimationFrame(frame);
   }, [canLoadMore, stalled, continueUpward, loaded, firstRow, segments.length, restoreTick, thread?.loadingOlder]);
 
+  useEffect(() => {
+    if (!hasNewer || thread?.loadingNewer) return;
+    const frame = requestAnimationFrame(continueDownward);
+    return () => cancelAnimationFrame(frame);
+  }, [hasNewer, continueDownward, firstRow, segments.length, thread?.loadingNewer]);
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {findOpen ? (
@@ -1862,9 +1880,8 @@ function ScrollingTimeline({
 
           const movedDownNow = delta > 0 && maxTop >= prev.maxTop && downwardAccumRef.current >= 1;
           const explicitDownAtEnd = now <= userDownUntilRef.current && distanceFromBottom <= 2;
-          if (hasNewer && delta > 0 && distanceFromBottom <= Math.max(AUTO_LOAD_PX, el.clientHeight)) {
+          if (hasNewer && delta > 0 && distanceFromBottom <= loadAheadPx(el)) {
             revealNewer();
-            return;
           }
           if (nearBottom && !pointerScrollRef.current && (movedDownNow || explicitDownAtEnd)) {
             enterFollow(false);

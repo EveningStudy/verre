@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { type FollowMode, shouldAutoLoadOlder, shouldPrefillLatest } from "./timelineScroll";
+import { type FollowMode, shouldAutoLoadNewer, shouldAutoLoadOlder, shouldPrefillLatest } from "./timelineScroll";
 
 describe("shouldAutoLoadOlder", () => {
   const now = 1000;
   const shouldLoad = (mode: FollowMode, top: number, height: number, up = 0, down = 0) =>
-    shouldAutoLoadOlder(mode, { scrollTop: top, clientHeight: 700, scrollHeight: height }, up, down, now, 600, 48);
+    shouldAutoLoadOlder(mode, { scrollTop: top, clientHeight: 700, scrollHeight: height }, up, down, now, 48);
 
   it("does not walk back history when the latest collapsed page fits the viewport", () => {
     expect(shouldLoad("following", 0, 700)).toBe(false);
@@ -27,8 +27,28 @@ describe("shouldAutoLoadOlder", () => {
   });
 
   it("prefetches near the top but not beyond the prefetch distance", () => {
-    expect(shouldLoad("released", 200, 3000)).toBe(true);
-    expect(shouldLoad("released", 701, 3000, 1200)).toBe(false);
+    expect(shouldLoad("released", 2100, 6000)).toBe(true);
+    expect(shouldLoad("released", 2101, 6000, 1200)).toBe(false);
+  });
+});
+
+describe("shouldAutoLoadNewer", () => {
+  const shouldLoad = (mode: FollowMode, top: number, up: number, down: number) =>
+    shouldAutoLoadNewer(mode, { scrollTop: top, clientHeight: 700, scrollHeight: 6000 }, up, down);
+
+  it("prefetches toward the latest messages only while the reader heads down", () => {
+    expect(shouldLoad("released", 3200, 0, 1000)).toBe(true);
+    expect(shouldLoad("released", 5300, 0, 1000)).toBe(true);
+    expect(shouldLoad("released", 3199, 0, 1000)).toBe(false);
+    expect(shouldLoad("released", 5300, 1200, 1000)).toBe(false);
+    expect(shouldLoad("released", 5300, 0, 0)).toBe(false);
+    expect(shouldLoad("following", 5300, 0, 1000)).toBe(false);
+  });
+
+  it("fills a history window shorter than the viewport", () => {
+    const short = { scrollTop: 0, clientHeight: 700, scrollHeight: 700 };
+    expect(shouldAutoLoadNewer("released", short, 0, 0)).toBe(true);
+    expect(shouldAutoLoadNewer("following", short, 0, 0)).toBe(false);
   });
 });
 
@@ -41,8 +61,9 @@ describe("shouldPrefillLatest", () => {
     expect(shouldPrefillLatest(short, 200, 0)).toBe(false);
   });
 
-  it("stops when the viewport fills or the bounded prefill budget is used", () => {
-    expect(shouldPrefillLatest({ ...short, scrollHeight: 900 }, 8, 0)).toBe(false);
-    expect(shouldPrefillLatest(short, 8, 3)).toBe(false);
+  it("stops with one spare screen above or when the bounded prefill budget is used", () => {
+    expect(shouldPrefillLatest({ ...short, scrollHeight: 900 }, 8, 0)).toBe(true);
+    expect(shouldPrefillLatest({ ...short, scrollHeight: 1400 }, 8, 0)).toBe(false);
+    expect(shouldPrefillLatest(short, 8, 6)).toBe(false);
   });
 });

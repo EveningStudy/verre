@@ -3,25 +3,48 @@
 
 export type FollowMode = "following" | "released";
 
+/** History loads while the reader is still this many screens away: folded tool calls make a page
+ * of items very short, so one screen is used up before the next page arrives. */
+const LOAD_AHEAD_SCREENS = 3;
+const MIN_LOAD_AHEAD_PX = 600;
+
+export function loadAheadPx(scroller: Pick<HTMLElement, "clientHeight">): number {
+  return Math.max(MIN_LOAD_AHEAD_PX, scroller.clientHeight * LOAD_AHEAD_SCREENS);
+}
+
+/** Mirrors shouldAutoLoadOlder for a reader heading down through a detached history window. A window
+ * too short for the viewport, as after a jump to an old turn, fills without waiting for a scroll. */
+export function shouldAutoLoadNewer(
+  mode: FollowMode,
+  scroller: Pick<HTMLElement, "scrollTop" | "scrollHeight" | "clientHeight">,
+  upwardUntil: number,
+  downwardUntil: number,
+): boolean {
+  if (mode === "following") return false;
+  if (scroller.scrollHeight <= scroller.clientHeight + 1) return true;
+  if (downwardUntil <= upwardUntil) return false;
+  return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= loadAheadPx(scroller);
+}
+
 export function shouldAutoLoadOlder(
   mode: FollowMode,
   scroller: Pick<HTMLElement, "scrollTop" | "scrollHeight" | "clientHeight">,
   upwardUntil: number,
   downwardUntil: number,
   now: number,
-  loadAhead: number,
   bottomSlack: number,
 ): boolean {
   if (mode === "following" || downwardUntil > upwardUntil) return false;
   const distanceFromBottom = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
   if (distanceFromBottom < bottomSlack && now > upwardUntil) return false;
-  return scroller.scrollTop <= Math.max(loadAhead, scroller.clientHeight);
+  return scroller.scrollTop <= loadAheadPx(scroller);
 }
 
 const LATEST_PREFILL_ITEM_LIMIT = 200;
-export const MAX_LATEST_PREFILL_PAGES = 3;
+export const MAX_LATEST_PREFILL_PAGES = 6;
 
-/** A byte-limited first page can have very few items. Fill it without walking a full folded page back. */
+/** A byte-limited first page can have very few items. Fill it and one screen above it, without
+ * walking a full folded page back. */
 export function shouldPrefillLatest(
   scroller: Pick<HTMLElement, "scrollHeight" | "clientHeight">,
   itemCount: number,
@@ -29,7 +52,7 @@ export function shouldPrefillLatest(
 ): boolean {
   return pages < MAX_LATEST_PREFILL_PAGES &&
     itemCount < LATEST_PREFILL_ITEM_LIMIT &&
-    scroller.scrollHeight <= scroller.clientHeight + 1;
+    scroller.scrollHeight < scroller.clientHeight * 2;
 }
 
 export interface VisibleAnchor {

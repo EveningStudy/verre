@@ -27,6 +27,9 @@ const SIDE_ANSWER_BYTES: usize = 256 * 1024;
 /// Soft uncompressed JSON byte cap for one page of timeline items (`threads.open` / `threads.items`).
 /// At least one item is always returned so pagination always makes progress even on oversized items.
 const PAGE_BYTE_BUDGET: usize = 512 * 1024;
+/// How much more text a history page may hold when its frame is compressed or stays on this
+/// computer. Tool output shrinks at least this much; images do not, so they count this many times.
+const PAGE_TEXT_RATIO: usize = 4;
 const IDLE_OPTIONS_RETRY: Duration = Duration::from_secs(60);
 const IDLE_OPTIONS_RETRY_MAX: Duration = Duration::from_secs(30 * 60);
 
@@ -995,7 +998,7 @@ impl Thread {
     pub(crate) fn snapshot(&self, limit: Option<u32>) -> ThreadOpenResult {
         let mut state = self.state.lock().unwrap();
         state.last_access = Instant::now();
-        let page = state.page(state.items.len(), limit);
+        let page = state.page(state.items.len(), limit, 1);
         ThreadOpenResult {
             thread: self.core().overlay(state.summary.clone()),
             items: page.items,
@@ -1014,7 +1017,10 @@ impl Thread {
         before: u64,
         after: Option<u64>,
         limit: Option<u32>,
+        cheap_text: bool,
     ) -> ThreadItemsResult {
+        let ratio = if cheap_text { PAGE_TEXT_RATIO } else { 1 };
+        let budget = PAGE_BYTE_BUDGET * ratio;
         let mut state = self.state.lock().unwrap();
         state.last_access = Instant::now();
         let end = state.items.partition_point(|item| item.ordinal < before);
@@ -1024,8 +1030,8 @@ impl Thread {
             let mut stop = start;
             let mut bytes = 0usize;
             while stop < latest {
-                let item_bytes = estimated_item_bytes(&state.items[stop], PAGE_BYTE_BUDGET);
-                if stop > start && bytes.saturating_add(item_bytes) > PAGE_BYTE_BUDGET {
+                let item_bytes = estimated_item_bytes(&state.items[stop], budget, ratio);
+                if stop > start && bytes.saturating_add(item_bytes) > budget {
                     break;
                 }
                 bytes = bytes.saturating_add(item_bytes);
@@ -1036,7 +1042,7 @@ impl Thread {
                 has_more: stop < end,
             };
         }
-        state.page(end, limit)
+        state.page(end, limit, ratio)
     }
 
     pub(crate) fn find(&self, query: &str) -> ThreadFindResult {
@@ -2533,14 +2539,15 @@ impl Timeline {
         }
     }
 
-    fn page(&self, end: usize, limit: Option<u32>) -> ThreadItemsResult {
+    fn page(&self, end: usize, limit: Option<u32>, ratio: usize) -> ThreadItemsResult {
+        let budget = PAGE_BYTE_BUDGET * ratio;
         let earliest = end.saturating_sub(page_limit(limit, 200, 2000));
         let mut start = end;
         let mut bytes = 0usize;
         while start > earliest {
             let next = start - 1;
-            let item_bytes = estimated_item_bytes(&self.items[next], PAGE_BYTE_BUDGET);
-            if start < end && bytes.saturating_add(item_bytes) > PAGE_BYTE_BUDGET {
+            let item_bytes = estimated_item_bytes(&self.items[next], budget, ratio);
+            if start < end && bytes.saturating_add(item_bytes) > budget {
                 break;
             }
             bytes = bytes.saturating_add(item_bytes);
@@ -3418,7 +3425,8 @@ fn new_summary(
     summary
 }
 
-fn estimated_item_bytes(item: &Item, cap: usize) -> usize {
+/// Counts text once and encoded binary data `binary_weight` times.
+fn estimated_item_bytes(item: &Item, cap: usize, binary_weight: usize) -> usize {
     let cap = cap.saturating_add(1);
     let mut total = 128usize
         .saturating_add(item.id.len())
@@ -3439,7 +3447,7 @@ fn estimated_item_bytes(item: &Item, cap: usize) -> usize {
                     } => {
                         add(&mut total, mime_type.len().saturating_add(48));
                         if let Some(data) = data {
-                            add(&mut total, data.len());
+                            add(&mut total, data.len().saturating_mul(binary_weight));
                         }
                         if let Some(uri) = uri {
                             add(&mut total, uri.len());
@@ -3470,12 +3478,13 @@ fn estimated_item_bytes(item: &Item, cap: usize) -> usize {
                     .saturating_add(128),
             );
             if let Some(input) = &tool.input {
-                let extra = estimated_json_bytes(input, cap.saturating_sub(total));
+                let extra = estimated_json_bytes(input, cap.saturating_sub(total), binary_weight);
                 add(&mut total, extra);
             }
             if total < cap {
                 if let Some(output) = &tool.output {
-                    let extra = estimated_json_bytes(output, cap.saturating_sub(total));
+                    let extra =
+                        estimated_json_bytes(output, cap.saturating_sub(total), binary_weight);
                     add(&mut total, extra);
                 }
             }
@@ -3521,7 +3530,7 @@ fn estimated_item_bytes(item: &Item, cap: usize) -> usize {
                             &mut total,
                             mime_type
                                 .len()
-                                .saturating_add(data.len())
+                                .saturating_add(data.len().saturating_mul(binary_weight))
                                 .saturating_add(48),
                         );
                     }
@@ -3553,7 +3562,7 @@ fn estimated_item_bytes(item: &Item, cap: usize) -> usize {
         ItemKind::Notice { text, detail, .. } => {
             add(&mut total, text.len().saturating_add(48));
             if let Some(detail) = detail {
-                let extra = estimated_json_bytes(detail, cap.saturating_sub(total));
+                let extra = estimated_json_bytes(detail, cap.saturating_sub(total), binary_weight);
                 add(&mut total, extra);
             }
         }
@@ -3562,7 +3571,15 @@ fn estimated_item_bytes(item: &Item, cap: usize) -> usize {
     total
 }
 
-fn estimated_json_bytes(value: &serde_json::Value, cap: usize) -> usize {
+/// A long string without spaces or punctuation is an encoded image or file, not text.
+fn is_encoded_data(text: &str) -> bool {
+    text.len() >= 1024
+        && text.as_bytes()[..1024]
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"+/=-_:;,".contains(byte))
+}
+
+fn estimated_json_bytes(value: &serde_json::Value, cap: usize, binary_weight: usize) -> usize {
     let mut total = 0usize;
     let mut stack = vec![value];
     while let Some(node) = stack.pop() {
@@ -3570,6 +3587,9 @@ fn estimated_json_bytes(value: &serde_json::Value, cap: usize) -> usize {
             serde_json::Value::Null => 4,
             serde_json::Value::Bool(_) => 5,
             serde_json::Value::Number(_) => 12,
+            serde_json::Value::String(text) if binary_weight > 1 && is_encoded_data(text) => {
+                text.len().saturating_mul(binary_weight)
+            }
             serde_json::Value::String(text) => text.len().saturating_add(2),
             serde_json::Value::Array(items) => {
                 stack.extend(items.iter());
@@ -4095,14 +4115,14 @@ mod tests {
             state.item(user(&i.to_string(), None, "message"));
         }
         let thread = Thread::new(&core, state);
-        let older = thread.items(7, None, Some(2));
+        let older = thread.items(7, None, Some(2), false);
         assert_eq!(older.items[0].ordinal, 5);
         assert!(older.has_more);
-        let newer = thread.items(7, Some(2), Some(2));
+        let newer = thread.items(7, Some(2), Some(2), false);
         assert_eq!(newer.items[0].ordinal, 3);
         assert!(newer.has_more);
-        assert!(!thread.items(7, Some(4), Some(2)).has_more);
-        assert!(thread.items(7, Some(9), Some(2)).items.is_empty());
+        assert!(!thread.items(7, Some(4), Some(2), false).has_more);
+        assert!(thread.items(7, Some(9), Some(2), false).items.is_empty());
     }
 
     #[test]
@@ -4140,36 +4160,94 @@ mod tests {
         assert!(first.has_more);
 
         // Next backward page packs two 200 KiB items (~400 KiB <= 512 KiB) and stops before the third.
-        let second = thread.items(first.items[0].ordinal, None, Some(200));
+        let second = thread.items(first.items[0].ordinal, None, Some(200), false);
         assert_eq!(second.items.len(), 2);
         assert_eq!(second.items[0].id, "m3");
         assert_eq!(second.items[1].id, "m4");
         assert!(second.has_more);
 
         // Remaining two items finish the history.
-        let third = thread.items(second.items[0].ordinal, None, Some(200));
+        let third = thread.items(second.items[0].ordinal, None, Some(200), false);
         assert_eq!(third.items.len(), 2);
         assert_eq!(third.items[0].id, "m1");
         assert_eq!(third.items[1].id, "m2");
         assert!(!third.has_more);
 
         // Forward paging applies the same budget and still returns a single oversized item.
-        let forward_one = thread.items(u64::MAX, Some(0), Some(200));
+        let forward_one = thread.items(u64::MAX, Some(0), Some(200), false);
         assert_eq!(forward_one.items.len(), 2);
         assert_eq!(forward_one.items[0].id, "m1");
         assert_eq!(forward_one.items[1].id, "m2");
         assert!(forward_one.has_more);
 
-        let forward_two = thread.items(u64::MAX, Some(forward_one.items[1].ordinal), Some(200));
+        let forward_two = thread.items(
+            u64::MAX,
+            Some(forward_one.items[1].ordinal),
+            Some(200),
+            false,
+        );
         assert_eq!(forward_two.items.len(), 2);
         assert_eq!(forward_two.items[0].id, "m3");
         assert_eq!(forward_two.items[1].id, "m4");
         assert!(forward_two.has_more);
 
-        let forward_giant = thread.items(u64::MAX, Some(forward_two.items[1].ordinal), Some(200));
+        let forward_giant = thread.items(
+            u64::MAX,
+            Some(forward_two.items[1].ordinal),
+            Some(200),
+            false,
+        );
         assert_eq!(forward_giant.items.len(), 1);
         assert_eq!(forward_giant.items[0].id, "giant");
         assert!(!forward_giant.has_more);
+
+        let compressed = thread.items(first.items[0].ordinal, None, Some(200), true);
+        assert_eq!(compressed.items.len(), 4);
+        assert!(!compressed.has_more);
+    }
+
+    #[test]
+    fn compressed_pages_do_not_grow_with_encoded_images() {
+        let (_root, core) = test_core();
+        let mut state = Timeline::new(new_summary("fake", "images", "images".into(), None));
+        let data = "iVBORw0KGgo".repeat(20 * 1024);
+        for i in 1..=4 {
+            let call = if i % 2 == 0 {
+                serde_json::json!({ "source": { "data": data } })
+            } else {
+                serde_json::Value::Null
+            };
+            state.item(ItemDraft {
+                id: format!("t{i}"),
+                ts: Some(i),
+                turn_id: None,
+                kind: ItemKind::ToolCall(ToolCall {
+                    call_id: format!("t{i}"),
+                    kind: ToolKind::Read,
+                    name: None,
+                    title: "Read image".into(),
+                    status: ToolStatus::Completed,
+                    input: None,
+                    output: Some(call),
+                    content: if i % 2 == 0 {
+                        Vec::new()
+                    } else {
+                        vec![ToolContent::Image {
+                            mime_type: "image/png".into(),
+                            data: data.clone(),
+                        }]
+                    },
+                    locations: Vec::new(),
+                    child_thread_ids: Vec::new(),
+                }),
+            });
+        }
+        let thread = Thread::new(&core, state);
+        for compressed in [false, true] {
+            let page = thread.items(u64::MAX, None, Some(200), compressed);
+            assert_eq!(page.items.len(), 2);
+            assert!(page.has_more);
+        }
     }
 
     fn test_core() -> (tempfile::TempDir, Arc<Core>) {

@@ -1904,7 +1904,8 @@ export const actions = {
     void client().request("threads.close", { threadId }).catch(() => undefined);
   },
 
-  /** Fetches the previous page of items. Drops results if the thread reopened or the reader left history. */
+  /** Fetches the previous page of items. Drops results if the thread reopened, or if the reader left
+   * history and keeping the page would push the latest items out. */
   async loadOlder(threadId: string, wanted: () => boolean = () => true, keepLatest = false): Promise<"loaded" | "failed" | "skipped"> {
     const thread = timelineThread(get().open[threadId]);
     if (!thread || thread.loadingNewer || !thread.hasMore || thread.loadingOlder || (keepLatest && thread.history)) return "skipped";
@@ -1914,7 +1915,9 @@ export const actions = {
     try {
       const result = await client().request("threads.items", { threadId, before, limit: 200 });
       if (generations.get(threadId) !== generation) return "skipped";
-      if (!wanted()) {
+      const latest = get().open[threadId];
+      const evictsLatest = !!latest?.history || (latest?.items.length ?? 0) + result.items.length > 1400;
+      if (evictsLatest && !wanted()) {
         patchOpen(threadId, () => ({ loadingOlder: false }));
         return "skipped";
       }

@@ -360,7 +360,8 @@ async fn call(
         "threads.items" => {
             let params: ThreadItemsParams = parse(params)?;
             let thread = core.thread(&params.thread_id).await?;
-            output(thread.items(params.before, params.after, params.limit))
+            let cheap_text = connection.gzip || !client.remote();
+            output(thread.items(params.before, params.after, params.limit, cheap_text))
         }
         "threads.find" => {
             let params: ThreadFindParams = parse(params)?;
