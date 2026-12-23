@@ -1093,6 +1093,10 @@ try {
           if (request.method === "threads.start") window.heldRequest = request.id;
           if (request.method === "threads.close") window.closedThread = request.params.threadId;
         }
+        if (window.holdRecovery && request.params?.recoverOnly) {
+          window.recoveryHeld = true;
+          return;
+        }
         if (window.dropResponseFor || window.dropRequestFor) {
           if (request.method === window.dropRequestFor) {
             window.dropRequestFor = null;
@@ -1294,16 +1298,12 @@ try {
     await evaluate('window.dropResponseFor = "threads.send"');
     await sendPrompt(retryPrompt);
     await waitFor(() => evaluate("window.droppedResponse?.result"), "lost send response");
-    await waitFor(() => evaluate(`document.querySelector("textarea")?.value === ${JSON.stringify(retryPrompt)}
-      && !document.body.innerText.includes("Reconnecting") && document.body.innerText.includes(${JSON.stringify(retryPrompt)})`),
-      "retained draft and received message after reconnect");
-    await send("Page.reload");
-    await waitFor(() => evaluate(`document.querySelector("textarea")?.value === ${JSON.stringify(retryPrompt)}`),
-      "pending send draft restored after reload");
-    await click('button[aria-label="Send"]');
-    await waitFor(() => evaluate(`document.querySelector("textarea")?.value === ""`), "acknowledged retry");
+    await waitFor(() => evaluate(`document.querySelector("textarea")?.value === ""
+      && !document.querySelector("[data-outgoing]") && !document.body.innerText.includes("Reconnecting")
+      && document.body.innerText.split(${JSON.stringify(retryPrompt)}).length === 2`),
+      "message confirmed by itself after reconnect");
     assert.equal(await evaluate(`document.body.innerText.includes("Queued")`), false,
-      "retry must not queue another copy of the accepted message");
+      "recovery must not queue another copy of the accepted message");
     await click('button[aria-label="Stop"]');
     await waitFor(() => evaluate(`!document.querySelector('button[aria-label="Stop"]')`), "remote stop acknowledged");
     await send("Page.reload");
@@ -1321,12 +1321,13 @@ try {
     };
     const firstPrompt = "One native session after a lost start response";
     await openNewRemoteThread(projectPath);
-    await evaluate('window.dropResponseFor = "threads.start"');
+    await evaluate('window.holdRecovery = true; window.dropResponseFor = "threads.start"');
     await sendPrompt(firstPrompt);
     const original = await waitFor(() => evaluate("window.droppedResponse?.result?.thread.id"), "lost start response");
     assert.equal(original, "fake:live-2");
-    await waitFor(() => evaluate(`document.querySelector("textarea")?.value === ${JSON.stringify(firstPrompt)}
-      && !document.body.innerText.includes("Reconnecting")`), "retained new-thread draft after reconnect");
+    await waitFor(() => evaluate(`window.recoveryHeld
+      && document.querySelector("[data-outgoing]")?.innerText.includes(${JSON.stringify(firstPrompt)})`),
+      "message kept on screen while its delivery is being confirmed");
     await send("Page.reload");
     await waitFor(() => evaluate(`document.querySelector("textarea")?.value === ${JSON.stringify(firstPrompt)}`),
       "pending new-thread draft restored after reload");
@@ -1347,7 +1348,9 @@ try {
     await evaluate('window.dropRequestFor = "threads.start"');
     await sendPrompt(undelivered);
     await waitFor(() => evaluate("window.droppedRequest === true"), "lost start request");
-    await waitFor(() => evaluate(`!document.body.innerText.includes("Reconnecting")`), "reconnect after the missing request");
+    await textOnScreen("Verre could not confirm delivery.");
+    await waitFor(() => evaluate(`document.querySelector("textarea")?.value === ${JSON.stringify(undelivered)}`),
+      "unconfirmed message returned to the composer");
     await send("Page.reload");
     await waitFor(() => evaluate(`document.querySelector("textarea")?.value === ${JSON.stringify(undelivered)}`),
       "unconfirmed new-thread draft restored after reload");
@@ -1368,7 +1371,7 @@ try {
     await evaluate('window.droppedRequest = false; window.dropRequestFor = "threads.send"');
     await sendPrompt(verbatimResend);
     await waitFor(() => evaluate("window.droppedRequest === true"), "lost follow-up request");
-    await waitFor(() => evaluate(`!document.body.innerText.includes("Reconnecting")`), "reconnect after lost follow-up");
+    await textOnScreen("Verre could not confirm delivery.");
     await send("Page.reload");
     await waitFor(() => evaluate(`document.querySelector("textarea")?.value === ${JSON.stringify(verbatimResend)}`),
       "unconfirmed follow-up draft restored after reload");
