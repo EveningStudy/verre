@@ -119,6 +119,7 @@ export const en = {
   "drawer.child": "Child session",
   "drawer.openFull": "Open full",
   "thread.attach": "Resume session",
+  "thread.attaching": "Resuming session",
   "thread.attached": "Session resumed.",
   "thread.detach": "Release agent process",
   "thread.detached": "Agent process released. The next message resumes the session.",

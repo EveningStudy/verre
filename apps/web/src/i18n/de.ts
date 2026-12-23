@@ -121,6 +121,7 @@ export const de: Record<MessageKey, string> = {
   "drawer.child": "Subsitzung",
   "drawer.openFull": "Vollständig öffnen",
   "thread.attach": "Sitzung fortsetzen",
+  "thread.attaching": "Sitzung wird fortgesetzt",
   "thread.attached": "Sitzung fortgesetzt.",
   "thread.detach": "Agentenprozess freigeben",
   "thread.detached": "Agentenprozess freigegeben. Die nächste Nachricht setzt die Sitzung fort.",

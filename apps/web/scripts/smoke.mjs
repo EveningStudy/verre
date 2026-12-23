@@ -514,21 +514,13 @@ try {
   await click('[role="dialog"] button', "Release and end them");
   await textOnScreen("Agent process released.");
   const isLive = () => evaluate(`Boolean(document.querySelector('header [aria-label="Live"]'))`);
-  const currentRow = 'button[class*="group/sidebar-row"][aria-current="page"]';
-  await click(currentRow);
-  assert.equal(await isLive(), false, "one click only opens history");
-  const resumePoint = await visiblePoint(currentRow);
-  for (const type of ["mousePressed", "mouseReleased"]) {
-    await send("Input.dispatchMouseEvent", { type, button: "left", clickCount: 2, ...resumePoint });
-  }
-  await waitFor(isLive, "double-click resumed the session");
   const release = async () => {
     await click('button[aria-label="More actions"]');
     await click('[role="menuitem"]', "Release agent process");
     await click('[role="dialog"] button', "Release and end them");
     await waitFor(async () => !(await isLive()), "released the resumed session");
   };
-  await release();
+  assert.equal(await isLive(), false, "releasing ended the session");
   await click('button[aria-label="More actions"]');
   await click('[role="menuitem"]', "Resume session");
   await waitFor(isLive, "menu resumed the session");

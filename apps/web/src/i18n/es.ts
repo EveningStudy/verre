@@ -121,6 +121,7 @@ export const es: Record<MessageKey, string> = {
   "drawer.child": "Sesión secundaria",
   "drawer.openFull": "Abrir completa",
   "thread.attach": "Reanudar sesión",
+  "thread.attaching": "Reanudando la sesión",
   "thread.attached": "Sesión reanudada.",
   "thread.detach": "Liberar proceso del agente",
   "thread.detached": "Proceso del agente liberado. El próximo mensaje reanudará la sesión.",

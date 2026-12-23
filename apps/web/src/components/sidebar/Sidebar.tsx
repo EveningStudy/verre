@@ -49,7 +49,7 @@ import { FolderBrowser } from "../FolderBrowser";
 import { useNow } from "../hooks";
 import { ProjectMonogram } from "../ProjectMonogram";
 import { RenameDialog } from "../RenameDialog";
-import { canAttach, ThreadConnectionMenuItem, ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, ThreadUnreadMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
+import { ThreadConnectionMenuItem, ThreadCopyMarkdownMenuItem, ThreadDeleteMenuItem, ThreadResumeMenuItem, ThreadUnreadMenuItem, toggleThreadArchive } from "../ThreadMenuActions";
 import { Button } from "../ui/button";
 import {
   ContextMenu,
@@ -225,6 +225,7 @@ const ThreadRow = memo(function ThreadRow({
   const t = useT();
   const busy = needsThreadAttention(thread);
   const unread = useStore((s) => !!s.unreadCompleted[thread.id]);
+  const attaching = useStore((s) => !!s.attaching[thread.id]);
   const toggle = (event: React.SyntheticEvent) => {
     event.preventDefault();
     event.stopPropagation();
@@ -235,10 +236,6 @@ const ThreadRow = memo(function ThreadRow({
       <button
         type="button"
         aria-current={active ? "page" : undefined}
-        onDoubleClick={(event) => {
-          if (parentId || !canAttach(thread) || (event.target as Element).closest('[role="button"]')) return;
-          void actions.attach(thread.id);
-        }}
         onClick={() => {
           if (!parentId) {
             actions.navigate({ view: "thread", threadId: thread.id });
@@ -305,7 +302,9 @@ const ThreadRow = memo(function ThreadRow({
           </span>
         ) : null}
         <span className="ml-auto flex h-6 shrink-0 items-center justify-end gap-1.5 tabular-nums text-secondary-label text-xs">
-          {busy ? (
+          {attaching ? (
+            <Spinner className="size-3.5 text-muted-foreground" aria-label={t("thread.attaching")} />
+          ) : busy ? (
             <StatusLabel thread={thread} iconOnly={!!context} />
           ) : (
             <>

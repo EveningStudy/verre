@@ -176,6 +176,8 @@ interface State {
   deviceSettings: Settings | null;
   threads: Record<string, ThreadSummary>;
   threadsLoaded: boolean;
+  /** Threads whose session is being resumed on request. */
+  attaching: Record<string, true>;
   open: Record<string, OpenThread>;
   remote: RemoteStatus | null;
   storage: StorageStatus | null;
@@ -416,6 +418,7 @@ export const useStore = create<State>(() => ({
   deviceSettings: null,
   threads: {},
   threadsLoaded: false,
+  attaching: {},
   open: {},
   remote: null,
   storage: null,
@@ -2186,11 +2189,16 @@ export const actions = {
   },
 
   async attach(threadId: string) {
+    if (get().attaching[threadId]) return;
+    set({ attaching: { ...get().attaching, [threadId]: true } });
     try {
       await client().request("threads.attach", { threadId });
       toast.info(translate(resolvedLanguage(usePrefs.getState().language), "thread.attached"));
     } catch (error) {
       toast.error(errorMessage(error));
+    } finally {
+      const { [threadId]: _, ...attaching } = get().attaching;
+      set({ attaching });
     }
   },
   async detach(threadId: string, force = false): Promise<boolean> {

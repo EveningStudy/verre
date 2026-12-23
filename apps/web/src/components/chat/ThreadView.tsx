@@ -367,6 +367,7 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
     return cwd ? s.projects.find((project) => project.path.replace(/[\\/]+$/, "").toLowerCase() === cwd)?.name : undefined;
   });
   const local = useIsLocalDesktop();
+  const attaching = useStore((s) => !!s.attaching[threadId]);
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const drag = useWindowDragProps();
@@ -428,7 +429,9 @@ function ThreadHeader({ thread, threadId }: { thread: OpenThread | undefined; th
             className="inline-flex min-w-0 shrink cursor-default items-center gap-1.5 rounded-sm text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             <AgentIcon agentId={summary.agentId} className="size-3.5 shrink-0" />
-            {summary.live && !editing ? (
+            {attaching && !editing ? (
+              <Spinner className="size-3 shrink-0" aria-label={t("thread.attaching")} />
+            ) : summary.live && !editing ? (
               <span className="size-1.5 shrink-0 rounded-full bg-success" aria-label={t("thread.live")} />
             ) : null}
             {projectLabel ? <span className="max-w-36 truncate">{projectLabel}</span> : null}
