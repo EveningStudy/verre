@@ -304,6 +304,11 @@ fn fake(scenario: &str) {
                 if scenario == "dynamic-options" {
                     dynamic = ("auto".to_owned(), "medium".to_owned());
                     json!({"sessionId":session,"configOptions":dynamic_config(&dynamic.0, &dynamic.1)})
+                } else if scenario == "degraded-then-ready" && session_count == 1 {
+                    json!({"sessionId":session,"configOptions":[{
+                        "id":"mode","name":"Mode","category":"mode","currentValue":"default",
+                        "options":[{"value":"default","name":"Default"}]
+                    }]})
                 } else if scenario == "antigravity-turbo" {
                     agy_model = "cheap".to_owned();
                     agy_mode = "auto".to_owned();
@@ -543,7 +548,7 @@ fn fake(scenario: &str) {
                             json!({"sessionUpdate":"config_option_update","configOptions":config}),
                         );
                     }
-                    "hi" if scenario == "dynamic-options" => {
+                    "hi" if matches!(scenario, "dynamic-options" | "degraded-then-ready") => {
                         chunk(session, "agent_message_chunk", "ok");
                     }
                     "turbo-auto" if scenario == "antigravity-turbo" => {
@@ -1755,6 +1760,7 @@ async fn suites() {
     kiro_native_history_metadata().await;
     kiro_native_options_and_steering().await;
     antigravity_turbo_mode().await;
+    degraded_prepared_session_is_not_reused().await;
     acp_per_turn_fork().await;
     native_quota_command().await;
     a_session_the_agent_cannot_find_becomes_read_only().await;
@@ -2387,4 +2393,28 @@ async fn per_workspace_runtime_isolation() {
     assert!(agent.runtime_running());
     agent.shutdown().await;
     assert!(!agent.runtime_running());
+}
+
+async fn degraded_prepared_session_is_not_reused() {
+    let agent = agent("degraded-then-ready");
+    let first = agent.prepare_options(None, &BTreeMap::new()).await.unwrap();
+    assert!(first
+        .options
+        .iter()
+        .all(|option| option.category != verre_proto::ConfigCategory::Model));
+
+    // A retry right afterwards must open a fresh session rather than reusing the model-less one.
+    let second = agent.prepare_options(None, &BTreeMap::new()).await.unwrap();
+    assert!(second
+        .options
+        .iter()
+        .any(|option| option.category == verre_proto::ConfigCategory::Model));
+
+    let (sink, mut events) = mpsc::unbounded_channel();
+    let session = agent.start(request(vec![text("hi")]), sink).await.unwrap();
+    assert_eq!(session.native_id(), "new-2");
+    let (reason, _) = until_end(&mut events).await;
+    assert_eq!(reason, StopReason::EndTurn);
+    session.detach().await;
+    agent.shutdown().await;
 }

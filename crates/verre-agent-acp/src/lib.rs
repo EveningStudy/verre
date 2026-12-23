@@ -1062,7 +1062,13 @@ impl Agent for AcpAgent {
         selected.remove(KIRO_PERMISSIONS);
         let applied = apply_options(&session, &selected, true).await;
         let options = session.options();
-        *runtime.prepared.lock().unwrap() = Some((Instant::now(), session));
+        if has_models(&options.options) {
+            *runtime.prepared.lock().unwrap() = Some((Instant::now(), session));
+        } else {
+            // A session without models (for example during a transient backend outage) must not
+            // be reused by a retry or the next message.
+            runtime.discard_prepared(session).await;
+        }
         applied?;
         Ok(options)
     }
@@ -1596,6 +1602,12 @@ impl Agent for AcpAgent {
 
 fn session_params(id: &str, cwd: &Path) -> Value {
     json!({ "sessionId": id, "cwd": cwd, "mcpServers": [] })
+}
+
+fn has_models(options: &[ConfigOption]) -> bool {
+    options
+        .iter()
+        .any(|option| option.category == ConfigCategory::Model && !option.choices.is_empty())
 }
 
 fn workspace_key(path: &Path) -> PathBuf {

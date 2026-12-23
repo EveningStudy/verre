@@ -552,7 +552,7 @@ impl Core {
                 Ok(held) => {
                     if let Some((key, options, cached)) = held {
                         initial_options = Some((key, options));
-                        options_before = Some(cached);
+                        options_before = cached;
                     }
                 }
                 Err(error) => self

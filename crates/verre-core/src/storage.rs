@@ -252,6 +252,37 @@ impl Index {
         Ok(data.and_then(|data| serde_json::from_str(&data).ok()))
     }
 
+    /// A recent thread's remembered options for `agent_id` that include at least one model, used
+    /// as a baseline when `state.json` has no fuller entry yet.
+    pub fn agent_model_options(
+        &self,
+        agent_id: &str,
+    ) -> Result<Option<Vec<verre_proto::ConfigOption>>> {
+        let prefix = format!("{agent_id}:");
+        let end = format!("{agent_id};");
+        let conn = self.reader();
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT o.options FROM thread_options o
+                 LEFT JOIN threads t ON t.id = o.thread
+                 WHERE o.thread >= ?1 AND o.thread < ?2
+                 ORDER BY COALESCE(t.updated, 0) DESC",
+            )
+            .map_err(internal)?;
+        let rows = stmt
+            .query_map(params![prefix, end], |row| row.get::<_, String>(0))
+            .map_err(internal)?;
+        for row in rows {
+            let data = row.map_err(internal)?;
+            if let Ok(options) = serde_json::from_str::<Vec<verre_proto::ConfigOption>>(&data) {
+                if crate::sessions::models(&options).next().is_some() {
+                    return Ok(Some(options));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Records the options a thread's session reported. An empty list is kept: the agent said it
     /// has no options, which must not fall back to an older cached set.
     pub fn set_thread_options(
