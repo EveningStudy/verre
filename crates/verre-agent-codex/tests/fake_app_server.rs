@@ -796,7 +796,7 @@ async fn test_adapter() {
         match recv(&mut events).await {
             SessionEvent::Item(item) => match item.kind {
                 ItemKind::AgentMessage { text, .. } => asked |= text.starts_with("Which branch?"),
-                ItemKind::Request(request) => break request,
+                ItemKind::Request(request) if request.resolution.is_none() => break request,
                 _ => {}
             },
             SessionEvent::Status(status) => assert_ne!(status, ThreadStatus::AwaitingInput),
