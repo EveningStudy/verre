@@ -92,6 +92,10 @@ pub(super) fn spawn(
     })
 }
 
+/// How often the watchdog checks for descendants that left the original process group.
+/// Shutdown wakes `poll` immediately on pipe EOF regardless of this interval.
+const WATCHDOG_POLL_MS: libc::c_int = 1_000;
+
 /// The pre-exec watchdog stays in the child group. EOF also detects SIGKILL of Verre.
 unsafe fn watch_parent(watchdog_fd: libc::c_int, max_fd: libc::c_int, _leader: libc::pid_t) -> ! {
     if libc::dup2(watchdog_fd, libc::STDIN_FILENO) == -1 {
@@ -110,14 +114,14 @@ unsafe fn watch_parent(watchdog_fd: libc::c_int, max_fd: libc::c_int, _leader: l
         revents: 0,
     };
     loop {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        descendants.refresh();
-        let ready = libc::poll(&mut lifetime, 1, 50);
+        let ready = libc::poll(&mut lifetime, 1, WATCHDOG_POLL_MS);
         if ready > 0
             || (ready < 0 && io::Error::last_os_error().raw_os_error() != Some(libc::EINTR))
         {
             break;
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        descendants.refresh();
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     descendants.terminate();

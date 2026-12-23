@@ -12,6 +12,8 @@ pub(super) struct Tracker {
     processes: [Option<Identity>; CAPACITY],
     count: usize,
     watchdog: pid_t,
+    #[cfg(target_os = "linux")]
+    proc_children: bool,
 }
 
 /// Lists the live descendants of `leader`, for callers outside the watchdog.
@@ -31,6 +33,8 @@ impl Tracker {
             processes: [None; CAPACITY],
             count: 0,
             watchdog: libc::getpid(),
+            #[cfg(target_os = "linux")]
+            proc_children: has_proc_children(),
         };
         if let Some((identity, _)) = process(leader) {
             tracker.push(identity);
@@ -58,6 +62,10 @@ impl Tracker {
         if self.count == 0 {
             return;
         }
+        #[cfg(target_os = "linux")]
+        if self.proc_children && self.refresh_via_children() {
+            return;
+        }
         loop {
             let previous = self.count;
             visit_processes(|pid| {
@@ -83,6 +91,34 @@ impl Tracker {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    unsafe fn refresh_via_children(&mut self) -> bool {
+        let mut index = 0;
+        while index < self.count && self.count < CAPACITY {
+            let parent = self.processes[index].unwrap();
+            index += 1;
+            let ok = visit_children(parent.pid, |pid| {
+                if pid == self.watchdog || self.count == CAPACITY {
+                    return;
+                }
+                let Some((child, actual_parent)) = process(pid) else {
+                    return;
+                };
+                if actual_parent != parent.pid {
+                    return;
+                }
+                let known = &self.processes[..self.count];
+                if !known.contains(&Some(child)) {
+                    self.push(child);
+                }
+            });
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+
     pub(super) unsafe fn terminate(&mut self) {
         self.refresh();
         for identity in self.processes[..self.count].iter().flatten().rev() {
@@ -101,21 +137,166 @@ fn number(bytes: &[u8]) -> Option<u64> {
     bytes.iter().try_fold(0u64, |value, digit| {
         digit
             .is_ascii_digit()
-            .then(|| value * 10 + u64::from(*digit - b'0'))
+            .then(|| value.checked_mul(10)?.checked_add(u64::from(*digit - b'0')))
+            .flatten()
     })
 }
 
 #[cfg(target_os = "linux")]
-unsafe fn process(pid: pid_t) -> Option<(Identity, pid_t)> {
-    let mut digits = [0; 10];
-    let mut value = pid as u32;
-    let mut start = digits.len();
-    while value != 0 {
+fn format_u32(mut value: u32, buffer: &mut [u8; 10]) -> &[u8] {
+    let mut start = buffer.len();
+    loop {
         start -= 1;
-        digits[start] = b'0' + (value % 10) as u8;
+        buffer[start] = b'0' + (value % 10) as u8;
         value /= 10;
+        if value == 0 {
+            break;
+        }
     }
-    let digits = &digits[start..];
+    &buffer[start..]
+}
+
+#[cfg(target_os = "linux")]
+fn last_errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn has_proc_children() -> bool {
+    let fd = libc::open(
+        c"/proc/thread-self/children".as_ptr(),
+        libc::O_RDONLY | libc::O_CLOEXEC,
+    );
+    if fd < 0 {
+        return false;
+    }
+    libc::close(fd);
+    true
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn visit_children(pid: pid_t, mut visit: impl FnMut(pid_t)) -> bool {
+    if pid <= 0 {
+        return true;
+    }
+    let mut digits_buf = [0u8; 10];
+    let digits = format_u32(pid as u32, &mut digits_buf);
+    let mut path = [0u8; 32];
+    path[..6].copy_from_slice(b"/proc/");
+    path[6..6 + digits.len()].copy_from_slice(digits);
+    path[6 + digits.len()..12 + digits.len()].copy_from_slice(b"/task\0");
+    let dir_fd = libc::open(
+        path.as_ptr().cast(),
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+    );
+    if dir_fd < 0 {
+        let err = last_errno();
+        return err == libc::ENOENT || err == libc::ESRCH;
+    }
+    let mut ok = true;
+    let mut dir_buf = [0u8; 4096];
+    let mut read_buf = [0u8; 1024];
+    loop {
+        let read = libc::syscall(
+            libc::SYS_getdents64,
+            dir_fd,
+            dir_buf.as_mut_ptr(),
+            dir_buf.len(),
+        );
+        if read <= 0 {
+            if read < 0 && last_errno() == libc::EINTR {
+                continue;
+            }
+            break;
+        }
+        let mut offset = 0;
+        while offset + 19 < read as usize {
+            let len = u16::from_ne_bytes([dir_buf[offset + 16], dir_buf[offset + 17]]) as usize;
+            if len <= 19 || offset + len > read as usize {
+                break;
+            }
+            let raw = &dir_buf[offset + 19..offset + len];
+            offset += len;
+            let Some(end) = raw.iter().position(|byte| *byte == 0) else {
+                continue;
+            };
+            let tid_bytes = &raw[..end];
+            if tid_bytes.is_empty()
+                || tid_bytes.len() > 10
+                || !tid_bytes.iter().all(u8::is_ascii_digit)
+            {
+                continue;
+            }
+            let mut rel = [0u8; 24];
+            rel[..tid_bytes.len()].copy_from_slice(tid_bytes);
+            rel[tid_bytes.len()..tid_bytes.len() + 10].copy_from_slice(b"/children\0");
+            let child_fd = libc::openat(
+                dir_fd,
+                rel.as_ptr().cast(),
+                libc::O_RDONLY | libc::O_CLOEXEC,
+            );
+            if child_fd < 0 {
+                let err = last_errno();
+                if err == libc::ENOENT || err == libc::ESRCH {
+                    continue;
+                }
+                ok = false;
+                break;
+            }
+            let mut value: u64 = 0;
+            let mut has_digit = false;
+            loop {
+                let n = libc::read(child_fd, read_buf.as_mut_ptr().cast(), read_buf.len());
+                if n < 0 {
+                    if last_errno() == libc::EINTR {
+                        continue;
+                    }
+                    break;
+                }
+                if n == 0 {
+                    break;
+                }
+                for &byte in &read_buf[..n as usize] {
+                    if byte.is_ascii_digit() {
+                        value = value
+                            .saturating_mul(10)
+                            .saturating_add(u64::from(byte - b'0'));
+                        has_digit = true;
+                    } else if has_digit {
+                        if let Ok(child) = pid_t::try_from(value) {
+                            if child > 0 {
+                                visit(child);
+                            }
+                        }
+                        value = 0;
+                        has_digit = false;
+                    }
+                }
+            }
+            if has_digit {
+                if let Ok(child) = pid_t::try_from(value) {
+                    if child > 0 {
+                        visit(child);
+                    }
+                }
+            }
+            libc::close(child_fd);
+        }
+        if !ok {
+            break;
+        }
+    }
+    libc::close(dir_fd);
+    ok
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn process(pid: pid_t) -> Option<(Identity, pid_t)> {
+    if pid <= 0 {
+        return None;
+    }
+    let mut digits_buf = [0u8; 10];
+    let digits = format_u32(pid as u32, &mut digits_buf);
     let mut path = *b"/proc/0000000000/stat\0";
     path[6..6 + digits.len()].copy_from_slice(digits);
     path[6 + digits.len()..12 + digits.len()].copy_from_slice(b"/stat\0");
