@@ -139,6 +139,7 @@ impl Agent for CodexAgent {
                 },
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
+                side_question_history: false,
                 mention_targets: true,
                 session_management: verre_proto::SessionManagement {
                     rename: true,
@@ -323,9 +324,10 @@ impl Agent for CodexAgent {
             .ok_or_else(|| unavailable("Codex returned a thread without an id"))?;
         let live = Live::register(app, id, sink, catalog)?;
         live.hydrate(&response, 0, &req.options);
-        let started = match commands::parse(&content) {
-            Some(command) => live.run_command(command).await,
-            None => {
+        let started = match (req.gate.commit(), commands::parse(&content)) {
+            (Err(cancelled), _) => Err(cancelled),
+            (Ok(()), Some(command)) => live.run_command(command).await,
+            (Ok(()), None) => {
                 live.start_turn(
                     content,
                     input,

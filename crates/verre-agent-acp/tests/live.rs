@@ -192,6 +192,7 @@ async fn devin_round_trip() {
                 cwd: cwd.clone(),
                 content: vec![text("Reply with exactly: OK")],
                 options: BTreeMap::from([("model".into(), "swe-2-flash-medium".into())]),
+                gate: Default::default(),
             },
             sink,
         )
@@ -313,6 +314,7 @@ async fn antigravity_deletes_a_conversation_with_its_own_command() {
                 cwd: cwd.clone(),
                 content: vec![text("Reply with exactly: OK")],
                 options: BTreeMap::from([("thought_level".into(), "low".into())]),
+                gate: Default::default(),
             },
             sink,
         )

@@ -195,6 +195,7 @@ Function un.IsVerreDataEntry
   ${OrIf} $0 == "rate-limits.json"
   ${OrIf} $0 == "logs"
   ${OrIf} $0 == "raw"
+  ${OrIf} $0 == "side"
   ${OrIf} $0 == "attachments"
   ${OrIf} $0 == "voice"
   ${OrIf} $0 == "webview"

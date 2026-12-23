@@ -24,6 +24,18 @@ export function keepRecentDrafts<T>(entries: [string, T][]): [string, T][] {
   return kept.reverse();
 }
 
+/** One draft of two, the first above the second. */
+export function joinDrafts<A>(
+  first: { text: string; mentioned: string[]; attachments: A[] },
+  second: { text: string; mentioned: string[]; attachments: A[] },
+) {
+  return {
+    text: [first.text, second.text].filter((part) => part.trim()).join("\n\n"),
+    attachments: [...first.attachments, ...second.attachments],
+    mentioned: [...new Set([...first.mentioned, ...second.mentioned])],
+  };
+}
+
 export interface DraftAttachment {
   id: number;
   mimeType: string;

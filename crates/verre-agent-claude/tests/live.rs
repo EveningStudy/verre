@@ -38,6 +38,7 @@ async fn native_stream_permission_queue_and_resume() {
                     ("model".into(), "haiku".into()),
                     ("mode".into(), "manual".into()),
                 ]),
+                gate: Default::default(),
             },
             sink,
         )
@@ -169,8 +170,7 @@ async fn native_file_rewind() {
                 options: BTreeMap::from([
                     ("model".into(), "haiku".into()),
                     ("mode".into(), "acceptEdits".into()),
-                ]),
-            },
+                ]), gate: Default::default() },
             sink,
         )
         .await
@@ -301,6 +301,7 @@ async fn native_parallel_auto_title_and_live_rename() {
                 cwd: cwd.path().to_path_buf(),
                 content: prompt(opening),
                 options: BTreeMap::from([("model".into(), "haiku".into())]),
+                gate: Default::default(),
             },
             sink,
         )

@@ -18,6 +18,7 @@ pub(crate) struct Fake {
     pub cwd: PathBuf,
     pub prompts: Arc<Mutex<Vec<Vec<ContentBlock>>>>,
     pub attaches: AtomicUsize,
+    pub hold_attach: AtomicBool,
     pub detaches: Arc<AtomicUsize>,
     pub shutdowns: AtomicUsize,
     pub background: Arc<AtomicBool>,
@@ -71,6 +72,7 @@ impl Agent for Fake {
                 image_input: true,
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
+                side_question_history: true,
                 mention_targets: true,
                 session_management: SessionManagement {
                     delete: true,
@@ -324,6 +326,9 @@ impl Agent for Fake {
         _: Option<&Path>,
         sink: EventSink,
     ) -> Result<Arc<dyn Session>> {
+        while self.hold_attach.load(Ordering::Relaxed) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         self.attaches.fetch_add(1, Ordering::Relaxed);
         Ok(Arc::new(self.session(id, sink)))
     }
@@ -550,8 +555,9 @@ impl Session for FakeSession {
         Ok(())
     }
 
-    async fn side_question(&self, question: &str) -> Result<String> {
-        Ok(format!("Side answer: {question}"))
+    async fn side_question(&self, question: &str, earlier: &[SideAnswer]) -> Result<String> {
+        let earlier: Vec<_> = earlier.iter().map(|side| side.question.as_str()).collect();
+        Ok(format!("Side answer: {question} after {earlier:?}"))
     }
 
     async fn detach(&self) {

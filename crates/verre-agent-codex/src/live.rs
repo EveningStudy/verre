@@ -33,6 +33,7 @@ async fn installed_per_thread_raw_log() {
                 cwd,
                 content: text("Reply OK."),
                 options,
+                gate: Default::default(),
             },
             sink,
         )
@@ -137,6 +138,7 @@ async fn installed_app_server() {
                 cwd: cwd.clone(),
                 options: model_options.clone(),
                 content: text("Reply with exactly: OK"),
+                gate: Default::default(),
             },
             sink,
         )
@@ -183,8 +185,7 @@ async fn installed_app_server() {
     let session = agent.start(StartRequest {
         cwd,
         content: text("Run `Set-Content -LiteralPath ./approval-marker.txt -Value VERRE_APPROVAL` once, then say OK."),
-        options: model_options,
-    }, sink).await.unwrap();
+        options: model_options, gate: Default::default() }, sink).await.unwrap();
     let log = session.wire_log();
     let mut approved = false;
     let mut command_completed = false;
@@ -269,6 +270,7 @@ async fn installed_session_management_round_trip() {
                 cwd: cwd.clone(),
                 content: text("Reply OK."),
                 options,
+                gate: Default::default(),
             },
             sink,
         )

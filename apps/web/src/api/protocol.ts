@@ -54,6 +54,8 @@ import type { ThreadItemsParams } from "./bindings/ThreadItemsParams";
 import type { ThreadItemsResult } from "./bindings/ThreadItemsResult";
 import type { ThreadOpenParams } from "./bindings/ThreadOpenParams";
 import type { ThreadOpenResult } from "./bindings/ThreadOpenResult";
+import type { ThreadCancelSendParams } from "./bindings/ThreadCancelSendParams";
+import type { ThreadCancelSendResult } from "./bindings/ThreadCancelSendResult";
 import type { ThreadQueueCancelParams } from "./bindings/ThreadQueueCancelParams";
 import type { ThreadQueueCancelResult } from "./bindings/ThreadQueueCancelResult";
 import type { ThreadRawParams } from "./bindings/ThreadRawParams";
@@ -115,6 +117,7 @@ export interface Methods {
   "threads.find": [ThreadFindParams, ThreadFindResult];
   "threads.start": [ThreadStartParams, ThreadResult];
   "threads.send": [ThreadSendParams, Empty];
+  "threads.cancelSend": [ThreadCancelSendParams, ThreadCancelSendResult];
   "threads.cancelQueued": [ThreadQueueCancelParams, ThreadQueueCancelResult];
   "threads.fork": [ThreadForkParams, ThreadResult];
   "threads.interrupt": [ThreadIdParams, Empty];
@@ -130,6 +133,7 @@ export interface Methods {
   "threads.rollback": [ThreadRollbackParams, ThreadOpenResult];
   "threads.rewindFiles": [ThreadRewindFilesParams, RewindFilesResult];
   "threads.sideQuestion": [ThreadSideQuestionParams, ThreadSideQuestionResult];
+  "threads.clearSideAnswers": [ThreadIdParams, Empty];
   "search.threads": [SearchParams, SearchResult];
   "fs.list": [FsListParams, FsListResult];
   "fs.find": [FsFindParams, FsFindResult];

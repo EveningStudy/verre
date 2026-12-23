@@ -39,6 +39,7 @@ export type { SearchHit } from "./bindings/SearchHit";
 export type { ThreadFindMatch } from "./bindings/ThreadFindMatch";
 export type { ServerEvent } from "./bindings/ServerEvent";
 export type { Settings } from "./bindings/Settings";
+export type { SideAnswer } from "./bindings/SideAnswer";
 export type { SessionManagement } from "./bindings/SessionManagement";
 export type { StorageFolder } from "./bindings/StorageFolder";
 export type { StorageKind } from "./bindings/StorageKind";

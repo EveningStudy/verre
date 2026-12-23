@@ -5,7 +5,7 @@ import type { ContentBlock, Item, ItemOf, RewindFilesResult } from "~/api/types"
 import { type MessageKey, type Translate, useT } from "~/i18n";
 import { formatDuration, samePath } from "~/lib/format";
 import { cn } from "~/lib/utils";
-import { actions, isCatalogStub, newDraftKey, timelineThread, useStore } from "~/state/store";
+import { actions, isCatalogStub, newDraftKey, shownOutgoing, timelineThread, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { useNow } from "../hooks";
 import { isQuickChatFolder } from "~/lib/quickChats";
@@ -16,6 +16,7 @@ import { focusComposer } from "./Composer";
 import { isNativeForkTurnId, resolveMessageEditActions } from "./historyEdit";
 import { ThreadCwdContext, UnobservedCallsContext } from "./threadContext";
 import { AnswerFooter, AgentMessage, NoticeRow, PlanCard, Reasoning, RequestItem, ToolCallRow, TurnEnd, UserMessage } from "./Items";
+import { OutgoingMessage } from "./OutgoingMessage";
 import { SelectionActions } from "./SelectionActions";
 import { answerMarkdown } from "./math";
 import { diffStats } from "./ToolDetails";
@@ -584,7 +585,8 @@ function TimelineRows({ rows, model, items, threadId, isPrimary }: { rows: Segme
     };
   }, [items]);
 
-  const showWorkingRow = working && !hasVisibleLive && rows.at(-1) === model.segments.at(-1);
+  const outgoing = useStore((s) => isPrimary && !!shownOutgoing(s, threadId));
+  const showWorkingRow = working && !outgoing && !hasVisibleLive && rows.at(-1) === model.segments.at(-1);
 
   return (
     <ThreadCwdContext value={cwd}>
@@ -938,6 +940,11 @@ function ScrollingTimeline({
   const live = useStore((s) => s.open[threadId]);
   const thread = useMemo(() => timelineThread(live), [live]);
   const items = useMemo(() => thread?.items ?? [], [thread?.items]);
+  const outgoing = useStore((s) => (isPrimary ? shownOutgoing(s, threadId) : null));
+  const agentName = useStore((s) => {
+    const agentId = (s.threads[threadId] ?? s.open[threadId]?.summary)?.agentId;
+    return s.agents.find((agent) => agent.id === agentId)?.name ?? agentId ?? "";
+  });
   const scrollerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const [memory] = useState(() => scrollMemory.get(threadId));
@@ -1878,7 +1885,7 @@ function ScrollingTimeline({
               </Button>
             </div>
           ) : null}
-          {!thread ? (
+          {outgoing && rows.length === 0 ? null : !thread ? (
             <div className="flex justify-center py-16">
               <Spinner className="text-muted-foreground" />
             </div>
@@ -1906,6 +1913,7 @@ function ScrollingTimeline({
               </FindRevealContext>
             </Fragment>
           )}
+          {outgoing ? <OutgoingMessage key={outgoing.id} message={outgoing} agentName={agentName} /> : null}
           {pageEnd && thread?.history ? (
             <div className="mt-4 flex justify-center">
               <Button

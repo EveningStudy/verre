@@ -897,6 +897,7 @@ fn request(content: Vec<ContentBlock>) -> StartRequest {
         cwd: env::current_dir().unwrap(),
         content,
         options: BTreeMap::new(),
+        gate: Default::default(),
     }
 }
 
@@ -1369,6 +1370,7 @@ async fn antigravity_turbo_mode() {
                 cwd: env::current_dir().unwrap(),
                 content: vec![text("turbo-auto")],
                 options: BTreeMap::from([("mode".into(), "turbo".into())]),
+                gate: Default::default(),
             },
             sink,
         )
@@ -2082,6 +2084,7 @@ async fn suites() {
                 cwd: env::current_dir().unwrap(),
                 content: vec![text("stale-model-must-not-send")],
                 options: BTreeMap::from([("model".into(), "retired".into())]),
+                gate: Default::default(),
             },
             sink,
         )
@@ -2106,6 +2109,7 @@ async fn suites() {
                 cwd: env::current_dir().unwrap(),
                 content: vec![text("hi")],
                 options: BTreeMap::new(),
+                gate: Default::default(),
             },
             sink,
         )
@@ -2140,6 +2144,7 @@ async fn suites() {
                     ("effortLevel".into(), "high".into()),
                     ("model".into(), "pro".into()),
                 ]),
+                gate: Default::default(),
             },
             sink,
         )
@@ -2264,6 +2269,7 @@ async fn per_workspace_runtime_isolation() {
                 cwd: dir_a.clone(),
                 content: vec![text("where")],
                 options: BTreeMap::new(),
+                gate: Default::default(),
             },
             sink_a1,
         )
@@ -2280,6 +2286,7 @@ async fn per_workspace_runtime_isolation() {
                 cwd: dir_b.clone(),
                 content: vec![text("where")],
                 options: BTreeMap::new(),
+                gate: Default::default(),
             },
             sink_b1,
         )
@@ -2301,6 +2308,7 @@ async fn per_workspace_runtime_isolation() {
                 cwd: dir_a.clone(),
                 content: vec![text("where")],
                 options: BTreeMap::new(),
+                gate: Default::default(),
             },
             sink_a2,
         )

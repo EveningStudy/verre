@@ -612,6 +612,7 @@ async fn test_adapter() {
                         uri: None,
                     },
                 ],
+                gate: Default::default(),
             },
             sink,
         )
@@ -624,6 +625,7 @@ async fn test_adapter() {
                 cwd: cwd.clone(),
                 options: BTreeMap::new(),
                 content: vec![text("other")],
+                gate: Default::default(),
             },
             sink,
         )
@@ -671,6 +673,7 @@ async fn test_adapter() {
                 ]
                 .into(),
                 content: vec![text("third")],
+                gate: Default::default(),
             },
             sink,
         )
@@ -684,6 +687,7 @@ async fn test_adapter() {
                 cwd: PathBuf::from("scratch"),
                 options: BTreeMap::new(),
                 content: vec![text("/review check auth")],
+                gate: Default::default(),
             },
             sink,
         )
@@ -783,7 +787,7 @@ async fn test_adapter() {
         .iter()
         .any(|option| option.id == "effort" && option.current_value == "high"));
     assert_eq!(
-        first.side_question("What is running?").await.unwrap(),
+        first.side_question("What is running?", &[]).await.unwrap(),
         "Waiting for approval."
     );
     first.send(vec![text("steer exactly")]).await.unwrap();
@@ -834,7 +838,7 @@ async fn test_adapter() {
     }
     assert!(merged_usage);
     assert_eq!(
-        first.side_question("After stop?").await.unwrap(),
+        first.side_question("After stop?", &[]).await.unwrap(),
         "The turn was interrupted."
     );
     let first_page = agent.list(None).await.unwrap();
@@ -870,19 +874,19 @@ async fn test_adapter() {
         .any(|option| option.id == "approvalPolicy" && option.current_value == "never"));
     while recv(&mut forked_events).await != SessionEvent::Title("Forked".into()) {}
     assert_eq!(
-        forked.side_question("From fork?").await.unwrap(),
+        forked.side_question("From fork?", &[]).await.unwrap(),
         "Branched cleanly."
     );
     forked.detach().await;
     assert_eq!(
-        forked.side_question("Closed?").await.unwrap_err().code,
+        forked.side_question("Closed?", &[]).await.unwrap_err().code,
         ErrorCode::AgentUnavailable
     );
     let (sink, _empty_events) = mpsc::unbounded_channel();
     let empty_thread = agent.attach("empty-thread", None, sink).await.unwrap();
     assert_eq!(
         empty_thread
-            .side_question("No turns yet?")
+            .side_question("No turns yet?", &[])
             .await
             .unwrap_err()
             .code,
@@ -894,12 +898,12 @@ async fn test_adapter() {
     assert_eq!(resumed.native_id(), "saved");
     while recv(&mut resumed_events).await != SessionEvent::Title("Renamed".into()) {}
     assert_eq!(
-        resumed.side_question("From resume?").await.unwrap(),
+        resumed.side_question("From resume?", &[]).await.unwrap(),
         "Resumed cleanly."
     );
     assert_eq!(
         resumed
-            .side_question("Tool attempt?")
+            .side_question("Tool attempt?", &[])
             .await
             .unwrap_err()
             .code,
@@ -907,7 +911,7 @@ async fn test_adapter() {
     );
     assert_eq!(
         resumed
-            .side_question("Blank answer?")
+            .side_question("Blank answer?", &[])
             .await
             .unwrap_err()
             .code,
@@ -915,7 +919,7 @@ async fn test_adapter() {
     );
     assert_eq!(
         resumed
-            .side_question("Unsupported method?")
+            .side_question("Unsupported method?", &[])
             .await
             .unwrap_err()
             .code,

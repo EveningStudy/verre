@@ -232,7 +232,12 @@ impl Connection {
             let _ = sender.send(reply);
         }))?;
         let pending = Pending(self, id);
-        let timeout = if method == "authenticate" { 300 } else { 30 };
+        let timeout = match method {
+            "authenticate" => 300,
+            // The agent may start its own services or load a long conversation first.
+            "initialize" | "session/new" | "session/load" | "session/resume" => 120,
+            _ => 30,
+        };
         let result = tokio::time::timeout(Duration::from_secs(timeout), async {
             self.write(json!({ "id": id, "method": method, "params": params }))
                 .await?;

@@ -43,6 +43,8 @@ pub enum ErrorCode {
     /// Processes started by the thread are still running; retry with `force` to end them.
     BackgroundWork,
     DeliveryUnknown,
+    /// The user took the message back before it reached the agent.
+    Cancelled,
     Internal,
 }
 
@@ -417,6 +419,9 @@ pub struct ThreadOpenResult {
     pub usage: ThreadUsage,
     #[serde(default)]
     pub queue: Vec<QueuedMessage>,
+    /// Oldest first.
+    #[serde(default)]
+    pub side_answers: Vec<SideAnswer>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -546,6 +551,22 @@ pub struct ThreadSendParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub recover_only: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadCancelSendParams {
+    /// The `clientMessageId` of a `threads.start` or `threads.send` still waiting for its answer.
+    pub client_message_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ThreadCancelSendResult {
+    /// False when the message already went to the agent or no such request is waiting.
+    pub cancelled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

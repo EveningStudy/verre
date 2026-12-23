@@ -7,17 +7,22 @@ use std::{
 };
 
 use serde_json::{json, Value};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
-use verre_agent_api::{process::SpawnSpec, Agent, SessionEvent, StartRequest};
+use tokio::sync::mpsc::{self, unbounded_channel, UnboundedReceiver};
+use verre_agent_api::{process::SpawnSpec, Agent, SendGate, SessionEvent, StartRequest};
 use verre_agent_claude::ClaudeAgent;
 use verre_proto::{
     rpc::ErrorCode, ContentBlock, ItemKind, NoticeLevel, RawDirection, RequestResolution,
-    StopReason, ThreadSource, ThreadStatus, ToolContent, ToolKind, ToolStatus,
+    SideAnswer, StopReason, ThreadSource, ThreadStatus, ToolContent, ToolKind, ToolStatus,
 };
 
 const PROMPT: &str = "  Original prompt: \"你好\"\r\n\n  ";
 const ID: &str = "00c02626-cafe-4abc-baba-000010000019";
 const ASSISTANT_ID: &str = "811be3aa-d4ae-4457-b2f1-304fb4114dbd";
+const PROBE_ARGS: &[&str] = &[
+    "--no-session-persistence",
+    "--settings",
+    r#"{"disableAllHooks":true}"#,
+];
 const PREFIX: &[&str] = &[
     "-p",
     "--input-format",
@@ -108,6 +113,28 @@ async fn test() {
     assert!(unauthed_info.installed);
     assert_eq!(unauthed_info.error, None);
 
+    let mut slow = SpawnSpec::new(env::current_exe().unwrap());
+    slow.env
+        .insert("FAKE_CLAUDE_MODE".into(), "slow_hook".into());
+    let slow = ClaudeAgent::from_spec(Some(slow), temp.path());
+    slow.options(Some(temp.path()), &BTreeMap::new())
+        .await
+        .expect("reading options must not wait for the user's hooks");
+    let gate = SendGate::default();
+    let (sink, _events) = mpsc::unbounded_channel();
+    let request = StartRequest {
+        cwd: temp.path().into(),
+        content: vec![ContentBlock::Text { text: "Hi".into() }],
+        options: BTreeMap::new(),
+        gate: gate.clone(),
+    };
+    let (started, cancelled) = tokio::join!(slow.start(request, sink), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        gate.cancel()
+    });
+    assert!(cancelled);
+    assert_eq!(started.err().unwrap().code, ErrorCode::Cancelled);
+
     let mut crashing = SpawnSpec::new(env::current_exe().unwrap());
     crashing
         .env
@@ -137,6 +164,7 @@ async fn test() {
                     },
                 ],
                 options: BTreeMap::new(),
+                gate: Default::default(),
             },
             sink,
         )
@@ -228,7 +256,7 @@ async fn test() {
         };
         if step == "always" {
             assert_eq!(
-                session.side_question("What now?").await.unwrap(),
+                session.side_question("What now?", &[]).await.unwrap(),
                 "Side answer"
             );
             let checkpoint = prompt_id.as_deref().unwrap();
@@ -342,12 +370,25 @@ async fn test() {
     assert!(!unavailable.can_rewind && unavailable.dry_run);
     assert_eq!(unavailable.error.as_deref(), Some("No checkpoint"));
     assert!(unavailable.files_changed.is_empty());
+    let earlier = SideAnswer {
+        id: "side".into(),
+        ts: 0,
+        question: "What now?".into(),
+        answer: "Side answer".into(),
+    };
     assert_eq!(
-        session.side_question("And then?").await.unwrap(),
+        session
+            .side_question("And then?", &[earlier])
+            .await
+            .unwrap(),
         "Side answer"
     );
     assert_eq!(
-        session.side_question("no answer").await.unwrap_err().code,
+        session
+            .side_question("no answer", &[])
+            .await
+            .unwrap_err()
+            .code,
         ErrorCode::Internal
     );
     assert!(session
@@ -625,6 +666,7 @@ async fn context_usage(root: &Path) {
                 cwd: root.into(),
                 content: vec![text("ping")],
                 options: BTreeMap::new(),
+                gate: Default::default(),
             },
             sink,
         )
@@ -756,6 +798,7 @@ async fn verre_entrypoint_history_and_native_fast_mode() {
                 cwd: temp.path().to_path_buf(),
                 content: vec![text("ping")],
                 options: BTreeMap::from([("model".into(), "opus".into())]),
+                gate: Default::default(),
             },
             sink,
         )
@@ -790,6 +833,7 @@ async fn verre_entrypoint_history_and_native_fast_mode() {
                     ("model".into(), "opus".into()),
                     ("speed".into(), "standard".into()),
                 ]),
+                gate: Default::default(),
             },
             sink,
         )
@@ -857,6 +901,7 @@ async fn verre_entrypoint_history_and_native_fast_mode() {
                     cwd: temp.path().to_path_buf(),
                     content: vec![text("ping")],
                     options: BTreeMap::from([("model".into(), "opus".into())]),
+                    gate: Default::default(),
                 },
                 sink,
             )
@@ -892,6 +937,7 @@ async fn verre_entrypoint_history_and_native_fast_mode() {
                 cwd: temp.path().to_path_buf(),
                 content: vec![text("ping")],
                 options: BTreeMap::from([("model".into(), "opus".into())]),
+                gate: Default::default(),
             },
             sink,
         )
@@ -1016,7 +1062,7 @@ fn fake(args: &[String]) {
         extra.is_empty()
             || extra == ["--effort", "low"]
             || extra == ["--model", "opus"]
-            || extra == ["--no-session-persistence"]
+            || extra == PROBE_ARGS
             || matches!(
                 extra
                     .iter()
@@ -1057,6 +1103,16 @@ fn fake(args: &[String]) {
         Some("crash_stderr") => {
             eprintln!("error: unknown option --bad-flag");
             std::process::exit(1);
+        }
+        Some("slow_hook") if !args.iter().any(|arg| arg.contains("disableAllHooks")) => {
+            emit(
+                json!({"type":"system","subtype":"hook_started","hook_id":"h1","hook_name":"SessionStart:startup","hook_event":"SessionStart"}),
+            );
+            for line in io::stdin().lock().lines() {
+                let row: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                assert_ne!(row["type"], "user", "a cancelled message reached Claude");
+            }
+            return;
         }
         Some("auth_required") => {
             let line = io::stdin().lock().lines().next().unwrap().unwrap();
@@ -1206,8 +1262,12 @@ fn fake(args: &[String]) {
                         json!({})
                     }
                     "side_question" => {
-                        let expected =
+                        let mut expected =
                             json!({"subtype":"side_question","question":req["question"]});
+                        if req["question"] == "And then?" {
+                            expected["history"] =
+                                json!([{"question":"What now?","response":"Side answer"}]);
+                        }
                         assert_eq!(req, &expected);
                         if req["question"] == "no answer" {
                             json!({"response":null})

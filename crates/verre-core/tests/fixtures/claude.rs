@@ -242,6 +242,7 @@ pub async fn exercise() {
     let side = json!({"threadId": THREAD_ID, "question": "What now?"});
     let answered = client.call("threads.sideQuestion", side.clone()).await;
     assert_eq!(answered, json!({"answer": "Side answer"}));
+    client.call("threads.sideQuestion", side.clone()).await;
     let mut empty = side.clone();
     empty["question"] = json!("  ");
     assert_eq!(
@@ -251,6 +252,7 @@ pub async fn exercise() {
     let opened = client.call("threads.open", thread.clone()).await;
     assert_eq!(opened["thread"]["live"], true);
     assert_eq!(opened["items"].as_array().unwrap().len(), 3);
+    assert_eq!(opened["sideAnswers"].as_array().unwrap().len(), 2);
 
     let rollback = json!({"threadId": THREAD_ID, "beforeTurnId": CHECKPOINT, "lastSeenUserMessageId": CHECKPOINT});
     let missing = json!({"threadId": THREAD_ID, "beforeTurnId": "00c02626-cafe-4abc-baba-000010000029", "lastSeenUserMessageId": CHECKPOINT});
@@ -370,6 +372,7 @@ pub fn fake() {
     }
     let mode = flag(&args, "--permission-mode").unwrap_or("default");
     let mut active = false;
+    let mut side_asked = false;
     let mut marker = None;
     for line in io::stdin().lock().lines() {
         let row: Value = serde_json::from_str(&line.unwrap()).unwrap();
@@ -408,10 +411,13 @@ pub fn fake() {
                 }
             }
             "side_question" => {
-                assert_eq!(
-                    request,
-                    &json!({"subtype":"side_question","question":"What now?"})
-                );
+                let mut expected = json!({"subtype":"side_question","question":"What now?"});
+                if side_asked {
+                    expected["history"] =
+                        json!([{"question":"What now?","response":"Side answer"}]);
+                }
+                side_asked = true;
+                assert_eq!(request, &expected);
                 json!({"response": "Side answer", "synthetic": false})
             }
             "rewind_conversation" if request["target_message_uuid"] == CHECKPOINT => {

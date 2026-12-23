@@ -1,5 +1,6 @@
 import { ArrowUpIcon, CircleAlertIcon, Trash2Icon, XIcon } from "lucide-react";
 import { useEffect, useRef } from "react";
+import type { SideAnswer } from "~/api/types";
 import { useT } from "~/i18n";
 import { actions, canAskSide, type SideQuestion, useStore } from "~/state/store";
 import { Markdown } from "../chat/Markdown";
@@ -8,17 +9,23 @@ import { Tip } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
 import { DrawerHeader } from "./DrawerHeader";
 
-const NONE: SideQuestion[] = [];
+const NO_QUESTIONS: SideQuestion[] = [];
+const NO_ANSWERS: SideAnswer[] = [];
 
 export function SidePanel({ threadId }: { threadId: string }) {
   const t = useT();
-  const entries = useStore((s) => s.sideQuestions[threadId] ?? NONE);
+  const answers = useStore((s) => s.open[threadId]?.sideAnswers ?? NO_ANSWERS);
+  const questions = useStore((s) => s.sideQuestions[threadId] ?? NO_QUESTIONS);
+  const agent = useStore((s) => {
+    const agentId = (s.threads[threadId] ?? s.open[threadId]?.summary)?.agentId;
+    return s.agents.find((entry) => entry.id === agentId);
+  });
   const supported = useStore((s) => canAskSide(s, threadId));
   const text = useStore((s) => s.sideDrafts[threadId] ?? "");
   const setText = (value: string) => actions.setSideDraft(threadId, value);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const pending = entries.some((entry) => entry.answer === null && entry.error === null);
+  const pending = questions.some((entry) => entry.error === null);
 
   useEffect(() => {
     const input = inputRef.current;
@@ -30,7 +37,7 @@ export function SidePanel({ threadId }: { threadId: string }) {
   useEffect(() => {
     const list = listRef.current;
     if (list) list.scrollTop = list.scrollHeight;
-  }, [entries]);
+  }, [answers, questions]);
 
   const canAsk = supported && !pending && text.trim() !== "";
   const ask = () => {
@@ -43,7 +50,7 @@ export function SidePanel({ threadId }: { threadId: string }) {
     <>
       <DrawerHeader>
         <span className="min-w-0 flex-1 truncate text-sm font-medium">{t("side.title")}</span>
-        {entries.length > 0 ? (
+        {answers.length + questions.length > 0 ? (
           <Tip label={t("side.clear")}>
             <Button size="icon-sm" variant="ghost" aria-label={t("side.clear")} disabled={pending} onClick={() => actions.clearSide(threadId)}>
               <Trash2Icon />
@@ -57,17 +64,19 @@ export function SidePanel({ threadId }: { threadId: string }) {
         </Tip>
       </DrawerHeader>
       <div ref={listRef} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
-        {entries.length === 0 ? <p className="m-auto max-w-64 text-center text-sm text-muted-foreground">{t("side.empty")}</p> : null}
-        {entries.map((entry) => (
+        {answers.length + questions.length === 0 ? <p className="m-auto max-w-64 text-center text-sm text-muted-foreground">{t("side.empty")}</p> : null}
+        {answers.map((entry) => (
           <div key={entry.id} data-side-question className="flex flex-col gap-2">
-            <div className="max-w-[85%] self-end rounded-2xl bg-message px-3.5 py-2 text-sm leading-relaxed break-words whitespace-pre-wrap text-message-foreground">
-              {entry.question}
+            <Asked question={entry.question} />
+            <div className="min-w-0 text-sm leading-relaxed">
+              <Markdown text={entry.answer} />
             </div>
-            {entry.answer !== null ? (
-              <div className="min-w-0 text-sm leading-relaxed">
-                <Markdown text={entry.answer} />
-              </div>
-            ) : entry.error !== null ? (
+          </div>
+        ))}
+        {questions.map((entry) => (
+          <div key={entry.id} data-side-question className="flex flex-col gap-2">
+            <Asked question={entry.question} />
+            {entry.error !== null ? (
               <div className="flex items-start gap-2 text-sm text-error-foreground">
                 <CircleAlertIcon className="mt-1 size-3.5 shrink-0" />
                 <span className="min-w-0 break-words">{entry.error}</span>
@@ -77,6 +86,9 @@ export function SidePanel({ threadId }: { threadId: string }) {
             )}
           </div>
         ))}
+        {agent && !agent.capabilities.sideQuestionHistory && answers.length > 0 ? (
+          <p className="text-center text-xs text-muted-foreground">{t("side.separate", { agent: agent.name })}</p>
+        ) : null}
       </div>
       <div className="shrink-0 px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
         <div className="flex items-end gap-1.5 rounded-2xl border bg-card/60 p-1.5 focus-within:border-ring/50">
@@ -104,5 +116,13 @@ export function SidePanel({ threadId }: { threadId: string }) {
         </div>
       </div>
     </>
+  );
+}
+
+function Asked({ question }: { question: string }) {
+  return (
+    <div className="max-w-[85%] self-end rounded-2xl bg-message px-3.5 py-2 text-sm leading-relaxed break-words whitespace-pre-wrap text-message-foreground">
+      {question}
+    </div>
   );
 }

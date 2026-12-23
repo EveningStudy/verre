@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::{json, Value};
@@ -16,8 +16,8 @@ use verre_proto::{
     rpc::{ErrorCode, RewindFilesResult},
     ConfigCategory, ConfigChoice, ConfigOption, ContentBlock, InteractionRequest, ItemKind,
     NoticeLevel, PermissionOption, PermissionOptionKind, Question, QuestionChoice, RateLimit,
-    RequestBody, RequestResolution, SlashCommand, StopReason, ThreadStatus, ThreadUsage,
-    TokenUsage,
+    RequestBody, RequestResolution, SideAnswer, SlashCommand, StopReason, ThreadStatus,
+    ThreadUsage, TokenUsage,
 };
 
 use crate::{
@@ -29,6 +29,12 @@ use crate::{
 
 const DISABLE_CHECKPOINTING: &str = "CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING";
 const ENABLE_CHECKPOINTING: &str = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING";
+
+/// How long Claude Code may start without a sign of progress.
+const STARTUP_QUIET: Duration = Duration::from_secs(60);
+/// The user's startup hooks may take longer. Claude Code ends each one at its own timeout, 10
+/// minutes by default.
+const STARTUP_LIMIT: Duration = Duration::from_secs(15 * 60);
 
 pub(crate) struct ClaudeSession {
     id: String,
@@ -62,6 +68,54 @@ struct State {
     context: Context,
     context_refresh: Option<watch::Sender<bool>>,
     has_native_title: bool,
+    startup: Option<Startup>,
+}
+
+/// Claude Code answers `initialize` only after the user's `SessionStart` hooks finish.
+struct Startup {
+    /// Names of the hooks running now, by their ID.
+    hooks: BTreeMap<String, String>,
+    progress: Instant,
+}
+
+impl Startup {
+    fn new() -> Self {
+        Self {
+            hooks: BTreeMap::new(),
+            progress: Instant::now(),
+        }
+    }
+
+    fn observe(&mut self, row: &Value) {
+        let Some(id) = string(row, "hook_id") else {
+            return;
+        };
+        match string(row, "subtype") {
+            Some("hook_started") => {
+                let name = string(row, "hook_name").unwrap_or("hook");
+                self.hooks.insert(id.into(), name.into());
+            }
+            Some("hook_response") => {
+                self.hooks.remove(id);
+            }
+            Some("hook_progress") => {}
+            _ => return,
+        }
+        self.progress = Instant::now();
+    }
+
+    fn stalled(&self, now: Instant) -> bool {
+        self.hooks.is_empty() && now.duration_since(self.progress) >= STARTUP_QUIET
+    }
+
+    fn timed_out(&self) -> String {
+        match self.hooks.values().next() {
+            Some(name) => format!(
+                "Claude Code did not start because its {name} hook did not finish. Check the hooks in your Claude Code settings"
+            ),
+            None => "Claude Code did not finish starting in time".into(),
+        }
+    }
 }
 
 struct Permission {
@@ -190,6 +244,7 @@ impl ClaudeSession {
             effort: choices.get("effort").cloned().unwrap_or_default(),
             speed: choices.get("speed").cloned().unwrap_or_default(),
             native_fast_mode_candidate,
+            startup: Some(Startup::new()),
             ..State::default()
         };
         state.context.windows = windows;
@@ -277,10 +332,36 @@ impl ClaudeSession {
         self.initialize_inner(false).await
     }
 
+    async fn wait_for_startup(&self, limit: Duration) -> Result<Value> {
+        let started = Instant::now();
+        let stalled = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let state = self.state.lock().unwrap();
+                let Some(startup) = &state.startup else {
+                    continue;
+                };
+                let now = Instant::now();
+                if startup.stalled(now) || now.duration_since(started) >= limit {
+                    return startup.timed_out();
+                }
+            }
+        };
+        let reply = tokio::select! {
+            reply = self.control(json!({"subtype":"initialize"}), limit + STARTUP_QUIET) => reply,
+            message = stalled => Err(AgentError::new(ErrorCode::AgentUnavailable, message)),
+        };
+        self.state.lock().unwrap().startup = None;
+        reply
+    }
+
     async fn initialize_inner(&self, apply_native_fast: bool) -> Result<()> {
-        let reply = self
-            .control(json!({"subtype":"initialize"}), Duration::from_secs(60))
-            .await?;
+        let limit = if apply_native_fast {
+            STARTUP_LIMIT
+        } else {
+            STARTUP_QUIET
+        };
+        let reply = self.wait_for_startup(limit).await?;
         let (explicit_speed, check_native_fast) = {
             let mut state = self.state.lock().unwrap();
             if let Some(mode) = string(&reply, "current_permission_mode") {
@@ -582,6 +663,9 @@ impl ClaudeSession {
         let mut unsupported = None;
         {
             let mut state = self.state.lock().unwrap();
+            if let Some(startup) = &mut state.startup {
+                startup.observe(row);
+            }
             match string(row, "type") {
                 Some("control_response") => {
                     let response = &row["response"];
@@ -944,8 +1028,14 @@ impl Session for ClaudeSession {
         })
     }
 
-    async fn side_question(&self, question: &str) -> Result<String> {
-        let request = json!({"subtype":"side_question","question":question});
+    async fn side_question(&self, question: &str, earlier: &[SideAnswer]) -> Result<String> {
+        let mut request = json!({"subtype":"side_question","question":question});
+        if !earlier.is_empty() {
+            request["history"] = earlier
+                .iter()
+                .map(|side| json!({"question":side.question,"response":side.answer}))
+                .collect();
+        }
         let reply = self.control(request, Duration::from_secs(12 * 60)).await?;
         string(&reply, "response")
             .map(str::to_owned)
@@ -2101,4 +2191,17 @@ mod tests {
             );
         }
     }
+}
+
+#[test]
+fn startup_waits_for_hooks_but_not_for_silence() {
+    let mut startup = Startup::new();
+    let later = Instant::now() + STARTUP_QUIET + Duration::from_secs(1);
+    assert!(!startup.stalled(Instant::now()));
+    assert!(startup.stalled(later));
+    startup.observe(&json!({"type":"system","subtype":"hook_started","hook_id":"h1","hook_name":"SessionStart:startup"}));
+    assert!(!startup.stalled(later));
+    assert!(startup.timed_out().contains("SessionStart:startup"));
+    startup.observe(&json!({"type":"system","subtype":"hook_response","hook_id":"h1"}));
+    assert!(startup.stalled(Instant::now() + STARTUP_QUIET));
 }

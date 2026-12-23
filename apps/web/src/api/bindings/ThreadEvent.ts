@@ -2,6 +2,7 @@
 import type { ConfigOption } from "./ConfigOption";
 import type { Item } from "./Item";
 import type { QueuedMessage } from "./QueuedMessage";
+import type { SideAnswer } from "./SideAnswer";
 import type { SlashCommand } from "./SlashCommand";
 import type { ThreadSummary } from "./ThreadSummary";
 import type { ThreadUsage } from "./ThreadUsage";
@@ -9,4 +10,4 @@ import type { ThreadUsage } from "./ThreadUsage";
 /**
  * Everything about one thread that changes while it is open.
  */
-export type ThreadEvent = { "type": "item_added", item: Item, } | { "type": "item_updated", item: Item, } | { "type": "text_delta", itemId: string, delta: string, } | { "type": "summary", thread: ThreadSummary, } | { "type": "options", options: Array<ConfigOption>, } | { "type": "commands", commands: Array<SlashCommand>, } | { "type": "usage", usage: ThreadUsage, } | { "type": "queue", messages: Array<QueuedMessage>, };
+export type ThreadEvent = { "type": "item_added", item: Item, } | { "type": "item_updated", item: Item, } | { "type": "text_delta", itemId: string, delta: string, } | { "type": "summary", thread: ThreadSummary, } | { "type": "options", options: Array<ConfigOption>, } | { "type": "commands", commands: Array<SlashCommand>, } | { "type": "usage", usage: ThreadUsage, } | { "type": "queue", messages: Array<QueuedMessage>, } | { "type": "side_answers", answers: Array<SideAnswer>, };

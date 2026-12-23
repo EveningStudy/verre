@@ -175,6 +175,7 @@ async fn browser_fixture(path: &Path, cwd: &Path) {
         cwd: cwd.to_owned(),
         prompts: Default::default(),
         attaches: Default::default(),
+        hold_attach: Default::default(),
         detaches: Default::default(),
         shutdowns: Default::default(),
         background: Arc::new(true.into()),
@@ -266,6 +267,7 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         cwd: cwd.to_owned(),
         prompts: Default::default(),
         attaches: Default::default(),
+        hold_attach: Default::default(),
         detaches: Default::default(),
         shutdowns: Default::default(),
         background: Default::default(),
@@ -1130,6 +1132,43 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
     assert_eq!(dormant["options"], reopened["options"]);
     assert!(fake.shutdowns.load(Ordering::Relaxed) > 0);
     assert_eq!(dormant["thread"]["live"], false);
+    fake.hold_attach.store(true, Ordering::Relaxed);
+    let prompts = fake.prompts.lock().unwrap().len();
+    let taken_back = first
+        .send_request(
+            "threads.send",
+            json!({
+                "threadId": id,
+                "content": [{"type": "text", "text": "Taken back"}],
+                "clientMessageId": "taken-back",
+            }),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        first
+            .call(
+                "threads.cancelSend",
+                json!({"clientMessageId": "taken-back"})
+            )
+            .await["cancelled"],
+        true
+    );
+    assert_eq!(
+        first.recv_response(taken_back).await["error"]["code"],
+        "cancelled"
+    );
+    fake.hold_attach.store(false, Ordering::Relaxed);
+    assert_eq!(
+        first
+            .call(
+                "threads.cancelSend",
+                json!({"clientMessageId": "taken-back"})
+            )
+            .await["cancelled"],
+        false
+    );
+    assert_eq!(fake.prompts.lock().unwrap().len(), prompts);
     assert_eq!(fake.attaches.load(Ordering::Relaxed), 0);
     tokio::join!(
         first.call("threads.attach", json!({"threadId": id})),
@@ -1158,7 +1197,28 @@ async fn exercise(path: &Path, cwd: &Path, fake_bin: &Path, marker_port: u16) {
         .iter()
         .all(|event| event["event"] != "thread.event"));
     assert_eq!(fake.attaches.load(Ordering::Relaxed), 1);
+    for (question, answer) in [
+        ("One?", "Side answer: One? after []"),
+        ("Two?", "Side answer: Two? after [\"One?\"]"),
+    ] {
+        let side = json!({"threadId": id, "question": question});
+        assert_eq!(
+            first.call("threads.sideQuestion", side).await["answer"],
+            answer
+        );
+    }
+    let (_, asked) = second
+        .until_event(id, |event| event["answers"][1]["question"] == "Two?")
+        .await;
+    assert_eq!(asked["type"], "side_answers");
     let resumed = second.call("threads.open", json!({"threadId": id})).await;
+    assert_eq!(resumed["sideAnswers"], asked["answers"]);
+    first
+        .call("threads.clearSideAnswers", json!({"threadId": id}))
+        .await;
+    second
+        .until_event(id, |event| event["answers"] == json!([]))
+        .await;
     assert_eq!(resumed["options"][0]["currentValue"], "updated");
     assert_eq!(fake.detaches.load(Ordering::Relaxed), 1);
     let resumed_items = resumed["items"].as_array().unwrap();

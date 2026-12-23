@@ -10,7 +10,7 @@ use verre_agent_api::{
     WireLog,
 };
 use verre_proto::{
-    rpc::ErrorCode, ConfigOption, ContentBlock, ItemKind, RateLimit, RequestResolution,
+    rpc::ErrorCode, ConfigOption, ContentBlock, ItemKind, RateLimit, RequestResolution, SideAnswer,
     ThreadStatus, ThreadUsage, ToolContent,
 };
 
@@ -868,7 +868,7 @@ impl Session for Live {
         Ok(())
     }
 
-    async fn side_question(&self, question: &str) -> Result<String> {
+    async fn side_question(&self, question: &str, _: &[SideAnswer]) -> Result<String> {
         let (mut expected_turn_id, mut in_progress) = {
             let state = self.state.lock().unwrap();
             check_open(&state)?;

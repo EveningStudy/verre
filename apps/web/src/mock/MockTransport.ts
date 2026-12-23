@@ -7,6 +7,7 @@ import type {
   Project,
   RawEntry,
   ServerEvent,
+  SideAnswer,
   ThreadEvent,
   ThreadSummary,
   VoiceModelInfo,
@@ -146,6 +147,8 @@ export class MockTransport implements Transport {
   );
   private nextOrdinal = new Map<string, number>();
   private runs = new Map<string, Run>();
+  private sending = new Map<string, () => void>();
+  private sideAnswers = new Map<string, SideAnswer[]>();
   private counter = 0;
   private voiceInstalled = new Set<string>();
   private storage = { quickChats: null as string | null, voice: null as string | null, earlier: [] as string[] };
@@ -531,6 +534,23 @@ export class MockTransport implements Transport {
     if (this.remoteClient) throw new RpcFailure("unauthorized", "Local authentication required");
   }
 
+  /** `?startup=<ms>` makes the agent take that long before a message reaches it. */
+  private starting(clientMessageId: string | undefined | null) {
+    const ms = Number(new URLSearchParams(location.search).get("startup"));
+    if (!ms || !clientMessageId) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const done = (settle: () => void) => {
+        this.sending.delete(clientMessageId);
+        settle();
+      };
+      const timer = setTimeout(() => done(resolve), ms);
+      this.sending.set(clientMessageId, () => {
+        clearTimeout(timer);
+        done(() => reject(new RpcFailure("cancelled", "The message was not sent")));
+      });
+    });
+  }
+
   private startThread(params: Params<"threads.start">): Result<"threads.start"> {
     const trimmed = params.cwd.trim();
     if (this.remoteClient && trimmed && !this.projects.some((p) => p.path === trimmed))
@@ -799,6 +819,7 @@ export class MockTransport implements Transport {
         commands: thread.commands,
         usage: thread.usage,
         queue: [],
+        sideAnswers: this.sideAnswers.get(params.threadId) ?? [],
       };
     },
     "threads.close": (params) => {
@@ -836,9 +857,19 @@ export class MockTransport implements Transport {
       }
       return { turns };
     },
-    "threads.start": async (params) => this.startThread({ ...params, content: await resolve(params.content) }),
+    "threads.start": async (params) => {
+      const content = await resolve(params.content);
+      await this.starting(params.clientMessageId);
+      return this.startThread({ ...params, content });
+    },
+    "threads.cancelSend": ({ clientMessageId }) => {
+      const cancel = this.sending.get(clientMessageId);
+      cancel?.();
+      return { cancelled: !!cancel };
+    },
     "threads.send": async (params) => {
       const content = await resolve(params.content);
+      await this.starting(params.clientMessageId);
       const thread = this.thread(params.threadId);
       if (!thread.summary.resumable) throw new RpcFailure("not_resumable", "This session is read-only history");
       if (this.runs.has(params.threadId)) throw new RpcFailure("busy", "A turn is already running");
@@ -891,7 +922,8 @@ export class MockTransport implements Transport {
       for (const thread of threads) this.updateSummary(thread, { archived: true });
       return { failures: {}, archivedCount: threads.length, archivedThreadIds: threads.map(({ summary }) => summary.id) };
     },
-    "threads.attach": ({ threadId }) => {
+    "threads.attach": async ({ threadId }) => {
+      await this.starting(threadId);
       const thread = this.thread(threadId);
       if (thread.summary.archived) throw new RpcFailure("bad_request", "Unarchive the thread before resuming it");
       if (!thread.summary.resumable) throw new RpcFailure("not_resumable", "This session is read-only history");
@@ -926,7 +958,18 @@ export class MockTransport implements Transport {
       this.updateSummary(thread, {});
       return this.handlers["threads.open"]({ threadId: params.threadId, limit: 200 }) as Result<"threads.open">;
     },
-    "threads.sideQuestion": (params) => ({ answer: `Side answer to **${params.question}**.` }),
+    "threads.sideQuestion": ({ threadId, question }) => {
+      const answer = `Side answer to **${question}**.`;
+      const answers = [...(this.sideAnswers.get(threadId) ?? []), { id: `side-${Date.now()}`, ts: Date.now(), question, answer }];
+      this.sideAnswers.set(threadId, answers);
+      this.threadEvent(threadId, { type: "side_answers", answers });
+      return { answer };
+    },
+    "threads.clearSideAnswers": ({ threadId }) => {
+      this.sideAnswers.delete(threadId);
+      this.threadEvent(threadId, { type: "side_answers", answers: [] });
+      return {};
+    },
     "threads.rewindFiles": (params) => {
       const thread = this.thread(params.threadId);
       if (!thread.items.some((item) => item.id === params.userMessageId && item.type === "user_message"))

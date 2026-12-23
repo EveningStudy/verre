@@ -77,6 +77,7 @@ struct HttpState {
     web_dir: Option<PathBuf>,
     stopping: watch::Receiver<bool>,
     starts: rpc::StartReceipts,
+    sending: Arc<rpc::Sending>,
     pdf_streams: Arc<Semaphore>,
     uploads: Semaphore,
     /// The app as served on the LAN listener while serving. It holds this state, so it is
@@ -115,6 +116,7 @@ impl Server {
             web_dir: std::env::var_os("VERRE_WEB_DIR").map(PathBuf::from),
             stopping,
             starts: rpc::StartReceipts::default(),
+            sending: Arc::default(),
             pdf_streams: Arc::new(Semaphore::new(MAX_CONCURRENT_PDF_STREAMS)),
             uploads: Semaphore::new(MAX_CONCURRENT_UPLOADS),
             lan_router: Mutex::new(None),

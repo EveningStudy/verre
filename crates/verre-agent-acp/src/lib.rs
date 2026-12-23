@@ -889,6 +889,7 @@ impl Agent for AcpAgent {
                     },
                     history_edit: self.history_edit_capabilities(),
                     side_question: false,
+                    side_question_history: false,
                     mention_targets: false,
                     session_management: self.session_management(Some(caps)),
                 };
@@ -1253,7 +1254,7 @@ impl Agent for AcpAgent {
                         ),
                     ));
                 }
-                Ok(())
+                req.gate.commit()
             });
         match applied {
             Ok(()) => {}

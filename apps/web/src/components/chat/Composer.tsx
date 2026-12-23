@@ -13,8 +13,8 @@ import { insertBlock } from "~/lib/quote";
 import { cn } from "~/lib/utils";
 import { usePrefs } from "~/state/prefs";
 import type { DraftAttachment } from "~/state/draftStorage";
-import { actions, attachmentErrorMessage, emptyDraft, nextAttachmentId, useStore } from "~/state/store";
-import { addAttachment, attachmentBlock, AttachmentError, IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_MESSAGE_IMAGE_BYTES, removeAttachment } from "~/api/attachments";
+import { actions, emptyDraft, isSending, nextAttachmentId, shownOutgoing, useStore } from "~/state/store";
+import { addAttachment, AttachmentError, IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_MESSAGE_IMAGE_BYTES, removeAttachment } from "~/api/attachments";
 import { toast } from "~/state/toast";
 import { Menu, MenuItem, MenuItemHint, MenuPopup, MenuTrigger, Popover, PopoverPopup, PopoverTrigger, Tip } from "../ui/overlay";
 import { Spinner } from "../ui/primitives";
@@ -23,6 +23,11 @@ import { RateLimitBadge, type UsageTone, rateLimitSource, usageChipClass, usageV
 import { type TranscriptSpan, VoiceButton } from "./VoiceButton";
 import { useComposerFit } from "./composerFit";
 import { unlistedCommand } from "./slashCommand";
+
+/** The question behind `/btw`, or null for any other message. */
+function sideQuestionOf(text: string) {
+  return /^\/btw(?=\s|$)\s*([\s\S]*)$/.exec(text.trim())?.[1] ?? null;
+}
 
 /** `@` offers files and the agent's own mention targets, such as Codex skills. */
 type Trigger = { kind: "mention" | "command"; query: string; start: number; end: number };
@@ -180,6 +185,8 @@ export interface ComposerProps {
   commands: SlashCommand[];
   onOptionChange: (optionId: string, value: string) => void;
   onSubmit: (content: ContentBlock[]) => Promise<void>;
+  /** Takes `/btw` messages, which never become part of the conversation. */
+  onSideQuestion?: (question: string) => void;
   onStop?: () => void;
   queue?: QueuedMessage[];
   onCancelQueued?: (queueId: string) => void;
@@ -200,13 +207,14 @@ export interface ComposerProps {
 export function Composer(props: ComposerProps) {
   const t = useT();
   const host = useHostName();
-  const { text: draft, attachments, mentioned } = useStore((s) => s.drafts[props.draftKey] ?? emptyDraft);
+  const { text: draft, attachments } = useStore((s) => s.drafts[props.draftKey] ?? emptyDraft);
   const [trigger, setTrigger] = useState<Trigger | null>(null);
   const [highlightKey, setHighlightKey] = useState<string | null>(null);
   const [files, setFiles] = useState<{ cwd: string; paths: string[] }>({ cwd: "", paths: [] });
   const fileRequest = useRef(0);
   const [targets, setTargets] = useState<{ key: string; list: MentionTarget[] }>({ key: "", list: [] });
-  const [sending, setSending] = useState(false);
+  const sending = useStore((s) => isSending(s, props.draftKey));
+  const cancellable = useStore((s) => s.connection === "open" && isSending(s, props.draftKey) && !!shownOutgoing(s, props.draftKey));
   const [dragging, setDragging] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -566,44 +574,20 @@ export function Composer(props: ComposerProps) {
   const completingCommand = trigger?.kind === "command" && suggestions.length > 0 &&
     !suggestions.some((item) => item.label.toLowerCase() === "/" + unknownCommand?.toLowerCase());
 
-  const submit = async () => {
+  const submit = () => {
     if (!canSend) return;
-    const text = draft;
-    setSending(true);
-    try {
-      const images = await Promise.all(
-        attachments.map(async (image) => attachmentBlock(await actions.uploadAttachment(image), image.mimeType)),
-      );
-      const content: ContentBlock[] = [];
-      if (text.trim()) content.push({ type: "text", text });
-      content.push(...images);
-      for (const path of mentioned) if (text.includes(`@${path}`)) content.push({ type: "file", path, name: basename(path) });
-      await props.onSubmit(content);
-      actions.updateDraft(props.draftKey, (current) => {
-        const keptAttachments = current.attachments.filter(({ id }) => !attachments.some((sent) => sent.id === id));
-        if (current.text === text) {
-          if (caretRef.current?.draftKey === props.draftKey) {
-            caretRef.current = { draftKey: props.draftKey, start: 0, end: 0 };
-          }
-          return { text: "", attachments: keptAttachments, mentioned: [] };
-        }
-        if (text && current.text.startsWith(text)) {
-          const remainder = current.text.slice(text.length).replace(/^\s+/, "");
-          const removed = current.text.length - remainder.length;
-          if (caretRef.current?.draftKey === props.draftKey) {
-            const start = Math.max(0, caretRef.current.start - removed);
-            const end = Math.max(start, caretRef.current.end - removed);
-            caretRef.current = { draftKey: props.draftKey, start, end };
-          }
-          return { text: remainder, attachments: keptAttachments, mentioned: [] };
-        }
-        return { text: current.text, attachments: keptAttachments, mentioned: current.mentioned };
-      });
-    } catch (error) {
-      toast.error(attachmentErrorMessage(error));
-    } finally {
-      setSending(false);
+    const question = props.onSideQuestion ? sideQuestionOf(draft) : null;
+    if (question !== null && attachments.length > 0) {
+      toast.error(t("side.textOnly"));
+      return;
     }
+    if (caretRef.current?.draftKey === props.draftKey) caretRef.current = { draftKey: props.draftKey, start: 0, end: 0 };
+    if (question === null) {
+      void actions.sendDraft(props.draftKey, props.onSubmit);
+      return;
+    }
+    actions.updateDraft(props.draftKey, () => emptyDraft);
+    props.onSideQuestion?.(question);
   };
 
   const { primary, extra } = useMemo(() => partitionOptions(props.options), [props.options]);
@@ -629,7 +613,11 @@ export function Composer(props: ComposerProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [overflowKey]);
   const iconProbe = primary.find((option) => option.category !== "model") ?? primary[0];
-  const showStop = !!props.running && !!props.onStop;
+  const stop = cancellable
+    ? { label: t("composer.cancelSend"), run: () => void actions.cancelSend(props.draftKey) }
+    : props.running && props.onStop
+      ? { label: t("composer.stop"), run: props.onStop }
+      : null;
   const context = contextLevel(props.usage?.lastTurn);
   const showContext = usePrefs((s) => s.composerShowContext);
   const showLimits = usePrefs((s) => s.composerShowLimits);
@@ -662,7 +650,7 @@ export function Composer(props: ComposerProps) {
             disabled={sending || !!props.sendBlocked}
             onClick={() => {
               actions.confirmVerbatimResend(props.draftKey);
-              void submit();
+              submit();
             }}
             className="shrink-0 cursor-pointer rounded-md border border-border/80 bg-background/80 px-2 py-0.5 font-medium text-foreground transition-colors hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
           >
@@ -891,7 +879,7 @@ export function Composer(props: ComposerProps) {
             }
             if (sendsMessage(event, usePrefs.getState().sendKey, draft)) {
               event.preventDefault();
-              void submit();
+              submit();
             }
           }}
           className="block max-h-[calc(var(--verre-viewport-height,100dvh)*0.4)] min-h-[3.25rem] w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-base leading-relaxed text-foreground outline-none placeholder:text-placeholder disabled:cursor-not-allowed sm:text-sm"
@@ -996,27 +984,27 @@ export function Composer(props: ComposerProps) {
           />
           <div className="flex shrink-0 items-center gap-1.5">
             {!props.readOnly && window.isSecureContext ? (
-              <VoiceButton disabled={sending} contextTerms={voiceContextTerms} onTranscript={insertTranscript} />
+              <VoiceButton contextTerms={voiceContextTerms} onTranscript={insertTranscript} />
             ) : null}
-            {showStop ? (
-              <Tip label={t("composer.stop")}>
+            {stop ? (
+              <Tip label={stop.label}>
                 <button
                   type="button"
-                  aria-label={t("composer.stop")}
-                  onClick={props.onStop}
+                  aria-label={stop.label}
+                  onClick={stop.run}
                   className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-destructive/90 text-white shadow-xs shadow-destructive/24 inset-shadow-[0_1px_rgb(255_255_255/16%)] transition-colors hover:bg-destructive sm:size-8"
                 >
                   {stopIcon}
                 </button>
               </Tip>
             ) : null}
-            {!showStop || hasContent ? (
+            {!stop || hasContent ? (
               <Tip label={props.sendBlocked ?? (props.running ? (props.midTurnInput ? t("composer.steer") : t("composer.queue")) : t("composer.send"))}>
                 <button
                   type="button"
                   aria-label={t("composer.send")}
                   disabled={!canSend}
-                  onClick={() => void submit()}
+                  onClick={() => submit()}
                   className="relative flex size-9 shrink-0 items-center justify-center rounded-full bg-message-action text-message-action-foreground shadow-xs shadow-message-action/24 transition-all duration-150 enabled:cursor-pointer enabled:inset-shadow-[0_1px_rgb(255_255_255/16%)] enabled:hover:scale-105 enabled:hover:bg-message-action-hover disabled:bg-foreground/12 disabled:text-muted-foreground disabled:shadow-none sm:size-8"
                 >
                   {sending ? (

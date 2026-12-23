@@ -10,7 +10,7 @@ use std::{
 
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use verre_agent_api::{
-    AgentError, ItemDraft, Result, Session, SessionEvent, StartRequest, Transcript,
+    AgentError, ItemDraft, Result, SendGate, Session, SessionEvent, StartRequest, Transcript,
 };
 use verre_proto::{rpc::*, *};
 
@@ -22,6 +22,8 @@ use crate::{
 const DORMANT_THREADS: usize = 64;
 const RETAINED_EVENTS: usize = 256;
 const RETAINED_SENDS: usize = 256;
+const RETAINED_SIDE_ANSWERS: usize = 20;
+const SIDE_ANSWER_BYTES: usize = 256 * 1024;
 /// Soft uncompressed JSON byte cap for one page of timeline items (`threads.open` / `threads.items`).
 /// At least one item is always returned so pagination always makes progress even on oversized items.
 const PAGE_BYTE_BUDGET: usize = 512 * 1024;
@@ -63,6 +65,8 @@ pub(crate) struct Thread {
     /// Orders listings applied to this thread, so one read from the index earlier cannot land
     /// after a newer one.
     listing: Mutex<()>,
+    /// Orders writes of side answers.
+    side_answers_write: Mutex<()>,
 }
 
 /// Options a new session started with, and the key of its agent's cache they belong under.
@@ -126,6 +130,7 @@ struct Timeline {
     initial_options: Option<StartingOptions>,
     history_reload_needed: bool,
     side_questions: usize,
+    side_answers: Vec<SideAnswer>,
     /// A live session added items since the timeline was last built from stored history.
     session_items: bool,
 }
@@ -420,6 +425,7 @@ impl Core {
         state.options = cached.options;
         state.commands = cached.commands;
         state.set_children(self.store.children(id)?);
+        state.side_answers = self.home.read_side_answers(id);
         if became_read_only {
             state.summary.resumable = false;
         } else if unknown && !matches!(agent_id, "claude" | "codex") {
@@ -453,6 +459,7 @@ impl Core {
     pub(crate) async fn start(
         self: &Arc<Self>,
         params: ThreadStartParams,
+        gate: SendGate,
     ) -> Result<(ThreadSummary, Arc<Thread>)> {
         self.check_agent_enabled(&params.agent_id)?;
         let registry = self.registry();
@@ -480,6 +487,7 @@ impl Core {
                         cwd: cwd.clone(),
                         content: params.content.clone(),
                         options: params.options.clone(),
+                        gate: gate.clone(),
                     },
                     sink.clone(),
                 )
@@ -502,6 +510,10 @@ impl Core {
                         .any(|(id, value)| !offers_choice(options, id, value))
                 }) {
                     self.remember_refusal(&params.agent_id, &cwd, options).await;
+                }
+                if params.cwd.trim().is_empty() {
+                    // Removes the folder made for this chat only while nothing is in it.
+                    let _ = std::fs::remove_dir(&cwd);
                 }
                 return Err(error);
             }
@@ -733,6 +745,7 @@ impl Thread {
             core: Arc::downgrade(core),
             options_write: Mutex::new(()),
             listing: Mutex::new(()),
+            side_answers_write: Mutex::new(()),
         }
     }
 
@@ -990,6 +1003,7 @@ impl Thread {
             commands: state.commands.clone(),
             usage: state.usage.clone(),
             queue: state.queue.iter().cloned().collect(),
+            side_answers: state.side_answers.clone(),
         }
     }
 
@@ -1474,8 +1488,11 @@ impl Thread {
         self: &Arc<Self>,
         content: Vec<ContentBlock>,
         attempt: Option<(String, String)>,
+        gate: SendGate,
     ) -> Result<bool> {
-        let _operation = self.operations.lock().await;
+        let _operation = gate
+            .unless_cancelled(async { Ok(self.operations.lock().await) })
+            .await?;
         if attempt
             .as_ref()
             .is_some_and(|key| self.state.lock().unwrap().accepted_sends.contains(key))
@@ -1504,6 +1521,7 @@ impl Thread {
                         "Thread input queue is full",
                     ));
                 }
+                gate.commit()?;
                 state.queue_seq += 1;
                 let id = format!("q:{}", state.queue_seq);
                 state.queue.push_back(QueuedMessage { id, content });
@@ -1513,7 +1531,8 @@ impl Thread {
                 return Ok(true);
             }
         }
-        let session = self.attach(None).await?;
+        let session = gate.unless_cancelled(self.attach(None)).await?;
+        gate.commit()?;
         self.send_now(&core, session, content).await?;
         self.state.lock().unwrap().record_send(attempt);
         Ok(true)
@@ -1914,7 +1933,7 @@ impl Thread {
         };
         let sent = match content {
             Ok(Some(content)) => {
-                let sent = self.send(content.clone(), None).await;
+                let sent = self.send(content.clone(), None, SendGate::default()).await;
                 if sent.is_err() {
                     let mut state = self.state.lock().unwrap();
                     state.sent_answers.retain(|answer| *answer != content);
@@ -2125,7 +2144,8 @@ impl Thread {
     pub(crate) async fn side_question(self: &Arc<Self>, question: &str) -> Result<String> {
         let core = self.core();
         let agent_id = self.state.lock().unwrap().summary.agent_id.clone();
-        if !core.agent_info(&agent_id).await?.capabilities.side_question {
+        let capabilities = core.agent_info(&agent_id).await?.capabilities;
+        if !capabilities.side_question {
             return Err(bad_request("Agent does not support side questions"));
         }
         let session = {
@@ -2135,9 +2155,70 @@ impl Thread {
             session
         };
         let _pending = SideQuestion(self);
+        let earlier = if capabilities.side_question_history {
+            self.state.lock().unwrap().side_answers.clone()
+        } else {
+            Vec::new()
+        };
         let registry = core.registry();
-        core.user_agent_call_on(&registry, &agent_id, || session.side_question(question))
-            .await
+        let answer = core
+            .user_agent_call_on(&registry, &agent_id, || {
+                session.side_question(question, &earlier)
+            })
+            .await?;
+        let id = crate::home::secret(8)?;
+        self.change_side_answers(&core, |answers| {
+            answers.push(SideAnswer {
+                id,
+                ts: now(),
+                question: question.to_owned(),
+                answer: answer.clone(),
+            });
+            let mut bytes = 0;
+            let kept = answers
+                .iter()
+                .rev()
+                .take(RETAINED_SIDE_ANSWERS)
+                .take_while(|side| {
+                    bytes += side.question.len() + side.answer.len();
+                    bytes <= SIDE_ANSWER_BYTES
+                })
+                .count();
+            answers.drain(..answers.len() - kept.max(1));
+        });
+        Ok(answer)
+    }
+
+    pub(crate) fn clear_side_answers(&self) {
+        self.change_side_answers(&self.core(), Vec::clear);
+    }
+
+    fn change_side_answers(&self, core: &Core, change: impl FnOnce(&mut Vec<SideAnswer>)) {
+        let _write = self.side_answers_write.lock().unwrap();
+        let (id, answers) = {
+            let mut state = self.state.lock().unwrap();
+            change(&mut state.side_answers);
+            let answers = state.side_answers.clone();
+            state.emit(
+                core,
+                ThreadEvent::SideAnswers {
+                    answers: answers.clone(),
+                },
+            );
+            (state.summary.id.clone(), answers)
+        };
+        // A thread deleted while its agent was answering keeps no record.
+        let known = core
+            .sessions
+            .get(&id)
+            .is_some_and(|thread| std::ptr::eq(thread.as_ref(), self));
+        if !known {
+            return;
+        }
+        if let Err(error) = core.home.write_side_answers(&id, &answers) {
+            core.home
+                .log(&format!("Could not save side answers of {id}: {error}"));
+        }
     }
 
     pub(crate) async fn rewind_files(
@@ -2408,6 +2489,7 @@ impl Timeline {
             initial_options: None,
             history_reload_needed: false,
             side_questions: 0,
+            side_answers: Vec::new(),
             session_items: false,
         }
     }
@@ -4345,7 +4427,10 @@ mod tests {
     async fn a_typed_message_settles_open_questions() {
         let (_root, _core, thread, session) = asking(&["a", "b"]);
         let content = vec![ContentBlock::Text { text: "go".into() }];
-        thread.send(content, None).await.unwrap();
+        thread
+            .send(content, None, SendGate::default())
+            .await
+            .unwrap();
         assert_eq!(*session.sent.lock().unwrap(), ["go"]);
         for id in ["a", "b"] {
             assert_eq!(resolution(&thread, id), Some(answered(&[])));

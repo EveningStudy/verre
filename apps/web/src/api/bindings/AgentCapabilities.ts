@@ -17,6 +17,11 @@ resume: boolean,
  */
 listSessions: boolean, fork: ForkCapabilities, historyEdit: HistoryEditCapabilities, sideQuestion: boolean, 
 /**
+ * A side question is asked together with the thread's earlier side questions and answers.
+ * Otherwise the agent answers each one on its own.
+ */
+sideQuestionHistory: boolean, 
+/**
  * `agents.mentions` lists entries of the agent's own catalogue for the composer's `@` menu.
  */
 mentionTargets: boolean, sessionManagement: SessionManagement, };

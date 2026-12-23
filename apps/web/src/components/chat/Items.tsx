@@ -139,7 +139,7 @@ export const UserMessage = memo(function UserMessage({
         <div className="flex max-w-[80%] flex-wrap justify-end gap-1.5">
           {images.map((image, index) => {
             if (image.type !== "image") return null;
-            const uri = image.uri && /^(?:https?:|data:image\/)/i.test(image.uri) ? image.uri : undefined;
+            const uri = image.uri && /^(?:https?:|blob:|data:image\/)/i.test(image.uri) ? image.uri : undefined;
             const src = image.data ? `data:${image.mimeType};base64,${image.data}` : uri;
             if (!src) return null;
             return (

@@ -26,6 +26,8 @@ After `app.hello`, requests can complete out of order while events continue to a
 
 Supply a unique `clientMessageId` on `threads.start` and `threads.send`. IDs are scoped to the originating device and, for `threads.send`, to the thread. After a lost response, repeat the request with the original ID and `recoverOnly: true` to check the result. A confirmed start returns the original thread. A confirmed send returns the original acknowledgement. The host retains up to 256 start attempts and 256 accepted sends per retained thread in memory. If a receipt is missing, including after a host restart, recovery returns `delivery_unknown` without creating a session or submitting a message. Check the thread history before sending again. Use a fresh ID for each new message, including repeated text.
 
+Starting an agent can take minutes when the user's own hooks are slow, so both methods answer only once the agent has the message. Until then `threads.cancelSend` with the same `clientMessageId` takes it back. The pending request then fails with `cancelled`: the agent never received the message and no session is left behind.
+
 Unknown fields must be ignored by both sides. Timestamps are milliseconds since the Unix epoch.
 
 `app.hello` includes `builtinAgentIds`, the host’s reserved adapter and preset IDs for custom agent settings. It carries `indexError` when the search index on disk could not open and the core runs on one in memory; clients say so, since search and the session list are then rebuilt on every launch.
@@ -55,6 +57,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `threads.start` | `ThreadStartParams` | `ThreadResult` | Creates the native session, sends the first message, subscribes. |
 | `threads.fork` | `ThreadForkParams` | `ThreadResult` | Forks an idle native session and subscribes to the new one. The new session reports its own effective options. A checkpoint requires native support. |
 | `threads.send` | `ThreadSendParams` | `Empty` | Resumes the native session if needed. During a running turn: steers when the agent supports it, otherwise queues. |
+| `threads.cancelSend` | `ThreadCancelSendParams` | `ThreadCancelSendResult` | Takes back a message of this device whose `threads.start` or `threads.send` has not answered yet. `cancelled` is false when the agent already has it. |
 | `threads.cancelQueued` | `ThreadQueueCancelParams` | `ThreadQueueCancelResult` | Removes a queued message if it has not already started and returns it in `cancelled`. |
 | `threads.interrupt` | `ThreadIdParams` | `Empty` | |
 | `threads.setOption` | `ThreadSetOptionParams` | `OptionsResult` | Model, mode, thinking level, ... |
@@ -67,7 +70,8 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `threads.attach` | `ThreadIdParams` | `Empty` | Resumes an unarchived, resumable thread without sending a message or subscribing. An already live session is reused. |
 | `threads.detach` | `ThreadDetachParams` | `Empty` | Detaches this native session and releases its runtime once no other live session or agent operation needs it. Fails with `background_work` while the runtime has live descendants that appeared after it began processing prompts, unless `force` is `true`. |
 | `threads.rollback` | `ThreadRollbackParams` | `ThreadOpenResult` | Requires a resumable, idle thread with `historyEdit.rollbackConversation` support and the last user message ID visible when confirming the edit. If releasing the session might end background work, returns `background_work`. Retry with `allowBackgroundRelease: true` only after the user confirms that risk. The same activity and history checks still apply. Excludes the specified native turn and all later turns from the conversation. Returns a fresh snapshot and subscribes the caller. Other views refresh on `app.resync`. |
-| `threads.sideQuestion` | `ThreadSideQuestionParams` | `ThreadSideQuestionResult` | Sends one question through the native side-question capability and returns its answer outside the main thread. Requires a resumable thread and `sideQuestion` support. |
+| `threads.sideQuestion` | `ThreadSideQuestionParams` | `ThreadSideQuestionResult` | Sends one question through the native side-question capability and returns its answer outside the main thread. Requires a resumable thread and `sideQuestion` support. With `sideQuestionHistory` the agent also receives the thread's earlier side questions and answers. The core keeps the newest 20 answers of each thread (256 KiB at most) in `ThreadOpenResult.sideAnswers`. |
+| `threads.clearSideAnswers` | `ThreadIdParams` | `Empty` | Forgets the side answers Verre keeps for this thread. |
 | `threads.rewindFiles` | `ThreadRewindFilesParams` | `RewindFilesResult` | Requires a resumable, idle thread and a native user-message checkpoint UUID. `dryRun: true` previews the changes. Applying restores tracked files through the agent; `skippedLinks` counts files it left alone because a link made restoring them unsafe (always 0 in a preview). Check `historyEdit.rewindFiles` and `historyEdit.previewRewindFiles` for support. |
 | `threads.raw` | `ThreadRawParams` | `ThreadRawResult` | Per-thread wire log. The limit preserves launch and handshake entries. |
 | `search.threads` | `SearchParams` | `SearchResult` | Case-insensitive full-text search over titles and user and agent messages. Every space-separated term must match from the start of a word; quoted text matches as an exact phrase. Chinese and Japanese text matches as substrings. Returns one hit per thread, ranked by relevance with title matches and recent threads weighted up and archived threads weighted down, with a matching snippet and, when a message matched, its `itemId`. Automated sessions are left out unless `includeInternal`, and threads of hidden projects unless `includeHidden`. Snippet text is HTML-escaped and matches use `<mark>` tags. |
@@ -109,7 +113,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 
 `ServerEvent` in `verre-proto`:
 
-- `thread.event`: for opened threads only; `seq` increases by one per thread. `ThreadEvent` is `item_added`, `item_updated`, `text_delta`, `summary`, `options`, `commands` or `usage`.
+- `thread.event`: for opened threads only; `seq` increases by one per thread. `ThreadEvent` is `item_added`, `item_updated`, `text_delta`, `summary`, `options`, `commands`, `usage`, `queue` or `side_answers` (the last two replace the whole list).
 - `thread.completed`: the native runtime confirmed a live turn ended with a normal stop reason. Emitted once per turn and never inferred from history, idle status, or startup events. Carries `{ thread: ThreadSummary }` and reaches all connections.
 - `threads.upserted` / `threads.removed`: the thread list changed (new session, title, status, link, history refresh). Sent to every connection.
 - `agents.changed`: a single agent with a newly observed official rate-limit snapshot. The core also broadcasts the updated agent list via `agents.updated`.

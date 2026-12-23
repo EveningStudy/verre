@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { keepRecentDrafts, MAX_LOCAL_DRAFT_BYTES, MAX_LOCAL_DRAFTS, MAX_LOCAL_DRAFTS_TOTAL_BYTES, readStoredDraft, storeDraft, storedEntryBytes } from "./draftStorage";
+import { joinDrafts, keepRecentDrafts, MAX_LOCAL_DRAFT_BYTES, MAX_LOCAL_DRAFTS, MAX_LOCAL_DRAFTS_TOTAL_BYTES, readStoredDraft, storeDraft, storedEntryBytes } from "./draftStorage";
 
 const draft = (size: number) => ({ text: "x".repeat(size), mentioned: [] as string[] });
 
@@ -63,5 +63,14 @@ describe("stored images", () => {
     expect(readStoredDraft({ text: "hi", mentioned: null, attachments: [{ ref: 1 }, null] } as never)).toEqual({ text: "hi", mentioned: [] });
     expect(readStoredDraft({ text: "" } as never)).toBeNull();
     expect(readStoredDraft(null)).toBeNull();
+  });
+});
+
+describe("joinDrafts", () => {
+  it("puts a returned message above what was typed since", () => {
+    const sent = { text: "First", mentioned: ["a.ts"], attachments: [1] };
+    const typed = { text: "Second", mentioned: ["a.ts", "b.ts"], attachments: [2] };
+    expect(joinDrafts(sent, typed)).toEqual({ text: "First\n\nSecond", mentioned: ["a.ts", "b.ts"], attachments: [1, 2] });
+    expect(joinDrafts(sent, { text: " ", mentioned: [], attachments: [] }).text).toBe("First");
   });
 });

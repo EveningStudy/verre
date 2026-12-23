@@ -97,6 +97,7 @@ pub(crate) async fn run(core: &Core, args: Args) -> Result<()> {
                         cwd,
                         content,
                         options: BTreeMap::new(),
+                        gate: Default::default(),
                     },
                     sink,
                 )

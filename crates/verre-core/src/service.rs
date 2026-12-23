@@ -305,12 +305,18 @@ impl Core {
         if params.question.trim().is_empty() {
             return Err(bad_request("Side question is empty"));
         }
-        let answer = self
-            .thread(&params.thread_id)
-            .await?
-            .side_question(&params.question)
-            .await?;
-        Ok(ThreadSideQuestionResult { answer })
+        let core = self.clone();
+        // The answer is kept even when the client that asked is gone by then.
+        tokio::spawn(async move {
+            let answer = core
+                .thread(&params.thread_id)
+                .await?
+                .side_question(&params.question)
+                .await?;
+            Ok(ThreadSideQuestionResult { answer })
+        })
+        .await
+        .map_err(internal)?
     }
 
     pub(crate) async fn rewind_thread_files(

@@ -1778,6 +1778,7 @@ mod tests {
                     text: "Continue".into(),
                 }],
                 None,
+                Default::default(),
             )
             .await
             .unwrap();
@@ -1846,16 +1847,19 @@ mod tests {
         let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
         let core = Core::new(home, registry);
         let (live, actor) = core
-            .start(ThreadStartParams {
-                agent_id: "claude".into(),
-                cwd: project.to_string_lossy().into_owned(),
-                options: BTreeMap::new(),
-                content: vec![ContentBlock::Text {
-                    text: "Opening".into(),
-                }],
-                client_message_id: None,
-                recover_only: None,
-            })
+            .start(
+                ThreadStartParams {
+                    agent_id: "claude".into(),
+                    cwd: project.to_string_lossy().into_owned(),
+                    options: BTreeMap::new(),
+                    content: vec![ContentBlock::Text {
+                        text: "Opening".into(),
+                    }],
+                    client_message_id: None,
+                    recover_only: None,
+                },
+                Default::default(),
+            )
             .await
             .unwrap();
         let path = project.join(format!("{}.jsonl", live.native_id));
@@ -1922,14 +1926,17 @@ mod tests {
         });
         let core = Core::new(home, Registry::new([agent as Arc<dyn Agent>]).unwrap());
         let (live, _actor) = core
-            .start(ThreadStartParams {
-                agent_id: "kiro".into(),
-                cwd: root.path().to_string_lossy().into_owned(),
-                options: BTreeMap::new(),
-                content: Vec::new(),
-                client_message_id: None,
-                recover_only: None,
-            })
+            .start(
+                ThreadStartParams {
+                    agent_id: "kiro".into(),
+                    cwd: root.path().to_string_lossy().into_owned(),
+                    options: BTreeMap::new(),
+                    content: Vec::new(),
+                    client_message_id: None,
+                    recover_only: None,
+                },
+                Default::default(),
+            )
             .await
             .unwrap();
         let mut stale = summary("kiro", record("in-memory"));
@@ -2046,14 +2053,17 @@ mod tests {
             let deleted = format!("{id}:deleted");
             let in_memory = format!("{id}:in-memory");
             let (live, _actor) = core
-                .start(ThreadStartParams {
-                    agent_id: id.into(),
-                    cwd: root.path().to_string_lossy().into_owned(),
-                    options: BTreeMap::new(),
-                    content: Vec::new(),
-                    client_message_id: None,
-                    recover_only: None,
-                })
+                .start(
+                    ThreadStartParams {
+                        agent_id: id.into(),
+                        cwd: root.path().to_string_lossy().into_owned(),
+                        options: BTreeMap::new(),
+                        content: Vec::new(),
+                        client_message_id: None,
+                        recover_only: None,
+                    },
+                    Default::default(),
+                )
                 .await
                 .unwrap();
             assert_eq!(live.id, in_memory);
@@ -2190,14 +2200,17 @@ mod tests {
 
         let mut events = core.events.subscribe();
         let (_, _thread) = core
-            .start(ThreadStartParams {
-                agent_id: "claude".into(),
-                cwd: root.path().to_string_lossy().into_owned(),
-                options: BTreeMap::new(),
-                content: Vec::new(),
-                client_message_id: None,
-                recover_only: None,
-            })
+            .start(
+                ThreadStartParams {
+                    agent_id: "claude".into(),
+                    cwd: root.path().to_string_lossy().into_owned(),
+                    options: BTreeMap::new(),
+                    content: Vec::new(),
+                    client_message_id: None,
+                    recover_only: None,
+                },
+                Default::default(),
+            )
             .await
             .unwrap();
         let updated = tokio::time::timeout(Duration::from_secs(5), async {

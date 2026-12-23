@@ -1,4 +1,4 @@
-import { addAttachment, AttachmentError, readAttachment, removeAttachment } from "~/api/attachments";
+import { addAttachment, attachmentBlock, AttachmentError, readAttachment, removeAttachment } from "~/api/attachments";
 import { create } from "zustand";
 import { authApi, client, connection } from "~/api/client";
 import { hostId, hostKey, hostUrl } from "~/api/hosts";
@@ -21,6 +21,7 @@ import type {
   RewindFilesResult,
   ServerEvent,
   Settings,
+  SideAnswer,
   SlashCommand,
   ThreadEvent,
   ThreadOpenResult,
@@ -31,7 +32,7 @@ import type {
 } from "~/api/types";
 import { translate } from "~/i18n";
 import { getDesktopChrome, subscribeDesktopChrome } from "~/lib/desktopChrome";
-import { normalizePathKey } from "~/lib/format";
+import { basename, normalizePathKey } from "~/lib/format";
 import { syncPush } from "~/lib/push";
 import { insertBlock } from "~/lib/quote";
 import { randomId } from "~/lib/utils";
@@ -47,7 +48,7 @@ import {
   unlockNotificationAudio,
 } from "~/lib/notifications";
 import { connectPrefs, type Filters, flushPrefs, getPrefs, getStoredUnreadCompleted, type PrefsData, resolvedLanguage, sanitizeFilters, savePrefs, saveUnreadCompleted, splitPrefs, setSidebarCollapsed, usePrefs } from "./prefs";
-import { type DraftAttachment, keepRecentDrafts, MAX_LOCAL_DRAFT_BYTES, MAX_LOCAL_DRAFTS, MAX_LOCAL_DRAFTS_TOTAL_BYTES, readStoredDraft, storeDraft, type StoredDraft as DraftRecord, storedEntryBytes } from "./draftStorage";
+import { type DraftAttachment, joinDrafts, keepRecentDrafts, MAX_LOCAL_DRAFT_BYTES, MAX_LOCAL_DRAFTS, MAX_LOCAL_DRAFTS_TOTAL_BYTES, readStoredDraft, storeDraft, type StoredDraft as DraftRecord, storedEntryBytes } from "./draftStorage";
 import { corePrefs, corePrefsSettled } from "./corePrefs";
 import { checkShownHost, hostName, setHosts, shownHostAnswers, useHosts, watchHosts } from "./hosts";
 import { completionCounts, hasUnseenFailure, isBusy, isExcludedCodexThread, needsThreadAttention, threadAttention, transitionKind } from "./threadState";
@@ -73,6 +74,7 @@ export interface OpenThread {
   commands: SlashCommand[];
   usage: ThreadUsage;
   queue: QueuedMessage[];
+  sideAnswers: SideAnswer[];
   scrollSignal: number;
   loadingOlder: boolean;
 }
@@ -81,6 +83,19 @@ interface Draft {
   text: string;
   attachments: DraftAttachment[];
   mentioned: string[];
+}
+
+/** A message that left the composer and has not reached its agent yet. */
+export interface Outgoing {
+  id: string;
+  draft: Draft;
+  since: number;
+  /** `delivered` messages stay until the agent reports them as part of the thread. */
+  stage: "uploading" | "requested" | "delivered";
+  /** The agent has to start first. */
+  starting: boolean;
+  /** The last user message before this one, or null when a running turn or the queue takes it. */
+  after: number | null;
 }
 
 interface SendAttempt {
@@ -143,11 +158,11 @@ export interface ThreadFind {
   focus: number;
 }
 
+/** A side question without an answer. The core keeps the answered ones. */
 export interface SideQuestion {
   id: number;
   question: string;
-  /** Both stay null while the agent is answering. */
-  answer: string | null;
+  /** Null while the agent is answering. */
   error: string | null;
 }
 
@@ -190,6 +205,7 @@ interface State {
   find: ThreadFind | null;
   mobileSidebarOpen: boolean;
   drafts: Record<string, Draft>;
+  outgoing: Record<string, Outgoing>;
   unconfirmedDrafts: Record<string, boolean>;
   draftNotices: Record<string, DraftNotice>;
   sideQuestions: Record<string, SideQuestion[]>;
@@ -431,6 +447,7 @@ export const useStore = create<State>(() => ({
   find: null,
   mobileSidebarOpen: new URLSearchParams(location.search).get("sidebar") === "1",
   drafts: {},
+  outgoing: {},
   unconfirmedDrafts: {},
   draftNotices: {},
   sideQuestions: {},
@@ -612,6 +629,9 @@ function applyThreadEvent(threadId: string, event: ThreadEvent) {
     case "queue":
       patchOpen(threadId, () => ({ queue: event.messages }));
       break;
+    case "side_answers":
+      patchOpen(threadId, () => ({ sideAnswers: event.answers }));
+      break;
   }
 }
 
@@ -640,7 +660,9 @@ function handleEvent(event: ServerEvent) {
       const threads = { ...get().threads };
       const unreadCompleted = { ...get().unreadCompleted };
       const sideDrafts = { ...get().sideDrafts };
+      const sideQuestions = { ...get().sideQuestions };
       const drafts = { ...get().drafts };
+      const outgoing = { ...get().outgoing };
       const draftNotices = { ...get().draftNotices };
       const unconfirmedDrafts = { ...get().unconfirmedDrafts };
       const open = { ...get().open };
@@ -648,8 +670,10 @@ function handleEvent(event: ServerEvent) {
       for (const id of event.data.threadIds) {
         delete threads[id];
         delete sideDrafts[id];
+        delete sideQuestions[id];
         delete open[id];
         delete drafts[id];
+        delete outgoing[id];
         delete draftNotices[id];
         delete unconfirmedDrafts[id];
         sendAttempts.delete(id);
@@ -660,7 +684,7 @@ function handleEvent(event: ServerEvent) {
           unreadChanged = true;
         }
       }
-      set({ threads, sideDrafts, drafts, draftNotices, unconfirmedDrafts, open, ...(unreadChanged ? { unreadCompleted } : {}) });
+      set({ threads, sideDrafts, sideQuestions, drafts, outgoing, draftNotices, unconfirmedDrafts, open, ...(unreadChanged ? { unreadCompleted } : {}) });
       const removed = new Set(event.data.threadIds);
       const key = event.data.threadIds[0];
       if (key) persistDrafts(key, undefined, removed);
@@ -1048,7 +1072,7 @@ export function startSync() {
   useStore.subscribe(syncBadge);
   useStore.subscribe((state, previous) => {
     if (state.route !== previous.route) rememberRoute(state.route);
-    if (state.drafts !== previous.drafts) releaseAttachments(previous.drafts, state.drafts);
+    if (state.drafts !== previous.drafts || state.outgoing !== previous.outgoing) releaseAttachments(previous, state);
   });
   if (get().route.view === "thread") rememberRoute(get().route);
   const unlock = () => unlockNotificationAudio();
@@ -1081,7 +1105,7 @@ export function startSync() {
             draftStorageKey = null;
             draftStorageLocal = false;
             sendAttempts.clear();
-            set({ authLost: true, drafts: {}, unconfirmedDrafts: {}, draftNotices: {}, sideDrafts: {} });
+            set({ authLost: true, drafts: {}, outgoing: {}, unconfirmedDrafts: {}, draftNotices: {}, sideDrafts: {} });
           } else {
             set({ authLost: true });
           }
@@ -1252,6 +1276,7 @@ function applySnapshot(threadId: string, result: ThreadOpenResult) {
         commands: result.commands,
         usage: result.usage,
         queue: result.queue ?? [],
+        sideAnswers: result.sideAnswers ?? previous?.sideAnswers ?? [],
         scrollSignal: (previous?.scrollSignal ?? 0) + 1,
         loadingOlder: false,
       },
@@ -1307,6 +1332,10 @@ function activeThreads() {
 const opening = new Map<string, Promise<void>>();
 const refs = new Map<string, number>();
 const sendAttempts = new Map<string, SendAttempt>();
+/** Attempts the core confirmed it did not hand to the agent. */
+const takenBack = new Set<string>();
+/** How long a delivered message waits for the thread to show it. */
+const DELIVERED_MS = 5_000;
 let draftStorageKey: string | null = null;
 let draftStorageLocal = false;
 
@@ -1385,15 +1414,56 @@ function restoreLocalDrafts() {
   return Object.fromEntries(drafts);
 }
 
-const storedDraft = (key: string) => storeDraft(get().drafts[key], sendAttempts.get(key));
+/** What a restart brings back: a message on its way counts as a draft until it is delivered. */
+function storedDraft(key: string): StoredDraft | null {
+  const typed = get().drafts[key];
+  const sent = get().outgoing[key];
+  if (!sent || sent.stage === "delivered") return storeDraft(typed, sendAttempts.get(key));
+  return typed ? storeDraft(joinDrafts(sent.draft, typed)) : storeDraft(sent.draft, sendAttempts.get(key));
+}
+
+export function isSending(state: State, key: string) {
+  const outgoing = state.outgoing[key];
+  return !!outgoing && outgoing.stage !== "delivered";
+}
+
+/** The message to show at the end of a thread until the thread itself has it. */
+export function shownOutgoing(state: State, key: string) {
+  const outgoing = state.outgoing[key];
+  if (!outgoing || outgoing.after === null) return null;
+  return lastUserOrdinal(state.open[key]) > outgoing.after ? null : outgoing;
+}
+
+function lastUserOrdinal(thread: OpenThread | undefined) {
+  return thread?.items.findLast((item) => item.type === "user_message")?.ordinal ?? -1;
+}
+
+function patchOutgoing(key: string, id: string, patch: Partial<Outgoing> | null) {
+  const { [key]: current, ...rest } = get().outgoing;
+  if (current?.id !== id) return;
+  set({ outgoing: patch ? { ...rest, [key]: { ...current, ...patch } } : rest });
+}
+
+/** Puts a message that did not go out back into the composer, above what was typed since. */
+function returnOutgoing(key: string, id: string) {
+  const { [key]: current, ...outgoing } = get().outgoing;
+  if (current?.id !== id) return;
+  const typed = get().drafts[key];
+  const draft = typed ? joinDrafts(current.draft, typed) : current.draft;
+  const drafts = { ...get().drafts };
+  if (draft.text || draft.attachments.length) drafts[key] = draft;
+  if (typed) sendAttempts.delete(key);
+  set({ outgoing, drafts });
+  persistDrafts(key);
+}
+
+const heldAttachments = (state: State) =>
+  [...Object.values(state.drafts), ...Object.values(state.outgoing).map(({ draft }) => draft)].flatMap((draft) => draft.attachments);
 
 /** Forgets the images no draft holds any more: sent, removed, or gone with their draft. */
-function releaseAttachments(before: Record<string, Draft>, after: Record<string, Draft>) {
-  const dropped = Object.entries(before).flatMap(([key, draft]) =>
-    draft.attachments === after[key]?.attachments ? [] : draft.attachments,
-  );
-  if (!dropped.length) return;
-  const held = Object.values(after).flatMap((draft) => draft.attachments);
+function releaseAttachments(before: State, after: State) {
+  const held = heldAttachments(after);
+  const dropped = heldAttachments(before).filter((attachment) => !held.includes(attachment));
   for (const { id, ref, url } of dropped) {
     if (held.some((attachment) => attachment.id === id || (ref && attachment.ref === ref))) continue;
     if (url) URL.revokeObjectURL(url);
@@ -1401,24 +1471,38 @@ function releaseAttachments(before: Record<string, Draft>, after: Record<string,
   }
 }
 
-function draftHolding(id: number) {
-  return Object.entries(get().drafts).find(([, draft]) => draft.attachments.some((attachment) => attachment.id === id))?.[0];
+const holds = (draft: Draft, id: number) => draft.attachments.some((attachment) => attachment.id === id);
+
+/** Changes the images of the draft or outgoing message that has this one. */
+function editAttachments(id: number, edit: (attachments: DraftAttachment[]) => DraftAttachment[]) {
+  const { drafts, outgoing } = get();
+  const key = Object.keys(drafts).find((entry) => holds(drafts[entry]!, id));
+  if (key) {
+    const draft = drafts[key]!;
+    set({ drafts: { ...drafts, [key]: { ...draft, attachments: edit(draft.attachments) } } });
+    persistDrafts(key);
+    return true;
+  }
+  const sentKey = Object.keys(outgoing).find((entry) => holds(outgoing[entry]!.draft, id));
+  if (!sentKey) return false;
+  const { id: outgoingId, draft } = outgoing[sentKey]!;
+  patchOutgoing(sentKey, outgoingId, { draft: { ...draft, attachments: edit(draft.attachments) } });
+  persistDrafts(sentKey);
+  return true;
 }
 
 /** Fills in what the core reported about an image. The message it belongs to stays the same. */
 function patchAttachment(id: number, patch: Partial<DraftAttachment>) {
-  const key = draftHolding(id);
-  if (!key) return false;
-  const draft = get().drafts[key]!;
-  const attachments = draft.attachments.map((attachment) => (attachment.id === id ? { ...attachment, ...patch } : attachment));
-  set({ drafts: { ...get().drafts, [key]: { ...draft, attachments } } });
-  persistDrafts(key);
-  return true;
+  return editAttachments(id, (attachments) =>
+    attachments.map((attachment) => (attachment.id === id ? { ...attachment, ...patch } : attachment)),
+  );
 }
 
 function dropAttachment(id: number) {
-  const key = draftHolding(id);
-  if (key) actions.updateDraft(key, (draft) => ({ ...draft, attachments: draft.attachments.filter((attachment) => attachment.id !== id) }));
+  const without = (attachments: DraftAttachment[]) => attachments.filter((attachment) => attachment.id !== id);
+  const key = Object.keys(get().drafts).find((entry) => holds(get().drafts[entry]!, id));
+  if (key) actions.updateDraft(key, (draft) => ({ ...draft, attachments: without(draft.attachments) }));
+  else editAttachments(id, without);
   return key;
 }
 
@@ -1433,7 +1517,7 @@ const previews = new Set<number>();
 
 function persistDrafts(changedKey: string, movedFrom?: string, removed?: ReadonlySet<string>) {
   if (draftStorageKey) {
-    const stored = Object.keys(get().drafts).flatMap((key) => {
+    const stored = [...new Set([...Object.keys(get().drafts), ...Object.keys(get().outgoing)])].flatMap((key) => {
       const draft = storedDraft(key);
       return draft ? [[key, draft]] : [];
     });
@@ -1505,9 +1589,22 @@ async function submitDraft<T>(
   persistDrafts(key);
   let uncertain = false;
   let deliveryUnknown = false;
+  let recovering = !!recoverOnly;
+  // A lost connection leaves open whether the message arrived. Asking for its receipt waits in
+  // the transport until the connection is back.
+  const deliver = async (): Promise<T> => {
+    try {
+      return await request({ clientMessageId: attempt.id, ...(recovering ? { recoverOnly: true } : {}) });
+    } catch (error) {
+      if (takenBack.has(attempt.id)) throw new RpcFailure("cancelled", "The message was not sent");
+      if (!(error instanceof RpcFailure && error.code === "disconnected")) throw error;
+      recovering = true;
+      return deliver();
+    }
+  };
   try {
     if (recovery) await saving;
-    const result = await request({ clientMessageId: attempt.id, ...(recoverOnly ? { recoverOnly } : {}) });
+    const result = await deliver();
     if (get().unconfirmedDrafts[key]) {
       const unconfirmedDrafts = { ...get().unconfirmedDrafts };
       delete unconfirmedDrafts[key];
@@ -1516,7 +1613,7 @@ async function submitDraft<T>(
     return result;
   } catch (error) {
     if (error instanceof RpcFailure) {
-      uncertain = error.code === "disconnected" || error.code === "delivery_unknown";
+      uncertain = error.code === "delivery_unknown";
       if (error.code === "delivery_unknown") {
         deliveryUnknown = true;
         set({ unconfirmedDrafts: { ...get().unconfirmedDrafts, [key]: true } });
@@ -1531,6 +1628,7 @@ async function submitDraft<T>(
       delete unconfirmedDrafts[key];
       set({ unconfirmedDrafts });
     }
+    takenBack.delete(attempt.id);
     if (!uncertain && sendAttempts.get(key) === attempt) {
       sendAttempts.delete(key);
       persistDrafts(key);
@@ -1744,6 +1842,7 @@ export const actions = {
             commands: result.commands,
             usage: result.usage,
             queue: result.queue ?? [],
+            sideAnswers: result.sideAnswers ?? get().open[threadId]?.sideAnswers ?? [],
             scrollSignal: get().open[threadId]?.scrollSignal ?? 0,
             loadingOlder: false,
           },
@@ -1946,8 +2045,67 @@ export const actions = {
     if (get().find) set({ find: null });
   },
 
+  /** Takes the draft out of the composer at once and hands it to `deliver`. It comes back when it
+   * could not be sent or the user takes it back. */
+  async sendDraft(key: string, deliver: (content: ContentBlock[]) => Promise<void>) {
+    const { [key]: draft, ...drafts } = get().drafts;
+    if (!draft || isSending(get(), key)) return;
+    const summary = get().threads[key] ?? get().open[key]?.summary;
+    const running = summary?.status === "running" || summary?.status === "awaiting_input";
+    const id = randomId();
+    const outgoing: Outgoing = {
+      id,
+      draft,
+      since: Date.now(),
+      stage: "uploading",
+      starting: !summary?.live,
+      after: running ? null : lastUserOrdinal(get().open[key]),
+    };
+    set({ drafts, outgoing: { ...get().outgoing, [key]: outgoing } });
+    patchOpen(key, (thread) => ({ history: undefined, loadingNewer: false, scrollSignal: thread.scrollSignal + 1 }));
+    try {
+      const images = await Promise.all(
+        draft.attachments.map(async (image) => attachmentBlock(await actions.uploadAttachment(image), image.mimeType)),
+      );
+      if (get().outgoing[key]?.id !== id) return;
+      patchOutgoing(key, id, { stage: "requested" });
+      await deliver([
+        ...(draft.text.trim() ? [{ type: "text" as const, text: draft.text }] : []),
+        ...images,
+        ...draft.mentioned
+          .filter((path) => draft.text.includes(`@${path}`))
+          .map((path) => ({ type: "file" as const, path, name: basename(path) })),
+      ]);
+      patchOutgoing(key, id, running ? null : { stage: "delivered" });
+      setTimeout(() => patchOutgoing(key, id, null), DELIVERED_MS);
+      persistDrafts(key);
+    } catch (error) {
+      if (get().outgoing[key]?.id !== id) return;
+      returnOutgoing(key, id);
+      if (!(error instanceof RpcFailure && error.code === "cancelled")) toast.error(attachmentErrorMessage(error));
+    }
+  },
+
+  /** Takes a message back while its agent is still starting. Too late once the agent has it. */
+  async cancelSend(key: string) {
+    const outgoing = get().outgoing[key];
+    if (outgoing?.stage === "uploading") {
+      returnOutgoing(key, outgoing.id);
+      return;
+    }
+    const attempt = sendAttempts.get(key);
+    if (outgoing?.stage !== "requested" || !attempt) return;
+    try {
+      takenBack.add(attempt.id);
+      const { cancelled } = await client().request("threads.cancelSend", { clientMessageId: attempt.id });
+      if (!cancelled) takenBack.delete(attempt.id);
+    } catch (error) {
+      takenBack.delete(attempt.id);
+      toast.error(errorMessage(error));
+    }
+  },
+
   async send(threadId: string, content: ContentBlock[]) {
-    patchOpen(threadId, (thread) => ({ history: undefined, loadingNewer: false, scrollSignal: thread.scrollSignal + 1 }));
     await submitDraft(threadId, threadId, (receipt) =>
       client().request("threads.send", { threadId, content, ...receipt }),
     );
@@ -2000,6 +2158,11 @@ export const actions = {
       client().request("threads.start", { agentId, cwd, content, options, ...receipt }),
     );
     mergeSummaries([thread]);
+    const sent = get().outgoing[key];
+    if (sent) {
+      set({ outgoing: { ...get().outgoing, [thread.id]: { ...sent, stage: "delivered", after: -1 } } });
+      setTimeout(() => patchOutgoing(thread.id, sent.id, null), DELIVERED_MS);
+    }
     const route = get().route;
     if (route.view === "new" && newDraftKey(route.projectPath) === key) {
       actions.navigate({ view: "thread", threadId: thread.id });
@@ -2151,22 +2314,35 @@ export const actions = {
   clearSide(threadId: string) {
     const { [threadId]: _, ...sideQuestions } = get().sideQuestions;
     set({ sideQuestions });
+    if (!get().open[threadId]?.sideAnswers.length) return;
+    client()
+      .request("threads.clearSideAnswers", { threadId })
+      .then(() => patchOpen(threadId, () => ({ sideAnswers: [] })))
+      .catch((error: unknown) => toast.error(errorMessage(error)));
   },
 
   askSide(threadId: string, question: string) {
     const earlier = get().sideQuestions[threadId] ?? [];
     const id = ++sideQuestionSeq;
-    set({ sideQuestions: { ...get().sideQuestions, [threadId]: [...earlier, { id, question, answer: null, error: null }] } });
-    const settle = (patch: Partial<SideQuestion>) => {
-      const entries = get().sideQuestions[threadId];
-      if (!entries) return;
-      const settled = entries.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry));
+    set({ sideQuestions: { ...get().sideQuestions, [threadId]: [...earlier, { id, question, error: null }] } });
+    const settle = (error: string | null) => {
+      const settled = (get().sideQuestions[threadId] ?? []).flatMap((entry) =>
+        entry.id !== id ? [entry] : error === null ? [] : [{ ...entry, error }],
+      );
       set({ sideQuestions: { ...get().sideQuestions, [threadId]: settled } });
     };
     client()
       .request("threads.sideQuestion", { threadId, question })
-      .then(({ answer }) => settle({ answer }))
-      .catch((error: unknown) => settle({ error: errorMessage(error) }));
+      .then(({ answer }) => {
+        settle(null);
+        // The core reports the answer it kept just before this. Older ones keep none.
+        patchOpen(threadId, ({ sideAnswers }) =>
+          sideAnswers.some((side) => side.question === question && side.answer === answer)
+            ? {}
+            : { sideAnswers: [...sideAnswers, { id: `local:${id}`, ts: Date.now(), question, answer }] },
+        );
+      })
+      .catch((error: unknown) => settle(errorMessage(error)));
   },
 
   async rewindFiles(threadId: string, userMessageId: string, dryRun: boolean): Promise<RewindFilesResult> {
@@ -2358,7 +2534,7 @@ export const actions = {
     const destination = newDraftKey(to);
     const current = get().drafts;
     const draft = current[source];
-    if (!draft || source === destination || sendAttempts.has(source) || current[destination]) return;
+    if (!draft || source === destination || sendAttempts.has(source) || get().outgoing[source] || current[destination]) return;
     if (draftStorageLocal) {
       const saved = restoreLocalDrafts()?.[destination];
       if (saved) {
@@ -2377,9 +2553,7 @@ export const actions = {
     const previous = drafts[key] ?? emptyDraft;
     const draft = update(previous);
     const changed = draft.text !== previous.text || draft.attachments !== previous.attachments || draft.mentioned !== previous.mentioned;
-    if (changed) {
-      sendAttempts.delete(key);
-    }
+    if (changed && !isSending(get(), key)) sendAttempts.delete(key);
     if (draft.text || draft.attachments.length || draft.mentioned.length) drafts[key] = draft;
     else delete drafts[key];
     if (draft.attachments.length && get().draftNotices[key] === "imagesLost") setDraftNotice(key, null);
@@ -2404,11 +2578,7 @@ export const actions = {
       const blob = new Blob([Uint8Array.from(atob(data), (char) => char.charCodeAt(0))], { type: mimeType });
       return [{ id: nextAttachmentId(), mimeType, size: blob.size, blob, url: URL.createObjectURL(blob) }];
     });
-    actions.updateDraft(key, (current) => ({
-      text: [text, current.text].filter((part) => part.trim()).join("\n\n"),
-      attachments: [...attachments, ...current.attachments],
-      mentioned: [...new Set([...mentioned, ...current.mentioned])],
-    }));
+    actions.updateDraft(key, (current) => joinDrafts<DraftAttachment>({ text, mentioned, attachments }, current));
     actions.uploadAttachments(attachments);
     return attachments.length === images.length;
   },

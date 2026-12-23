@@ -29,6 +29,7 @@ mod session;
 pub use history::read_session_record;
 use session::{ClaudeSession, LaunchMode};
 
+const NO_HOOKS: &str = r#"{"disableAllHooks":true}"#;
 const TITLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 pub struct ClaudeAgent {
@@ -214,6 +215,9 @@ impl ClaudeAgent {
         {
             spec.args.push("--no-session-persistence".into());
         }
+        // No conversation starts here, so the user's SessionStart hooks must neither run nor hold it up.
+        spec.args.push("--settings".into());
+        spec.args.push(NO_HOOKS.into());
         let session = ClaudeSession::launch(
             spec,
             &self.projects,
@@ -267,6 +271,7 @@ impl Agent for ClaudeAgent {
                 },
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
+                side_question_history: true,
                 mention_targets: false,
                 session_management: session_management(),
             },
@@ -313,6 +318,7 @@ impl Agent for ClaudeAgent {
                 },
                 history_edit: self.history_edit_capabilities(),
                 side_question: true,
+                side_question_history: true,
                 mention_targets: false,
                 session_management: session_management(),
             },
@@ -420,11 +426,14 @@ impl Agent for ClaudeAgent {
     }
 
     async fn start(&self, req: StartRequest, sink: EventSink) -> Result<Arc<dyn Session>> {
-        let session = self
-            .launch(uuid()?, Some(req.cwd), LaunchMode::New, req.options, sink)
-            .await?;
+        let launch = self.launch(uuid()?, Some(req.cwd), LaunchMode::New, req.options, sink);
+        let session = req.gate.unless_cancelled(launch).await?;
         session.track_context();
-        if let Err(error) = session.send(req.content).await {
+        let sent = match req.gate.commit() {
+            Ok(()) => session.send(req.content).await,
+            Err(cancelled) => Err(cancelled),
+        };
+        if let Err(error) = sent {
             session.detach().await;
             return Err(error);
         }
@@ -687,7 +696,7 @@ async fn run_claude_title(
         )
     })?;
     let settings_path = dir.path().join("settings.json");
-    std::fs::write(&settings_path, r#"{"disableAllHooks":true}"#).map_err(io_error)?;
+    std::fs::write(&settings_path, NO_HOOKS).map_err(io_error)?;
     let mut spec = SpawnSpec {
         program: base.program.clone(),
         args: [
