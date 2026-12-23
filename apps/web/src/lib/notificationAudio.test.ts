@@ -99,6 +99,29 @@ describe("notification audio", () => {
     expect(next.starts).toHaveLength(12);
   });
 
+  it("leaves the chime to a device that is slow to wake, but not forever", async () => {
+    first.stalled = next.stalled = true;
+    const result = chime.playNotificationChime("complete");
+    await vi.advanceTimersByTimeAsync(900);
+    expect(await result).toBe("scheduled");
+    expect(first.starts).toEqual([]);
+    expect(next.starts).toHaveLength(6);
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(next.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(next.close).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a context whose device woke up", async () => {
+    first.stalled = next.stalled = true;
+    const result = chime.playNotificationChime("complete");
+    await vi.advanceTimersByTimeAsync(900);
+    expect(await result).toBe("scheduled");
+    next.currentTime += 1;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(next.close).not.toHaveBeenCalled();
+  });
+
   it("bounds two pending resumes and never plays when they resolve late", async () => {
     const releases: (() => void)[] = [];
     for (const ctx of [first, next]) {

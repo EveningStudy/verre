@@ -45,6 +45,10 @@ const GLASS_MODES = [
 const TAP_GAP = 0.11;
 
 const CHIME_LIFETIME_MS = 1000;
+/** Time for a fresh start of each audio context tried. */
+const START_BUDGETS_MS = [500, 400];
+/** How long a sleeping output device, such as a Bluetooth headset, may hold a chime back. */
+const DEVICE_WAKE_MS = 3000;
 const lastRequestedAt: Partial<Record<NotificationKind, number>> = {};
 let audioCtx: AudioContext | undefined;
 let preparing: Promise<AudioContext | undefined> | undefined;
@@ -100,17 +104,29 @@ async function checkRendering(ctx: AudioContext, budget: number) {
   }
 }
 
+/** Drops a chime its device has not begun to play, so that it cannot sound much later. */
+function dropUnlessPlaying(ctx: AudioContext) {
+  const stoppedAt = ctx.currentTime;
+  setTimeout(() => {
+    if (ctx.currentTime === stoppedAt) void discardAudio(ctx).catch(warnAudio);
+  }, DEVICE_WAKE_MS);
+}
+
 async function prepareAudio(requestedAt: number) {
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (const [attempt, budget] of START_BUDGETS_MS.entries()) {
     const remaining = requestedAt + CHIME_LIFETIME_MS - Date.now();
     if (remaining <= 0) break;
     const ctx = getAudioContext();
     try {
-      await checkRendering(ctx, Math.min(remaining, CHIME_LIFETIME_MS / 2));
+      await checkRendering(ctx, Math.min(remaining, budget));
       if (ctx.state !== "running") throw new Error("Audio interrupted during startup");
       return ctx;
     } catch (error) {
       warnAudio(error);
+      if (attempt === START_BUDGETS_MS.length - 1 && ctx.state === "running") {
+        dropUnlessPlaying(ctx);
+        return ctx;
+      }
       void discardAudio(ctx).catch(warnAudio);
     }
   }
