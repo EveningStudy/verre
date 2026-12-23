@@ -8,4 +8,8 @@ before: number,
 /**
  * With this cursor, read forward (exclusive) up to the before boundary.
  */
-after?: number, limit?: number, };
+after?: number, limit?: number, 
+/**
+ * Leave out the bodies of finished tool calls (`ToolContent::Omitted`).
+ */
+collapsed?: boolean, };

@@ -1,5 +1,6 @@
 import { ArrowDownIcon, LayersIcon } from "lucide-react";
 import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { ThreadTurn } from "~/api/bindings/ThreadTurn";
 import type { ConfigOption, ContentBlock, Item, ItemOf, RewindFilesResult } from "~/api/types";
 import { type MessageKey, type Translate, useT } from "~/i18n";
@@ -19,7 +20,7 @@ import { AnswerFooter, AgentMessage, NoticeRow, PlanCard, Reasoning, RequestItem
 import { OutgoingMessage } from "./OutgoingMessage";
 import { SelectionActions } from "./SelectionActions";
 import { answerMarkdown } from "./math";
-import { diffStats } from "./ToolDetails";
+import { diffStats } from "./diffLines";
 import {
   MAX_LATEST_PREFILL_PAGES,
   type FollowMode,
@@ -338,7 +339,7 @@ function ItemView({
     case "reasoning":
       return <Reasoning item={item} />;
     case "tool_call":
-      return <ToolCallRow item={item} />;
+      return <ToolCallRow item={item} threadId={threadId} />;
     case "plan":
       return <PlanCard item={item} />;
     case "request":
@@ -1027,6 +1028,13 @@ function ScrollingTimeline({
     setAtBottom(next);
   }, []);
 
+  /** Moves the window and puts `anchor` back where it was. Rendering at once matters: a reader who
+   * keeps scrolling while a later render is pending would be pulled back to the older position. */
+  const moveWindow = useCallback((start: number, anchor: VisibleAnchor | null) => {
+    windowAnchorRef.current = anchor;
+    flushSync(() => setStartOrdinal(start));
+  }, []);
+
   const persistMemory = useCallback(
     (scroller: HTMLDivElement | null, following: boolean) => {
       if (!restoredRef.current) return;
@@ -1116,12 +1124,9 @@ function ScrollingTimeline({
         nextFirst = anchorRow;
       }
       const next = current[nextFirst];
-      if (next && nextFirst > curFirst) {
-        windowAnchorRef.current = anchor;
-        setStartOrdinal(first(next).ordinal);
-      }
+      if (next && nextFirst > curFirst) moveWindow(first(next).ordinal, anchor);
     }
-  }, [threadId, dockRequests]);
+  }, [threadId, dockRequests, moveWindow]);
 
   const revealNewer = useCallback(() => {
     const scroller = scrollerRef.current;
@@ -1152,9 +1157,8 @@ function ScrollingTimeline({
     }
     const next = current[nextFirst];
     if (!next || nextFirst <= curFirst) return;
-    windowAnchorRef.current = chosenAnchor;
-    setStartOrdinal(first(next).ordinal);
-  }, [loadNewerHistory]);
+    moveWindow(first(next).ordinal, chosenAnchor);
+  }, [loadNewerHistory, moveWindow]);
 
   const enterFollow = useCallback(
     (scrollNow: boolean) => {
@@ -1211,8 +1215,7 @@ function ScrollingTimeline({
       }
       const next = list[nextFirst];
       if (!next || nextFirst >= prevFirst) return;
-      windowAnchorRef.current = chosenAnchor;
-      setStartOrdinal(first(next).ordinal);
+      moveWindow(first(next).ordinal, chosenAnchor);
     };
     const row = firstRowRef.current;
     if (row > 0) {
@@ -1238,13 +1241,13 @@ function ScrollingTimeline({
     const index = rows.findIndex((entry) => last(entry).ordinal >= start);
     if (index <= 0) return;
     shiftOlder(currentScroller, rows, index);
-  }, [threadId, dockRequests, commitRelease]);
+  }, [threadId, dockRequests, commitRelease, moveWindow]);
 
   const prefillLatest = useCallback(async (scroller: HTMLDivElement) => {
     const current = timelineThread(useStore.getState().open[threadId]);
     if (!current || current.history || !current.hasMore || current.loadingOlder || current.loadingNewer ||
         firstRowRef.current > 0 || userUpUntilRef.current || userDownUntilRef.current ||
-        !shouldPrefillLatest(scroller, current.items.length, latestPrefillPagesRef.current)) return;
+        !shouldPrefillLatest(scroller, latestPrefillPagesRef.current)) return;
     latestPrefillPagesRef.current += 1;
     loadingOlderRef.current = true;
     const before = current.items[0]?.ordinal;

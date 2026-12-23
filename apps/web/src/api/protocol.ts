@@ -50,6 +50,8 @@ import type { ThreadIdParams } from "./bindings/ThreadIdParams";
 import type { ThreadTurnsResult } from "./bindings/ThreadTurnsResult";
 import type { ThreadFindParams } from "./bindings/ThreadFindParams";
 import type { ThreadFindResult } from "./bindings/ThreadFindResult";
+import type { ThreadItemParams } from "./bindings/ThreadItemParams";
+import type { ThreadItemResult } from "./bindings/ThreadItemResult";
 import type { ThreadItemsParams } from "./bindings/ThreadItemsParams";
 import type { ThreadItemsResult } from "./bindings/ThreadItemsResult";
 import type { ThreadOpenParams } from "./bindings/ThreadOpenParams";
@@ -114,6 +116,7 @@ export interface Methods {
   "threads.open": [ThreadOpenParams, ThreadOpenResult];
   "threads.close": [ThreadIdParams, Empty];
   "threads.items": [ThreadItemsParams, ThreadItemsResult];
+  "threads.item": [ThreadItemParams, ThreadItemResult];
   "threads.find": [ThreadFindParams, ThreadFindResult];
   "threads.start": [ThreadStartParams, ThreadResult];
   "threads.send": [ThreadSendParams, Empty];

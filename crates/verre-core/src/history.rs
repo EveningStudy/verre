@@ -1704,7 +1704,7 @@ mod tests {
         core.refresh_history().await;
         let first = format!("deepseek:{FIRST}");
         let second = format!("deepseek:{SECOND}");
-        let (snapshot, actor) = core.open(&first, None).await.unwrap();
+        let (snapshot, actor) = core.open(&first, None, false).await.unwrap();
         assert_eq!(snapshot.thread.title, "Native DSH title");
         assert_eq!(snapshot.thread.updated_at, 1005);
         assert!(snapshot.thread.resumable);
@@ -1715,7 +1715,7 @@ mod tests {
             snapshot.items[4].kind,
             verre_proto::ItemKind::Notice { .. }
         ));
-        let (plain, _) = core.open(&second, None).await.unwrap();
+        let (plain, _) = core.open(&second, None, false).await.unwrap();
         assert_eq!(plain.items[2].id, "message:agent:assistant-1");
         assert!(matches!(
             plain.items[4].kind,
@@ -1742,7 +1742,7 @@ mod tests {
             .is_some());
 
         let (broken, _) = core
-            .open(&format!("deepseek:{BROKEN}"), None)
+            .open(&format!("deepseek:{BROKEN}"), None, false)
             .await
             .unwrap();
         assert!(matches!(
@@ -1802,7 +1802,7 @@ mod tests {
             "Native DSH title"
         );
         tokio::time::timeout(Duration::from_secs(2), async {
-            while actor.snapshot(None).thread.status == ThreadStatus::Running {
+            while actor.snapshot(None, false).thread.status == ThreadStatus::Running {
                 tokio::task::yield_now().await;
             }
         })

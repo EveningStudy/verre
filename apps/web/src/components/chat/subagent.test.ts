@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ItemOf } from "~/api/types";
-import { subagentActivity, subagentItems } from "./subagent";
+import { omittedBody, subagentActivity, subagentItems } from "./subagent";
+import { diffStats } from "./diffLines";
 
 function call(output: unknown): ItemOf<"tool_call"> {
   return {
@@ -35,5 +36,34 @@ describe("subagentItems", () => {
       expect(subagentItems(call(output))).toBeNull();
     }
     expect(subagentActivity([])).toBe("");
+  });
+});
+
+describe("a call whose body stayed behind", () => {
+  const collapsed = (subagent: boolean) =>
+    ({
+      ...call(null),
+      status: "failed",
+      content: [{ type: "omitted", files: [{ path: "a.ts", additions: 2, deletions: 1 }, { path: "b.ts", additions: 3, deletions: 0 }], exitCode: 101, subagent }],
+    }) as ItemOf<"tool_call">;
+
+  it("still tells the row its changes and subagent", () => {
+    expect(diffStats(collapsed(false).content)).toEqual({ additions: 5, deletions: 1 });
+    expect(subagentItems(collapsed(true))).toEqual([]);
+    expect(subagentItems(collapsed(false))).toBeNull();
+    expect(omittedBody(collapsed(false))).not.toBeNull();
+    expect(omittedBody(call(null))).toBeNull();
+  });
+
+  it("counts lines the way the core does", () => {
+    const stats = (oldText: string | null, newText: string | null, unified: string | null = null) =>
+      Object.values(diffStats([{ type: "diff", path: "f", oldText, newText, unified }]));
+    expect(stats("a\nb\nc", "a\nx\nc\nd")).toEqual([2, 1]);
+    expect(stats("a\nb\nc\nd", "b\nd\na\nc")).toEqual([2, 2]);
+    expect(stats(null, "one\ntwo")).toEqual([2, 0]);
+    expect(stats("old", "", "+x\ny")).toEqual([2, 0]);
+    expect(stats(null, null, "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n ctx\n-old\n+new\n+more")).toEqual([2, 1]);
+    const long = "line\n".repeat(2500);
+    expect(stats(long, long)).toEqual([2501, 2501]);
   });
 });

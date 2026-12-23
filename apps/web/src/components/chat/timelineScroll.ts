@@ -40,18 +40,15 @@ export function shouldAutoLoadOlder(
   return scroller.scrollTop <= loadAheadPx(scroller);
 }
 
-const LATEST_PREFILL_ITEM_LIMIT = 200;
-export const MAX_LATEST_PREFILL_PAGES = 6;
+export const MAX_LATEST_PREFILL_PAGES = 3;
 
-/** A byte-limited first page can have very few items. Fill it and one screen above it, without
- * walking a full folded page back. */
+/** Folded tool calls can leave the first page shorter than the viewport. Fill it and one screen
+ * above it, within a bound: one long run of calls stays one row however far back it goes. */
 export function shouldPrefillLatest(
   scroller: Pick<HTMLElement, "scrollHeight" | "clientHeight">,
-  itemCount: number,
   pages: number,
 ): boolean {
   return pages < MAX_LATEST_PREFILL_PAGES &&
-    itemCount < LATEST_PREFILL_ITEM_LIMIT &&
     scroller.scrollHeight < scroller.clientHeight * 2;
 }
 

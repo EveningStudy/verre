@@ -8,7 +8,10 @@ import { actions, useStore } from "~/state/store";
 import { errorMessage, toast } from "~/state/toast";
 import { mentionComposerPath } from "../chat/Composer";
 import { ThreadCwdContext } from "../chat/threadContext";
-import { DiffBlock, diffStats } from "../chat/ToolDetails";
+import { diffStats } from "../chat/diffLines";
+import { DiffBlock } from "../chat/ToolDetails";
+import { omittedBody } from "../chat/subagent";
+import { ToolBodyLoader } from "../chat/toolBody";
 import { OpenFileButton } from "../OpenFileButton";
 import { Button } from "../ui/button";
 import { Tip } from "../ui/overlay";
@@ -45,18 +48,22 @@ export interface EditedFile {
   additions: number;
   deletions: number;
   blocks: DiffContent[];
+  /** Edits whose text the history page left out. */
+  omitted: string[];
 }
 
 const EDIT_KINDS = new Set(["edit", "delete", "move"]);
 
-type BlockStats = { block: DiffContent; additions: number; deletions: number };
+type BlockStats = { path: string; block: DiffContent | null; additions: number; deletions: number };
 /** Items keep their identity until they change, so diff stats are computed once per item. */
 const statsCache = new WeakMap<Item, BlockStats[]>();
 
 function blockStats(item: Extract<Item, { type: "tool_call" }>) {
   let cached = statsCache.get(item);
   if (!cached) {
-    cached = item.content.flatMap((block) => (block.type === "diff" ? [{ block, ...diffStats([block]) }] : []));
+    cached =
+      omittedBody(item)?.files.map((file) => ({ ...file, block: null })) ??
+      item.content.flatMap((block) => (block.type === "diff" ? [{ path: block.path, block, ...diffStats([block]) }] : []));
     statsCache.set(item, cached);
   }
   return cached;
@@ -67,12 +74,13 @@ export function editedFiles(items: Item[]): EditedFile[] {
   const files = new Map<string, EditedFile>();
   for (const item of items) {
     if (item.type !== "tool_call" || !EDIT_KINDS.has(item.kind) || item.status === "failed") continue;
-    for (const { block, additions, deletions } of blockStats(item)) {
-      const entry = files.get(block.path) ?? { path: block.path, additions: 0, deletions: 0, blocks: [] };
+    for (const { path, block, additions, deletions } of blockStats(item)) {
+      const entry = files.get(path) ?? { path, additions: 0, deletions: 0, blocks: [], omitted: [] };
       entry.additions += additions;
       entry.deletions += deletions;
-      entry.blocks.push(block);
-      files.set(block.path, entry);
+      if (block) entry.blocks.push(block);
+      else if (!entry.omitted.includes(item.id)) entry.omitted.push(item.id);
+      files.set(path, entry);
     }
   }
   return [...files.values()];
@@ -403,6 +411,11 @@ export function ChangesPanel({ threadId }: { threadId: string }) {
                       />
                       {open[`e:${file.path}`] ? (
                         <Expanded>
+                          {file.omitted.length > 0 ? (
+                            <div className="flex justify-center px-3 py-2">
+                              <ToolBodyLoader threadId={threadId} itemIds={file.omitted} />
+                            </div>
+                          ) : null}
                           {file.blocks.map((block, index) => (
                             <div key={index} className={cn(index > 0 && "border-t")}>
                               <DiffBlock block={block} bare />

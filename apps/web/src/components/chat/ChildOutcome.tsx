@@ -6,7 +6,7 @@ import { Spinner } from "../ui/primitives";
 type Call = ItemOf<"tool_call">;
 
 export function exitCodeOf(call: Call): number | null {
-  for (const block of call.content) if (block.type === "terminal" && block.exitCode !== null) return block.exitCode;
+  for (const block of call.content) if ((block.type === "terminal" || block.type === "omitted") && block.exitCode !== null) return block.exitCode;
   return null;
 }
 

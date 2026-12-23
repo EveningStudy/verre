@@ -15,7 +15,7 @@ export async function loadAllThreadItems(threadId: string): Promise<Item[]> {
   let hasMore = open ? open.hasMore : true;
   while (hasMore) {
     if (before == null) throw new Error("Incomplete thread history");
-    const page = await client().request("threads.items", { threadId, before, limit: 500 });
+    const page = await client().request("threads.items", { threadId, before, limit: 500, collapsed: true });
     const oldest = page.items[0]?.ordinal;
     if (oldest == null && !open && !page.hasMore) break;
     if (oldest == null || oldest >= before) throw new Error("Thread history changed during export");

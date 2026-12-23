@@ -55,15 +55,9 @@ describe("shouldAutoLoadNewer", () => {
 describe("shouldPrefillLatest", () => {
   const short = { scrollHeight: 700, clientHeight: 700 };
 
-  it("fills a byte-limited initial page without paging a full folded tail", () => {
-    expect(shouldPrefillLatest(short, 8, 0)).toBe(true);
-    expect(shouldPrefillLatest(short, 199, 1)).toBe(true);
-    expect(shouldPrefillLatest(short, 200, 0)).toBe(false);
-  });
-
   it("stops with one spare screen above or when the bounded prefill budget is used", () => {
-    expect(shouldPrefillLatest({ ...short, scrollHeight: 900 }, 8, 0)).toBe(true);
-    expect(shouldPrefillLatest({ ...short, scrollHeight: 1400 }, 8, 0)).toBe(false);
-    expect(shouldPrefillLatest(short, 8, 6)).toBe(false);
+    expect(shouldPrefillLatest({ ...short, scrollHeight: 900 }, 0)).toBe(true);
+    expect(shouldPrefillLatest({ ...short, scrollHeight: 1400 }, 0)).toBe(false);
+    expect(shouldPrefillLatest(short, 3)).toBe(false);
   });
 });

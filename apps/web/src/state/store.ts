@@ -53,6 +53,7 @@ import { corePrefs, corePrefsSettled } from "./corePrefs";
 import { checkShownHost, hostName, setHosts, shownHostAnswers, useHosts, watchHosts } from "./hosts";
 import { completionCounts, hasUnseenFailure, isBusy, isExcludedCodexThread, needsThreadAttention, threadAttention, transitionKind } from "./threadState";
 import { forgetQuestionProgress } from "~/components/chat/questionProgress";
+import { omittedBody } from "~/components/chat/subagent";
 import { errorMessage, toast } from "./toast";
 import { machineReady, updateProgressed } from "./updates";
 
@@ -481,6 +482,14 @@ function upsertItem(items: Item[], item: Item) {
   next[index] = item;
   return next;
 }
+
+/** Items per history request. Tool bodies stay behind (`collapsed`), so a page is small. */
+const HISTORY_PAGE = 500;
+/** Loaded items per thread. Past the limit older pages open a detached window over history. */
+const MAX_LOADED = 4000;
+const MAX_WINDOW = MAX_LOADED - HISTORY_PAGE;
+
+const toolBodies = new Map<string, Promise<void>>();
 
 function patchOpen(threadId: string, patch: (thread: OpenThread) => Partial<OpenThread>) {
   const thread = get().open[threadId];
@@ -1822,7 +1831,7 @@ export const actions = {
           return;
         }
       }
-      const result = await client().request("threads.open", { threadId, limit: 200 });
+      const result = await client().request("threads.open", { threadId, limit: 200, collapsed: true });
       if (generations.get(threadId) !== generation) return;
       if (resumedThreadId === threadId) resumedThreadId = null;
       if (closeAfterOpen.has(threadId)) {
@@ -1913,23 +1922,23 @@ export const actions = {
     const generation = generations.get(threadId);
     patchOpen(threadId, () => ({ loadingOlder: true }));
     try {
-      const result = await client().request("threads.items", { threadId, before, limit: 200 });
+      const result = await client().request("threads.items", { threadId, before, limit: HISTORY_PAGE, collapsed: true });
       if (generations.get(threadId) !== generation) return "skipped";
       const latest = get().open[threadId];
-      const evictsLatest = !!latest?.history || (latest?.items.length ?? 0) + result.items.length > 1400;
+      const evictsLatest = !!latest?.history || (latest?.items.length ?? 0) + result.items.length > MAX_LOADED;
       if (evictsLatest && !wanted()) {
         patchOpen(threadId, () => ({ loadingOlder: false }));
         return "skipped";
       }
       patchOpen(threadId, (current) => {
-        if (current.history !== thread.history) return { loadingOlder: false };
-        const base = thread.history?.items ?? current.items;
+        if (!current.history !== !thread.history) return { loadingOlder: false };
+        const base = current.history?.items ?? current.items;
         if (base[0]?.ordinal !== before) return { loadingOlder: false };
         const known = new Set(base.map((item) => item.id));
         const items = [...result.items.filter((item) => !known.has(item.id)), ...base];
-        if (thread.history || items.length > 1400) {
+        if (thread.history || items.length > MAX_LOADED) {
           if (keepLatest) return { loadingOlder: false };
-          const older = items.slice(0, 1200);
+          const older = items.slice(0, MAX_WINDOW);
           const lastOlder = older.at(-1);
           if (!lastOlder) return { loadingOlder: false };
           const tail = thread.history ? current.items : current.items.filter((item) => item.ordinal > lastOlder.ordinal);
@@ -1952,6 +1961,28 @@ export const actions = {
     }
   },
 
+  /** Reads one tool call in full and puts it in place of the collapsed one. */
+  loadToolBody(threadId: string, itemId: string): Promise<void> {
+    const key = `${threadId}\n${itemId}`;
+    const pending = toolBodies.get(key);
+    if (pending) return pending;
+    const request = client()
+      .request("threads.item", { threadId, itemId })
+      .then(({ item }) => {
+        const fill = (items: Item[]) =>
+          items.some((current) => current.id === itemId && omittedBody(current))
+            ? items.map((current) => (current.id === itemId ? item : current))
+            : items;
+        patchOpen(threadId, (thread) => ({
+          items: fill(thread.items),
+          ...(thread.history ? { history: { ...thread.history, items: fill(thread.history.items) } } : {}),
+        }));
+      })
+      .finally(() => toolBodies.delete(key));
+    toolBodies.set(key, request);
+    return request;
+  },
+
   followLatest(threadId: string) {
     if (get().open[threadId]?.history) patchOpen(threadId, () => ({ history: undefined, loadingNewer: false }));
   },
@@ -1971,23 +2002,26 @@ export const actions = {
     const generation = generations.get(threadId);
     patchOpen(threadId, () => ({ loadingNewer: true }));
     try {
-      const page = await client().request("threads.items", { threadId, before, after, limit: 200 });
+      const page = await client().request("threads.items", { threadId, before, after, limit: HISTORY_PAGE, collapsed: true });
       if (generations.get(threadId) !== generation) return "skipped";
       const latest = get().open[threadId];
-      if (!latest || latest.history !== history || latest.items[0]?.ordinal !== before) return "skipped";
+      const window = latest?.history;
+      if (!latest || window?.items.at(-1)?.ordinal !== after || latest.items[0]?.ordinal !== before) {
+        patchOpen(threadId, () => ({ loadingNewer: false }));
+        return "skipped";
+      }
       beforeCommit?.();
-      const knownHistory = new Set(history.items.map((item) => item.id));
+      const knownHistory = new Set(window.items.map((item) => item.id));
       const appended = page.items.filter((item) => !knownHistory.has(item.id));
-      const combined = [...history.items, ...appended];
+      const combined = [...window.items, ...appended];
       patchOpen(threadId, (current) => {
-        if (current.history !== history || current.items[0]?.ordinal !== before) return { loadingNewer: false };
         if (!page.hasMore) {
           const knownTail = new Set(current.items.map((item) => item.id));
           const items = [...combined.filter((item) => !knownTail.has(item.id)), ...current.items];
-          return { history: undefined, items, hasMore: history.hasMore, loadingNewer: false };
+          return { history: undefined, items, hasMore: window.hasMore, loadingNewer: false };
         }
         return {
-          history: { items: combined.slice(-1200), hasMore: history.hasMore || combined.length > 1200 },
+          history: { items: combined.slice(-MAX_WINDOW), hasMore: window.hasMore || combined.length > MAX_WINDOW },
           loadingNewer: false,
         };
       });
@@ -2009,18 +2043,18 @@ export const actions = {
       actions.followLatest(threadId);
       return;
     }
-    let before = Math.min(tail, ordinal + 101);
-    let page = await client().request("threads.items", { threadId, before, limit: 240 });
+    let before = Math.min(tail, ordinal + HISTORY_PAGE / 2 + 1);
+    let page = await client().request("threads.items", { threadId, before, limit: HISTORY_PAGE, collapsed: true });
     if (!wanted() || generations.get(threadId) !== generation) return;
     if (page.items.length > 0 && page.items[0]!.ordinal > ordinal && page.hasMore) {
       before = Math.min(tail, ordinal + 1);
-      page = await client().request("threads.items", { threadId, before, limit: 240 });
+      page = await client().request("threads.items", { threadId, before, limit: HISTORY_PAGE, collapsed: true });
       if (!wanted() || generations.get(threadId) !== generation) return;
     }
     if (!page.items.length) return;
     patchOpen(threadId, (current) => {
       if (current.items[0]?.ordinal !== tail) return {};
-      if (before === tail && current.items.length < 1200) {
+      if (before === tail && current.items.length < MAX_WINDOW) {
         const known = new Set(current.items.map((item) => item.id));
         return {
           history: undefined,

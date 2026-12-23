@@ -2,6 +2,13 @@ import type { Item, ItemOf } from "~/api/types";
 
 type Call = ItemOf<"tool_call">;
 
+/** What a history page says about a finished call whose body it left out. */
+export function omittedBody(item: Item) {
+  if (item.type !== "tool_call") return null;
+  const block = item.content[0];
+  return block?.type === "omitted" ? block : null;
+}
+
 function isShown(item: Item) {
   switch (item.type) {
     case "agent_message":
@@ -18,9 +25,11 @@ function isShown(item: Item) {
 /**
  * The steps of a subagent that ran inside this call, for agents that nest them in the call's output
  * instead of giving the subagent a session of its own. Null when the call is not such a subagent;
- * empty when it has nothing to show yet.
+ * empty when it has nothing to show yet or its steps were left out of the history page.
  */
 export function subagentItems(call: Call): Item[] | null {
+  const omitted = omittedBody(call);
+  if (omitted) return omitted.subagent ? [] : null;
   const output = call.output;
   if (output === null || typeof output !== "object" || Array.isArray(output)) return null;
   const nested = output["subagentItems"];

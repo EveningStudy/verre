@@ -1,3 +1,6 @@
+import { exitCodeOf } from "~/components/chat/ChildOutcome";
+import { diffStats } from "~/components/chat/diffLines";
+import { subagentItems } from "~/components/chat/subagent";
 import { resolve } from "./attachments";
 import type {
   AgentInfo,
@@ -130,6 +133,13 @@ function withSelection(options: { options: Result<"agents.options">["options"]; 
 const LIVE_USAGE = { input: 14_200, cachedInput: 9_800, output: 420, reasoning: 120, contextUsed: 14_620, contextWindow: 272_000 };
 
 /** The whole Verre protocol, in the browser, over fixtures. */
+/** Leaves finished tool bodies out of a page as the core does, but whatever their size. */
+function collapse(item: Item): Item {
+  if (item.type !== "tool_call" || item.status === "in_progress" || item.status === "pending") return item;
+  const files = item.content.flatMap((block) => (block.type === "diff" ? [{ path: block.path, ...diffStats([block]) }] : []));
+  return { ...item, input: null, output: null, content: [{ type: "omitted", files, exitCode: exitCodeOf(item), subagent: !!subagentItems(item) }] };
+}
+
 export class MockTransport implements Transport {
   private eventListeners = new Set<(event: ServerEvent) => void>();
   private statusListeners = new Set<StatusListener>();
@@ -812,7 +822,7 @@ export class MockTransport implements Transport {
       const items = thread.items.slice(-(params.limit ?? 200));
       return {
         thread: thread.summary,
-        items,
+        items: params.collapsed ? items.map(collapse) : items,
         hasMore: thread.items.length > items.length,
         seq: this.seq.get(params.threadId) ?? 0,
         options: thread.options,
@@ -831,10 +841,15 @@ export class MockTransport implements Transport {
       if (params.after !== undefined) {
         const newer = older.filter((item) => item.ordinal > params.after!);
         const items = newer.slice(0, params.limit ?? 200);
-        return { items, hasMore: newer.length > items.length };
+        return { items: params.collapsed ? items.map(collapse) : items, hasMore: newer.length > items.length };
       }
       const items = older.slice(-(params.limit ?? 200));
-      return { items, hasMore: older.length > items.length };
+      return { items: params.collapsed ? items.map(collapse) : items, hasMore: older.length > items.length };
+    },
+    "threads.item": (params) => {
+      const item = this.thread(params.threadId).items.find((entry) => entry.id === params.itemId);
+      if (!item) throw new RpcFailure("not_found", "This item is no longer in the thread");
+      return { item };
     },
     "threads.find": (params) => {
       const query = params.query.toLowerCase();

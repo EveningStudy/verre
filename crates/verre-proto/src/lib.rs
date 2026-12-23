@@ -456,6 +456,24 @@ pub enum ToolContent {
         mime_type: String,
         data: String,
     },
+    /// Stands in for the input, output and content of a finished call in a page requested with
+    /// `collapsed`. Carries what the closed row shows; `threads.item` returns the rest.
+    Omitted {
+        /// One entry per file change, in order.
+        files: Vec<ToolFileStats>,
+        exit_code: Option<i32>,
+        /// The output holds the steps of a subagent (`subagentItems`).
+        subagent: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ToolFileStats {
+    pub path: String,
+    pub additions: u32,
+    pub deletions: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

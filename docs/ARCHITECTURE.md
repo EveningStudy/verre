@@ -109,7 +109,7 @@ One generic ACP v1 client (`agent-client-protocol` crate or a small hand-written
 ## Sessions
 
 - A thread id is `<agentId>:<nativeSessionId>`. Threads exist whether or not Verre started them; attaching a live native session to one makes it `live`.
-- Each open thread keeps its items in memory and an event log with a per-thread `seq`. Clients open a thread, get the newest page of items plus the current `seq`, then receive `thread.event`s. After a reconnect the client opens the thread again and replaces its copy.
+- Each open thread keeps its items in memory and an event log with a per-thread `seq`. Clients open a thread, get the newest page of items plus the current `seq`, then receive `thread.event`s. After a reconnect the client opens the thread again and replaces its copy. Pages carry finished tool calls collapsed to what their closed row shows, because tool output is most of a long thread and nearly all of it stays folded; the client reads a call's body when the user opens it.
 - A turn's end carries what it ran with (`run`: model, effort, thinking time), read from the agent's own records or, for a turn Verre watched, from the settings shown when it began. What neither tells stays unknown and is not shown.
 - Opening history does not attach a session. Explicit resume uses the same attachment path as sending, without starting a turn.
 - Sending to a thread that is not live resumes the native session first (`thread/resume`, `--resume`, `session/load` or `session/resume`). If the agent cannot resume it, the thread is read-only (`resumable: false`).

@@ -348,7 +348,13 @@ async fn call(
         "threads.active" => output(core.active_threads()?),
         "threads.open" => {
             let params: ThreadOpenParams = parse(params)?;
-            let (snapshot, thread) = core.open(&params.thread_id, params.limit).await?;
+            let (snapshot, thread) = core
+                .open(
+                    &params.thread_id,
+                    params.limit,
+                    params.collapsed.unwrap_or(false),
+                )
+                .await?;
             connection.subscribe(params.thread_id, thread, snapshot.seq);
             output(snapshot)
         }
@@ -360,8 +366,19 @@ async fn call(
         "threads.items" => {
             let params: ThreadItemsParams = parse(params)?;
             let thread = core.thread(&params.thread_id).await?;
-            let cheap_text = connection.gzip || !client.remote();
-            output(thread.items(params.before, params.after, params.limit, cheap_text))
+            output(thread.items(
+                params.before,
+                params.after,
+                params.limit,
+                params.collapsed.unwrap_or(false),
+            ))
+        }
+        "threads.item" => {
+            let params: ThreadItemParams = parse(params)?;
+            let thread = core.thread(&params.thread_id).await?;
+            output(ThreadItemResult {
+                item: thread.full_item(&params.item_id)?,
+            })
         }
         "threads.find" => {
             let params: ThreadFindParams = parse(params)?;
@@ -419,7 +436,7 @@ async fn call(
                     .await?;
                 let id = outcome.ok_or_else(delivery_unknown)??;
                 let thread = core.thread(&id).await?;
-                (thread.snapshot(Some(1)).thread, thread)
+                (thread.snapshot(Some(1), false).thread, thread)
             } else {
                 start(core, params, &state.sending.begin(None)).await?
             };
@@ -429,7 +446,7 @@ async fn call(
         "threads.fork" => {
             let params: ThreadForkParams = parse(params)?;
             let (summary, thread) = core.fork_thread(params).await?;
-            let seq = thread.snapshot(Some(1)).seq;
+            let seq = thread.snapshot(Some(1), false).seq;
             connection.subscribe(summary.id.clone(), thread, seq);
             output(ThreadResult { thread: summary })
         }

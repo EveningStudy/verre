@@ -15,8 +15,8 @@ use verre_agent_api::{
 use verre_proto::{rpc::*, *};
 
 use crate::{
-    bad_request, internal, links::Projection, not_found, now, page_limit, service::CachedOptions,
-    Core,
+    bad_request, collapsed, internal, links::Projection, not_found, now, page_limit,
+    service::CachedOptions, Core,
 };
 
 const DORMANT_THREADS: usize = 64;
@@ -27,9 +27,6 @@ const SIDE_ANSWER_BYTES: usize = 256 * 1024;
 /// Soft uncompressed JSON byte cap for one page of timeline items (`threads.open` / `threads.items`).
 /// At least one item is always returned so pagination always makes progress even on oversized items.
 const PAGE_BYTE_BUDGET: usize = 512 * 1024;
-/// How much more text a history page may hold when its frame is compressed or stays on this
-/// computer. Tool output shrinks at least this much; images do not, so they count this many times.
-const PAGE_TEXT_RATIO: usize = 4;
 const IDLE_OPTIONS_RETRY: Duration = Duration::from_secs(60);
 const IDLE_OPTIONS_RETRY_MAX: Duration = Duration::from_secs(30 * 60);
 
@@ -238,19 +235,20 @@ impl Core {
         id: &str,
         limit: Option<u32>,
     ) -> Result<ThreadOpenResult> {
-        Ok(self.open(id, limit).await?.0)
+        Ok(self.open(id, limit, false).await?.0)
     }
 
     pub(crate) async fn open(
         self: &Arc<Self>,
         id: &str,
         limit: Option<u32>,
+        collapsed: bool,
     ) -> Result<(ThreadOpenResult, Arc<Thread>)> {
         let thread = self.thread(id).await.inspect_err(|error| {
             self.home
                 .log(&format!("Opening {id} failed ({:?}): {error}", error.code));
         })?;
-        let mut snapshot = thread.snapshot(limit);
+        let mut snapshot = thread.snapshot(limit, collapsed);
         if !snapshot.thread.live && !thread.options_reported() {
             let (cached, from) = self.cached_thread_options(&snapshot.thread);
             if from == CachedOptions::Own || !cached.options.is_empty() {
@@ -995,11 +993,11 @@ impl Thread {
         }
     }
 
-    pub(crate) fn snapshot(&self, limit: Option<u32>) -> ThreadOpenResult {
+    pub(crate) fn snapshot(&self, limit: Option<u32>, collapsed: bool) -> ThreadOpenResult {
         let mut state = self.state.lock().unwrap();
         state.last_access = Instant::now();
-        let page = state.page(state.items.len(), limit, 1);
-        ThreadOpenResult {
+        let page = state.page(state.items.len(), limit, collapsed);
+        let mut opened = ThreadOpenResult {
             thread: self.core().overlay(state.summary.clone()),
             items: page.items,
             has_more: page.has_more,
@@ -1009,7 +1007,23 @@ impl Thread {
             usage: state.usage.clone(),
             queue: state.queue.iter().cloned().collect(),
             side_answers: state.side_answers.clone(),
+        };
+        drop(state);
+        if collapsed {
+            collapse_items(&mut opened.items);
         }
+        opened
+    }
+
+    pub(crate) fn full_item(&self, id: &str) -> Result<Item> {
+        let mut state = self.state.lock().unwrap();
+        state.last_access = Instant::now();
+        state
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .cloned()
+            .ok_or_else(|| not_found("This item is no longer in the thread"))
     }
 
     pub(crate) fn items(
@@ -1017,10 +1031,22 @@ impl Thread {
         before: u64,
         after: Option<u64>,
         limit: Option<u32>,
-        cheap_text: bool,
+        collapsed: bool,
     ) -> ThreadItemsResult {
-        let ratio = if cheap_text { PAGE_TEXT_RATIO } else { 1 };
-        let budget = PAGE_BYTE_BUDGET * ratio;
+        let mut page = self.page(before, after, limit, collapsed);
+        if collapsed {
+            collapse_items(&mut page.items);
+        }
+        page
+    }
+
+    fn page(
+        &self,
+        before: u64,
+        after: Option<u64>,
+        limit: Option<u32>,
+        collapsed: bool,
+    ) -> ThreadItemsResult {
         let mut state = self.state.lock().unwrap();
         state.last_access = Instant::now();
         let end = state.items.partition_point(|item| item.ordinal < before);
@@ -1030,8 +1056,8 @@ impl Thread {
             let mut stop = start;
             let mut bytes = 0usize;
             while stop < latest {
-                let item_bytes = estimated_item_bytes(&state.items[stop], budget, ratio);
-                if stop > start && bytes.saturating_add(item_bytes) > budget {
+                let item_bytes = page_item_bytes(&state.items[stop], collapsed);
+                if stop > start && bytes.saturating_add(item_bytes) > PAGE_BYTE_BUDGET {
                     break;
                 }
                 bytes = bytes.saturating_add(item_bytes);
@@ -1042,7 +1068,7 @@ impl Thread {
                 has_more: stop < end,
             };
         }
-        state.page(end, limit, ratio)
+        state.page(end, limit, collapsed)
     }
 
     pub(crate) fn find(&self, query: &str) -> ThreadFindResult {
@@ -2108,7 +2134,7 @@ impl Thread {
             ));
         }
         self.reload_after_rollback(&summary).await?;
-        Ok(self.snapshot(None))
+        Ok(self.snapshot(None, false))
     }
 
     async fn retry_history_reload(&self) -> Result<()> {
@@ -2539,15 +2565,14 @@ impl Timeline {
         }
     }
 
-    fn page(&self, end: usize, limit: Option<u32>, ratio: usize) -> ThreadItemsResult {
-        let budget = PAGE_BYTE_BUDGET * ratio;
+    fn page(&self, end: usize, limit: Option<u32>, collapsed: bool) -> ThreadItemsResult {
         let earliest = end.saturating_sub(page_limit(limit, 200, 2000));
         let mut start = end;
         let mut bytes = 0usize;
         while start > earliest {
             let next = start - 1;
-            let item_bytes = estimated_item_bytes(&self.items[next], budget, ratio);
-            if start < end && bytes.saturating_add(item_bytes) > budget {
+            let item_bytes = page_item_bytes(&self.items[next], collapsed);
+            if start < end && bytes.saturating_add(item_bytes) > PAGE_BYTE_BUDGET {
                 break;
             }
             bytes = bytes.saturating_add(item_bytes);
@@ -3425,8 +3450,32 @@ fn new_summary(
     summary
 }
 
-/// Counts text once and encoded binary data `binary_weight` times.
-fn estimated_item_bytes(item: &Item, cap: usize, binary_weight: usize) -> usize {
+fn collapse_items(items: &mut [Item]) {
+    for item in items {
+        let bytes = estimated_item_bytes(item, collapsed::INLINE_TOOL_BYTES);
+        if let ItemKind::ToolCall(tool) = &mut item.kind {
+            if collapsed::collapses(tool, bytes) {
+                collapsed::collapse(tool);
+            }
+        }
+    }
+}
+
+fn page_item_bytes(item: &Item, collapsed: bool) -> usize {
+    let bytes = estimated_item_bytes(item, PAGE_BYTE_BUDGET);
+    match &item.kind {
+        ItemKind::ToolCall(tool) if collapsed && collapsed::collapses(tool, bytes) => {
+            let shown = tool
+                .title
+                .len()
+                .saturating_add(collapsed::INLINE_TOOL_BYTES);
+            shown.min(bytes)
+        }
+        _ => bytes,
+    }
+}
+
+fn estimated_item_bytes(item: &Item, cap: usize) -> usize {
     let cap = cap.saturating_add(1);
     let mut total = 128usize
         .saturating_add(item.id.len())
@@ -3447,7 +3496,7 @@ fn estimated_item_bytes(item: &Item, cap: usize, binary_weight: usize) -> usize 
                     } => {
                         add(&mut total, mime_type.len().saturating_add(48));
                         if let Some(data) = data {
-                            add(&mut total, data.len().saturating_mul(binary_weight));
+                            add(&mut total, data.len());
                         }
                         if let Some(uri) = uri {
                             add(&mut total, uri.len());
@@ -3478,13 +3527,12 @@ fn estimated_item_bytes(item: &Item, cap: usize, binary_weight: usize) -> usize 
                     .saturating_add(128),
             );
             if let Some(input) = &tool.input {
-                let extra = estimated_json_bytes(input, cap.saturating_sub(total), binary_weight);
+                let extra = estimated_json_bytes(input, cap.saturating_sub(total));
                 add(&mut total, extra);
             }
             if total < cap {
                 if let Some(output) = &tool.output {
-                    let extra =
-                        estimated_json_bytes(output, cap.saturating_sub(total), binary_weight);
+                    let extra = estimated_json_bytes(output, cap.saturating_sub(total));
                     add(&mut total, extra);
                 }
             }
@@ -3525,12 +3573,17 @@ fn estimated_item_bytes(item: &Item, cap: usize, binary_weight: usize) -> usize 
                             add(&mut total, cwd.len());
                         }
                     }
+                    ToolContent::Omitted { files, .. } => {
+                        for file in files {
+                            add(&mut total, file.path.len().saturating_add(48));
+                        }
+                    }
                     ToolContent::Image { mime_type, data } => {
                         add(
                             &mut total,
                             mime_type
                                 .len()
-                                .saturating_add(data.len().saturating_mul(binary_weight))
+                                .saturating_add(data.len())
                                 .saturating_add(48),
                         );
                     }
@@ -3562,7 +3615,7 @@ fn estimated_item_bytes(item: &Item, cap: usize, binary_weight: usize) -> usize 
         ItemKind::Notice { text, detail, .. } => {
             add(&mut total, text.len().saturating_add(48));
             if let Some(detail) = detail {
-                let extra = estimated_json_bytes(detail, cap.saturating_sub(total), binary_weight);
+                let extra = estimated_json_bytes(detail, cap.saturating_sub(total));
                 add(&mut total, extra);
             }
         }
@@ -3571,15 +3624,7 @@ fn estimated_item_bytes(item: &Item, cap: usize, binary_weight: usize) -> usize 
     total
 }
 
-/// A long string without spaces or punctuation is an encoded image or file, not text.
-fn is_encoded_data(text: &str) -> bool {
-    text.len() >= 1024
-        && text.as_bytes()[..1024]
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"+/=-_:;,".contains(byte))
-}
-
-fn estimated_json_bytes(value: &serde_json::Value, cap: usize, binary_weight: usize) -> usize {
+fn estimated_json_bytes(value: &serde_json::Value, cap: usize) -> usize {
     let mut total = 0usize;
     let mut stack = vec![value];
     while let Some(node) = stack.pop() {
@@ -3587,9 +3632,6 @@ fn estimated_json_bytes(value: &serde_json::Value, cap: usize, binary_weight: us
             serde_json::Value::Null => 4,
             serde_json::Value::Bool(_) => 5,
             serde_json::Value::Number(_) => 12,
-            serde_json::Value::String(text) if binary_weight > 1 && is_encoded_data(text) => {
-                text.len().saturating_mul(binary_weight)
-            }
             serde_json::Value::String(text) => text.len().saturating_add(2),
             serde_json::Value::Array(items) => {
                 stack.extend(items.iter());
@@ -4154,7 +4196,7 @@ mod tests {
         let thread = Thread::new(&core, state);
 
         // Newest item alone exceeds the budget, so the first page still returns it and marks has_more.
-        let first = thread.snapshot(Some(200));
+        let first = thread.snapshot(Some(200), false);
         assert_eq!(first.items.len(), 1);
         assert_eq!(first.items[0].id, "giant");
         assert!(first.has_more);
@@ -4200,54 +4242,66 @@ mod tests {
         assert_eq!(forward_giant.items.len(), 1);
         assert_eq!(forward_giant.items[0].id, "giant");
         assert!(!forward_giant.has_more);
-
-        let compressed = thread.items(first.items[0].ordinal, None, Some(200), true);
-        assert_eq!(compressed.items.len(), 4);
-        assert!(!compressed.has_more);
     }
 
     #[test]
-    fn compressed_pages_do_not_grow_with_encoded_images() {
+    fn collapsed_pages_leave_finished_tool_bodies_to_be_read_on_demand() {
         let (_root, core) = test_core();
-        let mut state = Timeline::new(new_summary("fake", "images", "images".into(), None));
-        let data = "iVBORw0KGgo".repeat(20 * 1024);
-        for i in 1..=4 {
-            let call = if i % 2 == 0 {
-                serde_json::json!({ "source": { "data": data } })
-            } else {
-                serde_json::Value::Null
-            };
+        let mut state = Timeline::new(new_summary("fake", "tools", "tools".into(), None));
+        let output = "log line\n".repeat(32 * 1024);
+        for i in 1..=60 {
             state.item(ItemDraft {
                 id: format!("t{i}"),
                 ts: Some(i),
                 turn_id: None,
                 kind: ItemKind::ToolCall(ToolCall {
                     call_id: format!("t{i}"),
-                    kind: ToolKind::Read,
-                    name: None,
-                    title: "Read image".into(),
-                    status: ToolStatus::Completed,
-                    input: None,
-                    output: Some(call),
-                    content: if i % 2 == 0 {
-                        Vec::new()
+                    kind: ToolKind::Execute,
+                    name: Some("Bash".into()),
+                    title: "cargo test".into(),
+                    status: if i == 60 {
+                        ToolStatus::InProgress
                     } else {
-                        vec![ToolContent::Image {
-                            mime_type: "image/png".into(),
-                            data: data.clone(),
-                        }]
+                        ToolStatus::Completed
                     },
+                    input: None,
+                    output: None,
+                    content: vec![ToolContent::Terminal {
+                        command: None,
+                        cwd: None,
+                        output: if i == 59 { "ok".into() } else { output.clone() },
+                        exit_code: Some(0),
+                    }],
                     locations: Vec::new(),
                     child_thread_ids: Vec::new(),
                 }),
             });
         }
         let thread = Thread::new(&core, state);
-        for compressed in [false, true] {
-            let page = thread.items(u64::MAX, None, Some(200), compressed);
-            assert_eq!(page.items.len(), 2);
-            assert!(page.has_more);
-        }
+        let omitted = |item: &Item| {
+            matches!(&item.kind, ItemKind::ToolCall(tool)
+                if matches!(tool.content[..], [ToolContent::Omitted { exit_code: Some(0), .. }]))
+        };
+
+        let opened = thread.snapshot(Some(200), true);
+        assert_eq!(opened.items.len(), 60);
+        assert!(!opened.has_more);
+        assert!(opened.items[..58].iter().all(omitted));
+        assert!(!opened.items[58..].iter().any(omitted));
+        assert!(serde_json::to_vec(&opened.items[..58]).unwrap().len() < 32 * 1024);
+
+        let older = thread.items(59, None, Some(200), true);
+        assert_eq!(older.items, opened.items[..58]);
+        let forward = thread.items(59, Some(0), Some(200), true);
+        assert_eq!(forward.items, opened.items[..58]);
+
+        let full = thread.items(59, None, Some(1), false).items.remove(0);
+        assert!(!omitted(&full));
+        assert_eq!(thread.full_item("t58").unwrap(), full);
+        assert_eq!(
+            thread.full_item("gone").unwrap_err().code,
+            ErrorCode::NotFound
+        );
     }
 
     fn test_core() -> (tempfile::TempDir, Arc<Core>) {

@@ -168,6 +168,7 @@ fn reads_real_stores() {
                             } => "~content terminal with exit code",
                             ToolContent::Terminal { .. } => "~content terminal",
                             ToolContent::Image { .. } => "~content image",
+                            ToolContent::Omitted { .. } => "~content omitted",
                         };
                         *items_by_kind.entry(label.into()).or_default() += 1;
                     }
