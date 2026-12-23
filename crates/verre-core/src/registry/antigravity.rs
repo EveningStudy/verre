@@ -162,6 +162,14 @@ impl Agent for Antigravity {
         Some(info)
     }
 
+    async fn version(&self) -> Option<String> {
+        self.acp.version().await
+    }
+
+    async fn rate_limits(&self) -> Option<(Vec<verre_proto::RateLimit>, i64)> {
+        self.acp.rate_limits().await
+    }
+
     async fn info(&self) -> AgentInfo {
         let mut info = self.acp.info().await;
         info.capabilities.list_sessions |= self.roots.iter().any(|path| path.is_dir());

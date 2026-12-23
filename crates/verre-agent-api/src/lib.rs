@@ -517,6 +517,14 @@ pub trait Agent: Send + Sync + 'static {
     fn snapshot(&self) -> Option<AgentInfo> {
         None
     }
+    /// Fast version lookup used to key cached options without waiting for full startup probes.
+    async fn version(&self) -> Option<String> {
+        self.snapshot().and_then(|info| info.version)
+    }
+    /// Reads account rate limits in the background without blocking `info()`.
+    async fn rate_limits(&self) -> Option<(Vec<verre_proto::RateLimit>, i64)> {
+        None
+    }
     async fn info(&self) -> AgentInfo;
     async fn authenticate(&self, method_id: &str) -> Result<AuthenticateResult>;
     fn process_auth(&self) -> Option<verre_proto::AuthState> {

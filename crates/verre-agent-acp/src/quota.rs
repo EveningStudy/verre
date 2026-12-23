@@ -59,6 +59,13 @@ impl QuotaReader {
         })
     }
 
+    /// Returns the last observed reading while it is still fresh, without running the command.
+    pub(crate) fn cached(&self, max_age: Duration) -> Option<Reading> {
+        let guard = self.last.lock().unwrap();
+        let (at, last) = guard.as_ref()?;
+        (at.elapsed() < max_age).then(|| last.clone()).flatten()
+    }
+
     /// The limits and when they were observed, read again when the last attempt is older than
     /// `max_age`. `None` when the command fails or reports nothing; a failure is also kept for
     /// `max_age`, so an agent without the command is not started again by every caller.

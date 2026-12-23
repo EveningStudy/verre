@@ -1698,8 +1698,8 @@ async fn acp_per_turn_fork() {
     kiro.shutdown().await;
 }
 
-/// A preset's quota command reports limits in the agent info and again after each turn; an agent
-/// without one reports none.
+/// A preset's quota command stays off the blocking `info()` path, reports limits through
+/// `rate_limits()` and again after each turn; an agent without one reports none.
 async fn native_quota_command() {
     let mut spec = SpawnSpec::new(env::current_exe().unwrap());
     spec.args = vec!["--agent".into(), "dynamic-options".into()];
@@ -1708,17 +1708,21 @@ async fn native_quota_command() {
         .insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "false".into());
     let plain = AcpAgent::new("plain", "Plain ACP", spec.clone());
     assert!(plain.info().await.rate_limits.is_empty());
+    assert!(plain.rate_limits().await.is_none());
     plain.shutdown().await;
 
     let agent = AcpAgent::new("quota", "Quota ACP", spec).with_quota(QuotaCommand::ANTIGRAVITY);
-    let info = agent.info().await;
-    let labels: Vec<_> = info
-        .rate_limits
+    assert!(agent.info().await.rate_limits.is_empty());
+    let (limits, observed_at) = agent.rate_limits().await.expect("quota command limits");
+    let labels: Vec<_> = limits
         .iter()
         .map(|limit| (limit.label.as_str(), limit.used_percent.round() as i64))
         .collect();
     assert_eq!(labels, [("Fake Models (5h)", 75), ("Fake Models (7d)", 10)]);
-    assert!(info.rate_limits_updated_at.is_some());
+    assert!(observed_at > 0);
+    let info = agent.info().await;
+    assert_eq!(info.rate_limits, limits);
+    assert_eq!(info.rate_limits_updated_at, Some(observed_at));
 
     let (sink, mut events) = mpsc::unbounded_channel();
     let session = agent.start(request(vec![text("hi")]), sink).await.unwrap();

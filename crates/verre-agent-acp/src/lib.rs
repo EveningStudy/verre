@@ -814,6 +814,17 @@ impl Agent for AcpAgent {
         })
     }
 
+    async fn version(&self) -> Option<String> {
+        let spec = self.resolved_spec().ok()?;
+        self.version.get_or_init(|| version(spec)).await.clone()
+    }
+
+    async fn rate_limits(&self) -> Option<(Vec<verre_proto::RateLimit>, i64)> {
+        let reader = self.quota.as_ref()?;
+        let spec = self.resolved_spec().ok()?;
+        reader.read(&spec, QUOTA_MAX_AGE).await
+    }
+
     async fn info(&self) -> AgentInfo {
         let spec = self.resolved_spec();
         let installed = spec.is_ok();
@@ -833,25 +844,25 @@ impl Agent for AcpAgent {
             Ok(spec) if self.id == "devin" => devin_auth_status(spec).await,
             _ => (AuthState::Unknown, None),
         };
-        let quota = async {
-            match (&self.quota, &spec) {
-                (Some(reader), Ok(spec)) => reader.read(spec, QUOTA_MAX_AGE).await,
-                _ => None,
+        let quota = self
+            .quota
+            .as_ref()
+            .and_then(|reader| reader.cached(QUOTA_MAX_AGE));
+        let runtime = if self.runtime_scope == RuntimeScope::PerWorkspace {
+            let live = self.live_runtimes().await;
+            if let Some((_, existing)) = live.first() {
+                existing.touch();
+                Ok((Arc::clone(existing), live))
+            } else {
+                self.runtime(None)
+                    .await
+                    .map(|runtime| (Arc::clone(&runtime), vec![(RuntimeKey::Shared, runtime)]))
             }
-        };
-        let probe_runtime = async {
-            if self.runtime_scope == RuntimeScope::PerWorkspace {
-                let live = self.live_runtimes().await;
-                if let Some((_, existing)) = live.first() {
-                    existing.touch();
-                    return Ok((Arc::clone(existing), live));
-                }
-            }
+        } else {
             self.runtime(None)
                 .await
                 .map(|runtime| (Arc::clone(&runtime), vec![(RuntimeKey::Shared, runtime)]))
         };
-        let (runtime, quota) = tokio::join!(probe_runtime, quota);
         let (rate_limits, rate_limits_updated_at) =
             quota.map_or((Vec::new(), None), |(limits, at)| (limits, Some(at)));
         let mut info = AgentInfo {
