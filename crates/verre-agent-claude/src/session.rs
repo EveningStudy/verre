@@ -41,7 +41,8 @@ pub(crate) struct ClaudeSession {
 #[derive(Default)]
 struct State {
     timeline: Timeline,
-    prompts: VecDeque<String>,
+    /// A turn started by Claude (e.g. a peer message) has no local prompt ID.
+    prompts: VecDeque<Option<String>>,
     interrupted: bool,
     closed: bool,
     close_error: Option<String>,
@@ -633,6 +634,13 @@ impl ClaudeSession {
                 }
                 Some("result") => {}
                 Some("system") => match string(row, "subtype") {
+                    Some("status") if row["status"] == "requesting" && main_message(row) => {
+                        if state.prompts.is_empty() {
+                            self.process.begin_user_work();
+                            state.prompts.push_back(None);
+                            events.push(SessionEvent::Status(state.status()));
+                        }
+                    }
                     Some("init") => {
                         if let Some(model) = string(row, "model") {
                             if state.model == "default" {
@@ -756,10 +764,10 @@ impl Session for ClaudeSession {
                 ));
             }
             let active = state.timeline.turn.clone();
-            state.prompts.push_back(id.clone());
+            state.prompts.push_back(Some(id.clone()));
             let mut events = Vec::new();
             state.timeline.user(&id, content, &mut events);
-            state.timeline.turn = state.prompts.front().cloned().or(active);
+            state.timeline.turn = state.current_prompt().cloned().or(active);
             for event in events {
                 self.emit(event);
             }
@@ -774,8 +782,8 @@ impl Session for ClaudeSession {
             .await;
         if sent.is_err() {
             let mut state = self.state.lock().unwrap();
-            state.prompts.retain(|prompt| *prompt != id);
-            state.timeline.turn = state.prompts.front().cloned();
+            state.prompts.retain(|prompt| prompt.as_ref() != Some(&id));
+            state.timeline.turn = state.current_prompt().cloned();
             self.emit(SessionEvent::Status(ThreadStatus::Error));
         }
         sent
@@ -968,6 +976,10 @@ impl State {
         }
     }
 
+    fn current_prompt(&self) -> Option<&String> {
+        self.prompts.front().and_then(Option::as_ref)
+    }
+
     fn status(&self) -> ThreadStatus {
         if !self.permissions.is_empty() {
             ThreadStatus::AwaitingInput
@@ -996,7 +1008,7 @@ impl State {
     }
 
     fn match_prompt(&mut self, row: &Value) {
-        if !row["parent_tool_use_id"].is_null() {
+        if !main_message(row) {
             return;
         }
         let id = if row["type"] == "user" && row["isReplay"] == true {
@@ -1004,7 +1016,11 @@ impl State {
         } else {
             string(row, "user_message_uuid")
         };
-        if let Some(index) = id.and_then(|id| self.prompts.iter().position(|prompt| prompt == id)) {
+        if let Some(index) = id.and_then(|id| {
+            self.prompts
+                .iter()
+                .position(|prompt| prompt.as_deref() == Some(id))
+        }) {
             self.prompts.drain(1..index + 1);
         }
     }
@@ -1319,7 +1335,7 @@ impl State {
                 _ => StopReason::EndTurn,
             }
         };
-        let confirmed = !self.prompts.is_empty()
+        let confirmed = self.current_prompt().is_some()
             && row["subtype"] == "success"
             && !matches!(reason, StopReason::Error | StopReason::Cancelled);
         self.context.result(row);
@@ -1418,7 +1434,7 @@ impl State {
             events.push(SessionEvent::TurnConfirmed { end_item_id });
         }
         self.prompts.pop_front();
-        self.timeline.turn = self.prompts.front().cloned();
+        self.timeline.turn = self.current_prompt().cloned();
         events.push(SessionEvent::Status(
             if error && !cancelled && self.prompts.is_empty() {
                 ThreadStatus::Error
@@ -1721,6 +1737,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_turns_keep_permissions_and_queued_local_prompts_separate() {
+        let mut state = State::default();
+        let mut events = Vec::new();
+        state.prompts.push_back(None);
+        state.permission("request", &json!({"tool_name":"Read"}), &mut events);
+        assert_eq!(state.status(), ThreadStatus::AwaitingInput);
+        state.cancel_permissions(&mut events);
+        assert_eq!(state.status(), ThreadStatus::Running);
+        state.prompts.push_back(Some("next".into()));
+        state.match_prompt(&json!({"isSidechain":true, "user_message_uuid":"next"}));
+        let result = json!({"type":"result", "subtype":"success", "origin":{"kind":"peer"}});
+        state.result(&result, &mut events);
+        assert_eq!(state.timeline.turn.as_deref(), Some("next"));
+        assert_eq!(state.status(), ThreadStatus::Running);
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::TurnConfirmed { .. })));
+        state.result(&json!({"type":"result", "subtype":"success"}), &mut events);
+        assert_eq!(state.status(), ThreadStatus::Idle);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, SessionEvent::TurnConfirmed { .. }))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn native_turns_consume_folded_input_and_surface_errors() {
+        let mut state = State::default();
+        state.prompts.extend([None, Some("folded".into())]);
+        state.match_prompt(&json!({"type":"user", "isReplay":true, "uuid":"folded"}));
+        assert_eq!(state.prompts.len(), 1);
+        assert!(state.current_prompt().is_none());
+        let mut events = Vec::new();
+        state.result(&json!({"type":"result", "is_error":true}), &mut events);
+        assert_eq!(
+            events.last(),
+            Some(&SessionEvent::Status(ThreadStatus::Error))
+        );
+        assert!(state.prompts.is_empty());
+    }
+
+    #[test]
     fn only_query_versions_with_local_context_summaries() {
         for (version, expected) in [
             ("2.1.256", false),
@@ -1961,7 +2022,7 @@ mod tests {
     fn a_failed_sign_in_asks_for_sign_in_and_shows_its_error_once() {
         let failure = "Failed to authenticate: this login reached its time limit.";
         let mut state = State::default();
-        state.prompts.push_back("prompt".into());
+        state.prompts.push_back(Some("prompt".into()));
         state.timeline.turn = Some("prompt".into());
         let mut events = Vec::new();
         state.message(
@@ -2002,7 +2063,7 @@ mod tests {
     #[test]
     fn a_failed_turn_without_an_api_error_message_still_shows_its_error() {
         let mut state = State::default();
-        state.prompts.push_back("prompt".into());
+        state.prompts.push_back(Some("prompt".into()));
         let mut events = Vec::new();
         state.result(
             &serde_json::json!({"type": "result", "subtype": "error_during_execution",
