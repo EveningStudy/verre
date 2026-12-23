@@ -1,6 +1,7 @@
 export const en = {
   "app.name": "Verre",
   "common.copy": "Copy",
+  "common.copyLatex": "Copy LaTeX",
   "common.copied": "Copied",
   "common.cancel": "Cancel",
   "common.save": "Save",

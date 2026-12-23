@@ -3,6 +3,7 @@ import type { MessageKey } from "./en";
 export const ja: Record<MessageKey, string> = {
   "app.name": "Verre",
   "common.copy": "コピー",
+  "common.copyLatex": "LaTeX をコピー",
   "common.copied": "コピーしました",
   "common.cancel": "キャンセル",
   "common.save": "保存",

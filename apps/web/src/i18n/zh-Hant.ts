@@ -3,6 +3,7 @@ import type { MessageKey } from "./en";
 export const zhHant: Record<MessageKey, string> = {
   "app.name": "Verre",
   "common.copy": "複製",
+  "common.copyLatex": "複製 LaTeX",
   "common.copied": "已複製",
   "common.cancel": "取消",
   "common.save": "儲存",

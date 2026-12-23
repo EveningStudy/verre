@@ -3,6 +3,7 @@ import type { MessageKey } from "./en";
 export const zh: Record<MessageKey, string> = {
   "app.name": "Verre",
   "common.copy": "复制",
+  "common.copyLatex": "复制 LaTeX",
   "common.copied": "已复制",
   "common.cancel": "取消",
   "common.save": "保存",

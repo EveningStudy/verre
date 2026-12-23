@@ -3,6 +3,7 @@ import type { MessageKey } from "./en";
 export const de: Record<MessageKey, string> = {
   "app.name": "Verre",
   "common.copy": "Kopieren",
+  "common.copyLatex": "LaTeX kopieren",
   "common.copied": "Kopiert",
   "common.cancel": "Abbrechen",
   "common.save": "Speichern",

@@ -3,6 +3,7 @@ import type { MessageKey } from "./en";
 export const ko: Record<MessageKey, string> = {
   "app.name": "Verre",
   "common.copy": "복사",
+  "common.copyLatex": "LaTeX 복사",
   "common.copied": "복사됨",
   "common.cancel": "취소",
   "common.save": "저장",
