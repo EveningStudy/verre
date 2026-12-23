@@ -3,6 +3,35 @@
 
 export type FollowMode = "following" | "released";
 
+export function shouldAutoLoadOlder(
+  mode: FollowMode,
+  scroller: Pick<HTMLElement, "scrollTop" | "scrollHeight" | "clientHeight">,
+  upwardUntil: number,
+  downwardUntil: number,
+  now: number,
+  loadAhead: number,
+  bottomSlack: number,
+): boolean {
+  if (mode === "following" || downwardUntil > upwardUntil) return false;
+  const distanceFromBottom = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+  if (distanceFromBottom < bottomSlack && now > upwardUntil) return false;
+  return scroller.scrollTop <= Math.max(loadAhead, scroller.clientHeight);
+}
+
+const LATEST_PREFILL_ITEM_LIMIT = 200;
+export const MAX_LATEST_PREFILL_PAGES = 3;
+
+/** A byte-limited first page can have very few items. Fill it without walking a full folded page back. */
+export function shouldPrefillLatest(
+  scroller: Pick<HTMLElement, "scrollHeight" | "clientHeight">,
+  itemCount: number,
+  pages: number,
+): boolean {
+  return pages < MAX_LATEST_PREFILL_PAGES &&
+    itemCount < LATEST_PREFILL_ITEM_LIMIT &&
+    scroller.scrollHeight <= scroller.clientHeight + 1;
+}
+
 export interface VisibleAnchor {
   readonly itemId: string;
   readonly offset: number;

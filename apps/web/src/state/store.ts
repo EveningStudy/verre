@@ -1802,16 +1802,17 @@ export const actions = {
     void client().request("threads.close", { threadId }).catch(() => undefined);
   },
 
-  /** Fetches the previous page of items. A page that answers a thread reopened since is dropped. */
-  async loadOlder(threadId: string): Promise<"loaded" | "failed" | "skipped"> {
+  /** Fetches the previous page of items. Drops results if the thread reopened or the reader left history. */
+  async loadOlder(threadId: string, wanted: () => boolean = () => true, keepLatest = false): Promise<"loaded" | "failed" | "skipped"> {
     const thread = timelineThread(get().open[threadId]);
-    if (!thread || thread.loadingNewer || !thread.hasMore || thread.loadingOlder) return "skipped";
+    if (!thread || thread.loadingNewer || !thread.hasMore || thread.loadingOlder || (keepLatest && thread.history)) return "skipped";
     const before = thread.items[0]?.ordinal ?? Number.MAX_SAFE_INTEGER;
     const generation = generations.get(threadId);
     patchOpen(threadId, () => ({ loadingOlder: true }));
     try {
       const result = await client().request("threads.items", { threadId, before, limit: 200 });
-      if (generations.get(threadId) !== generation) {
+      if (generations.get(threadId) !== generation) return "skipped";
+      if (!wanted()) {
         patchOpen(threadId, () => ({ loadingOlder: false }));
         return "skipped";
       }
@@ -1822,6 +1823,7 @@ export const actions = {
         const known = new Set(base.map((item) => item.id));
         const items = [...result.items.filter((item) => !known.has(item.id)), ...base];
         if (thread.history || items.length > 1400) {
+          if (keepLatest) return { loadingOlder: false };
           const older = items.slice(0, 1200);
           const lastOlder = older.at(-1);
           if (!lastOlder) return { loadingOlder: false };
@@ -1837,7 +1839,9 @@ export const actions = {
       syncMissingChildren(threadId, result.items);
       return "loaded";
     } catch (error) {
+      if (generations.get(threadId) !== generation) return "skipped";
       patchOpen(threadId, () => ({ loadingOlder: false }));
+      if (!wanted()) return "skipped";
       toast.error(errorMessage(error));
       return "failed";
     }
