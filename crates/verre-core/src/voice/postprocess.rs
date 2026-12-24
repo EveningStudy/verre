@@ -404,11 +404,30 @@ pub(crate) fn apply_replacements(text: &str, replacements: &BTreeMap<String, Str
 
     let mut current = text.to_owned();
     for (from, to) in rules {
-        if from.is_ascii() {
-            current = replace_ascii_ci_bounded(&current, from, to, false);
+        let ascii = from.is_ascii();
+        let replace = |text: &str| {
+            if ascii {
+                replace_ascii_ci_bounded(text, from, to, false)
+            } else {
+                text.replace(from, to)
+            }
+        };
+        let contained = if ascii {
+            to.to_ascii_lowercase().contains(&from.to_ascii_lowercase())
         } else {
-            current = current.replace(from, to);
-        }
+            to.contains(from)
+        };
+        current = if contained {
+            // Replacing inside text that already reads as written would repeat part of it.
+            let text = if ascii {
+                replace_ascii_ci_bounded(&current, to, to, false)
+            } else {
+                current
+            };
+            text.split(to).map(replace).collect::<Vec<_>>().join(to)
+        } else {
+            replace(&current)
+        };
     }
     current
 }
