@@ -418,14 +418,22 @@ fn push_id(candidate: &str, ids: &mut Vec<String>) {
     }
 }
 
+/// The words of a command and whether each was quoted. A line break ends a command like `;` does.
+/// The body of a here-document is input rather than commands, so it is left out.
 fn shell_words(command: &str) -> Vec<(String, bool)> {
     let mut quote = None;
+    let mut here_documents = Vec::new();
     let mut literal = false;
     let mut word = String::new();
     let mut words = Vec::new();
     let mut chars = command.chars().peekable();
     while let Some(character) = chars.next() {
-        if matches!(character, '\\' | '`')
+        if quote.is_none()
+            && matches!(character, '\\' | '`')
+            && chars.next_if(|next| matches!(next, '\r' | '\n')).is_some()
+        {
+            chars.next_if_eq(&'\n');
+        } else if matches!(character, '\\' | '`')
             && chars
                 .peek()
                 .is_some_and(|next| next.is_whitespace() || matches!(next, '\'' | '"'))
@@ -442,8 +450,29 @@ fn shell_words(command: &str) -> Vec<(String, bool)> {
                 words.push((std::mem::take(&mut word), literal));
             }
             literal = false;
-            if !character.is_whitespace() {
+            if character == '\n' {
+                words.push((";".into(), false));
+                for end in here_documents.drain(..) {
+                    while chars.peek().is_some() {
+                        let line: String =
+                            chars.by_ref().take_while(|next| *next != '\n').collect();
+                        if line.trim_end_matches('\r').trim_start_matches('\t') == end {
+                            break;
+                        }
+                    }
+                }
+            } else if !character.is_whitespace() {
                 words.push((character.to_string(), false));
+            }
+            if character == '<' {
+                let mut run = 1;
+                while chars.next_if_eq(&'<').is_some() {
+                    words.push(("<".into(), false));
+                    run += 1;
+                }
+                if run == 2 {
+                    here_documents.extend(here_document_end(chars.clone()));
+                }
             }
         } else {
             word.push(character);
@@ -453,6 +482,19 @@ fn shell_words(command: &str) -> Vec<(String, bool)> {
         words.push((word, literal));
     }
     words
+}
+
+/// Reads the word that ends a here-document from what follows its `<<`.
+fn here_document_end(rest: impl Iterator<Item = char>) -> Option<String> {
+    let mut rest = rest.peekable();
+    rest.next_if_eq(&'-');
+    while rest.next_if(|next| matches!(next, ' ' | '\t')).is_some() {}
+    let end: String = rest
+        .take_while(|next| !next.is_whitespace() && !"|;&<>()".contains(*next))
+        .filter(|next| !matches!(next, '\'' | '"' | '\\'))
+        .collect();
+    end.starts_with(|first: char| first.is_alphabetic() || first == '_')
+        .then_some(end)
 }
 
 fn invocations(command: &str) -> Vec<String> {
@@ -488,7 +530,22 @@ fn invocations(command: &str) -> Vec<String> {
         if name.contains('=')
             || matches!(
                 name,
-                "env" | "command" | "time" | "timeout" | "nohup" | "uvx" | "npx"
+                "env"
+                    | "command"
+                    | "time"
+                    | "timeout"
+                    | "nohup"
+                    | "uvx"
+                    | "npx"
+                    | "if"
+                    | "then"
+                    | "elif"
+                    | "else"
+                    | "while"
+                    | "until"
+                    | "do"
+                    | "{"
+                    | "!"
             )
             || word.starts_with('-')
             || word.chars().all(|character| character.is_ascii_digit())
@@ -1011,6 +1068,37 @@ mod tests {
                 .unwrap();
             assert!(index.get(&target.id).unwrap().unwrap().parent.is_none());
         }
+    }
+
+    #[test]
+    fn finds_agents_started_from_scripts() {
+        for command in [
+            "cd sub\nclaude -p 'check it'",
+            "cd sub\r\nclaude -p 'check it'",
+            "cat > notes.md <<'EOF'\nDon't stop early.\nEOF\nclaude -p - < notes.md",
+            "cat <<-END > notes.md\n\tDon't stop.\n\tEND\nclaude -p - < notes.md",
+            "cat <<A <<B\nit's\nA\nit's\nB\nclaude -p hi",
+            "for file in a b; do claude -p \"check $file\"; done",
+            "if test -f a; then\n  claude -p hi\nfi",
+            "FOO=1 \\\n  claude \\\n  -p hi",
+            "claude `\r\n  -p hi",
+            "claude -p \"$(cat <<'EOF'\nfix it\nEOF\n)\"",
+        ] {
+            assert_eq!(invocations(command), ["claude"], "{command}");
+        }
+        for command in [
+            "cat > README.md <<'EOF'\nclaude -p 'check it'\nEOF",
+            "cat > README.md <<EOF && ls\nclaude -p 'check it'\nEOF\necho done",
+            "echo claude\nmkdir -p out",
+            "claude --version\nmkdir -p out",
+            "git commit -m 'Explain\nclaude -p usage'",
+        ] {
+            assert!(invocations(command).is_empty(), "{command}");
+        }
+        assert_eq!(
+            invocations("echo $((1 << 2)) <<< text\ncodex exec hi"),
+            ["codex"]
+        );
     }
 
     #[test]
