@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ItemOf } from "~/api/types";
 import { omittedBody, subagentActivity, subagentItems } from "./subagent";
-import { diffStats } from "./diffLines";
+import { diffLines, diffStats } from "./diffLines";
 
 function call(output: unknown): ItemOf<"tool_call"> {
   return {
@@ -9,6 +9,9 @@ function call(output: unknown): ItemOf<"tool_call"> {
     title: "Review", status: "in_progress", input: null, output, content: [], locations: [], childThreadIds: [],
   } as ItemOf<"tool_call">;
 }
+
+const SQL_COMMENTS =
+  "diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n--- old note\n+-- new note\n ctx\n@@ -9 +9 @@\n--- i;\n+++ i;\n";
 
 describe("subagentItems", () => {
   it("reads nested steps at the call's ordinal", () => {
@@ -55,6 +58,17 @@ describe("a call whose body stayed behind", () => {
     expect(omittedBody(call(null))).toBeNull();
   });
 
+  it("shows changed lines that look like file headers", () => {
+    const lines = diffLines({ type: "diff", path: "f", oldText: null, newText: null, unified: SQL_COMMENTS });
+    expect(lines.filter((line) => line.kind === "add" || line.kind === "del")).toEqual([
+      { kind: "del", text: "-- old note" },
+      { kind: "add", text: "-- new note" },
+      { kind: "del", text: "-- i;" },
+      { kind: "add", text: "++ i;" },
+    ]);
+    expect(lines.filter((line) => line.kind === "hunk")).toHaveLength(2);
+  });
+
   it("counts lines the way the core does", () => {
     const stats = (oldText: string | null, newText: string | null, unified: string | null = null) =>
       Object.values(diffStats([{ type: "diff", path: "f", oldText, newText, unified }]));
@@ -63,6 +77,7 @@ describe("a call whose body stayed behind", () => {
     expect(stats(null, "one\ntwo")).toEqual([2, 0]);
     expect(stats("old", "", "+x\ny")).toEqual([2, 0]);
     expect(stats(null, null, "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n ctx\n-old\n+new\n+more")).toEqual([2, 1]);
+    expect(stats(null, null, SQL_COMMENTS)).toEqual([2, 2]);
     const long = "line\n".repeat(2500);
     expect(stats(long, long)).toEqual([2501, 2501]);
   });
