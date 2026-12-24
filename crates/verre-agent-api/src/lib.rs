@@ -530,6 +530,11 @@ pub trait Agent: Send + Sync + 'static {
     fn process_auth(&self) -> Option<verre_proto::AuthState> {
         None
     }
+    /// Whether a sign-in the user started is still waiting inside the agent's process, so stopping
+    /// the process would lose it.
+    fn signing_in(&self) -> bool {
+        false
+    }
     async fn recover_auth(&self) -> Result<bool> {
         Ok(false)
     }
