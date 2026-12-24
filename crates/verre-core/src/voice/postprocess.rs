@@ -305,7 +305,7 @@ pub(super) fn build_vocabulary(
 /// Drops standalone hesitation sounds. After one that opens a clause, the punctuation that follows
 /// it goes too, so "嗯，我想想" becomes "我想想" rather than "，我想想".
 pub(super) fn remove_fillers(text: &str) -> String {
-    const ENGLISH: &[&str] = &["um", "umm", "uh", "uhh", "uhm", "erm", "hmm", "hm", "mm"];
+    const ENGLISH: &[&str] = &["um", "umm", "uh", "uhh", "uhm", "erm", "hmm", "hm"];
     let chars: Vec<char> = text.chars().collect();
     let pause =
         |c: char| c.is_whitespace() || c.is_ascii_punctuation() || "，。、；：！？…～".contains(c);
