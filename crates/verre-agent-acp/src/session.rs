@@ -579,18 +579,15 @@ impl AcpSession {
     fn complete_prompt(&self, prompt_id: &str, reply: Reply) {
         self.connection.observe_auth("session/prompt", &reply);
         let mut state = self.state.lock().unwrap();
-        let Some(turn) = state.turn.as_mut() else {
-            return;
-        };
-        if !turn.pending.remove(prompt_id) {
+        if !state
+            .turn
+            .as_mut()
+            .is_some_and(|turn| turn.pending.remove(prompt_id))
+        {
             return;
         }
-        let answered = turn.pending.is_empty();
         if matches!(&reply, Err(Error::Remote(error)) if error.code == -32000) {
             state.emit(SessionEvent::AuthRequired);
-        }
-        if !answered {
-            return;
         }
         let reason = match &reply {
             Ok(value) => match value["stopReason"].as_str() {
@@ -616,6 +613,13 @@ impl AcpSession {
                 );
                 state.upsert(draft);
             }
+        }
+        if state
+            .turn
+            .as_ref()
+            .is_none_or(|turn| !turn.pending.is_empty())
+        {
+            return;
         }
         let confirmed = reply
             .as_ref()
