@@ -240,7 +240,7 @@ export const ko: Record<MessageKey, string> = {
   "composer.steer": "지금 보내기",
   "composer.queue": "대기열에 추가",
   "composer.queued": "대기 중",
-  "composer.queueHeld": "다음 메시지와 함께 전송",
+  "composer.queueHeld": "다음 메시지와 전송",
   "composer.cancelQueued": "취소",
   "composer.stop": "중지",
   "composer.cancelSend": "되돌리기",

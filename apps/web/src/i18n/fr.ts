@@ -240,7 +240,7 @@ export const fr: Record<MessageKey, string> = {
   "composer.steer": "Envoyer maintenant",
   "composer.queue": "Mettre en file",
   "composer.queued": "En file",
-  "composer.queueHeld": "Partira avec le prochain message",
+  "composer.queueHeld": "Au prochain envoi",
   "composer.cancelQueued": "Annuler",
   "composer.stop": "Arrêter",
   "composer.cancelSend": "Reprendre",
