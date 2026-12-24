@@ -1,5 +1,5 @@
 import { BrainIcon, CheckIcon, ChevronDownIcon, CpuIcon, RotateCcwIcon, SearchIcon, ShieldIcon, ShieldOffIcon, SlidersHorizontalIcon } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { ConfigOption } from "~/api/types";
 import { useT } from "~/i18n";
 import { cn } from "~/lib/utils";
@@ -70,6 +70,9 @@ export function OptionPicker({
 }) {
   const t = useT();
   const choices = useMemo(() => prepare(option), [option]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const groupRef = useRef<HTMLDivElement>(null);
+  useCurrentInView(menuOpen, () => groupRef.current?.parentElement);
   const current = choices.find((choice) => choice.value === option.currentValue);
   const danger = !!current?.danger;
   const emphasized = !danger && option.category === "mode" && Boolean(defaultValue && option.currentValue !== defaultValue);
@@ -101,13 +104,13 @@ export function OptionPicker({
   const safeDefault = defaultValue ?? choices.find((choice) => !choice.danger)?.value;
   const resettable = danger && !!safeDefault && safeDefault !== option.currentValue && choices.some((choice) => choice.value === safeDefault);
   return (
-    <Menu>
+    <Menu open={menuOpen} onOpenChange={setMenuOpen}>
       <MenuTrigger disabled={disabled} className={triggerClass} aria-label={option.name} title={tooltip}>
         {trigger}
       </MenuTrigger>
       <MenuPopup side="top" align="start" className="w-max min-w-[min(16rem,calc(100vw-2rem))] max-w-[min(20rem,calc(100vw-2rem))]">
         <MenuGroupLabel>{option.name}</MenuGroupLabel>
-        <MenuRadioGroup value={option.currentValue} onValueChange={(value) => onChange(String(value))}>
+        <MenuRadioGroup ref={groupRef} value={option.currentValue} onValueChange={(value) => onChange(String(value))}>
           {sections(choices).map(([section, list], index) => (
             <div key={section || index}>
               {index > 0 ? <MenuSeparator /> : null}
@@ -140,6 +143,24 @@ export function OptionPicker({
   );
 }
 
+/** Opens a list that is taller than its popup at the current choice instead of at the top. */
+function useCurrentInView(open: boolean, scroller: () => HTMLElement | null | undefined) {
+  const reveal = useEffectEvent(() => {
+    const list = scroller();
+    const current = list?.querySelector('[aria-selected="true"], [aria-checked="true"]');
+    if (!list || !current) return;
+    const box = list.getBoundingClientRect();
+    const row = current.getBoundingClientRect();
+    list.scrollTop += row.top + row.height / 2 - (box.top + box.height / 2);
+  });
+  // The popup gets its height limit when it is positioned, just before the next frame.
+  useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(() => reveal());
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
+}
+
 function SearchablePicker({
   option,
   choices,
@@ -163,6 +184,7 @@ function SearchablePicker({
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  useCurrentInView(open, () => listRef.current);
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   const filtered = choices.filter((choice) => {
     const haystack = `${choice.label} ${choice.value} ${choice.section}`.toLowerCase();
@@ -201,6 +223,7 @@ function SearchablePicker({
             onChange={(event) => {
               setQuery(event.target.value);
               setActive(0);
+              if (listRef.current) listRef.current.scrollTop = 0;
             }}
             onKeyDown={(event) => {
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {
