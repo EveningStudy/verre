@@ -3,16 +3,22 @@ import type { ToolContent } from "~/api/types";
 type DiffLine = { kind: "add" | "del" | "ctx" | "hunk"; text: string };
 
 function parseUnified(unified: string): DiffLine[] {
-  if (!unified.split("\n").some((line) => line.startsWith("@@"))) return unified.split("\n").map((text) => ({ kind: "add", text }));
-  return unified
-    .split("\n")
-    .filter((line) => !line.startsWith("--- ") && !line.startsWith("+++ ") && !line.startsWith("diff --git") && !line.startsWith("index "))
-    .map((line) => {
-      if (line.startsWith("@@")) return { kind: "hunk", text: line };
-      if (line.startsWith("+")) return { kind: "add", text: line.slice(1) };
-      if (line.startsWith("-")) return { kind: "del", text: line.slice(1) };
-      return { kind: "ctx", text: line.startsWith(" ") ? line.slice(1) : line };
-    });
+  const lines = unified.split("\n");
+  if (!lines.some((line) => line.startsWith("@@"))) return lines.map((text) => ({ kind: "add", text }));
+  const out: DiffLine[] = [];
+  // Inside a hunk "--- " is a deleted line that begins with "-- ", such as a SQL comment.
+  let inHunk = false;
+  for (const line of lines) {
+    if (line.startsWith("diff --git")) inHunk = false;
+    else if (line.startsWith("@@")) {
+      inHunk = true;
+      out.push({ kind: "hunk", text: line });
+    } else if (!inHunk && /^(--- |\+\+\+ |index )/.test(line)) continue;
+    else if (line.startsWith("+")) out.push({ kind: "add", text: line.slice(1) });
+    else if (line.startsWith("-")) out.push({ kind: "del", text: line.slice(1) });
+    else out.push({ kind: "ctx", text: line.startsWith(" ") ? line.slice(1) : line });
+  }
+  return out;
 }
 
 function lineDiff(oldText: string, newText: string): DiffLine[] {

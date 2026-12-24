@@ -71,8 +71,14 @@ fn line_counts(old: Option<&str>, new: &str, unified: Option<&str>) -> (u32, u32
             return (unified.split('\n').count() as u32, 0);
         }
         let mut counts = (0, 0);
+        let mut in_hunk = false;
         for line in unified.split('\n') {
-            if line.starts_with("--- ") || line.starts_with("+++ ") {
+            if line.starts_with("@@") {
+                in_hunk = true;
+            } else if line.starts_with("diff --git") {
+                in_hunk = false;
+            }
+            if !in_hunk && (line.starts_with("--- ") || line.starts_with("+++ ")) {
                 continue;
             }
             match line.as_bytes().first() {
@@ -134,6 +140,10 @@ fn common_lines(old: &[&str], new: &[&str]) -> usize {
 mod tests {
     use super::*;
 
+    const SQL_COMMENTS: &str = "diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n\
+        @@ -1,2 +1,2 @@\n--- old note\n+-- new note\n ctx\n\
+        @@ -9 +9 @@\n--- i;\n+++ i;\n";
+
     #[test]
     fn counts_match_what_the_client_draws() {
         assert_eq!(line_counts(Some("a\nb\nc"), "a\nx\nc\nd", None), (2, 1));
@@ -152,6 +162,11 @@ mod tests {
                 Some("--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n ctx\n-old\n+new\n+more")
             ),
             (2, 1)
+        );
+        assert_eq!(
+            line_counts(None, "", Some(SQL_COMMENTS)),
+            (2, 2),
+            "a changed line that begins with -- or ++ is not a file header"
         );
         let long = "line\n".repeat(2500);
         assert_eq!(line_counts(Some(&long), &long, None), (2501, 2501));
