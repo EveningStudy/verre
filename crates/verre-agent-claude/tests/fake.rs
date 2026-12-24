@@ -70,7 +70,8 @@ async fn test() {
         .await
         .unwrap();
     assert_eq!(starter.options[0].choices[0].value, "haiku");
-    assert_eq!(starter.commands[0].name, "help");
+    let offered: Vec<_> = starter.commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(offered, ["help"]);
     let selected = BTreeMap::from([("model".into(), "haiku".into())]);
     let options = agent
         .options(Some(temp.path()), &selected)
@@ -470,6 +471,13 @@ async fn test() {
         .await
         .unwrap();
     assert!(agent.has_native_name(session.native_id()).await.unwrap());
+    let recorded = session.wire_log().snapshot().len();
+    for command in ["/clear", "/new release notes"] {
+        let refused = session.send(vec![text(command)]).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::BadRequest);
+        assert!(refused.message.contains("Start a new thread"));
+    }
+    assert_eq!(session.wire_log().snapshot().len(), recorded);
     session.detach().await;
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
 
@@ -1327,7 +1335,10 @@ fn fake(args: &[String]) {
                                     {"value":"haiku","displayName":"Haiku","supportedEffortLevels":["low"],"defaultEffortLevel":"low"},
                                     {"value":"default","displayName":"Default","supportedEffortLevels":["low","high"],"defaultEffortLevel":"low"}
                                 ],
-                                "commands":[{"name":"help","description":"Help","argumentHint":""}],
+                                "commands":[
+                                    {"name":"help","description":"Help","argumentHint":""},
+                                    {"name":"clear","description":"Start a new session","argumentHint":"[name]","aliases":["reset","new"]}
+                                ],
                                 "claude_code_version":"test-version","current_permission_mode":initial_mode,
                                 "account":{"subscriptionType":"pro","apiProvider":"vertex"}
                             })

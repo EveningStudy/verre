@@ -36,6 +36,8 @@ const DISABLE_DANGEROUS_RM_TIMEOUT: &str = "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIM
 pub(crate) const DANGEROUS_RM_TIMEOUT: Duration = Duration::from_secs(120);
 const DANGEROUS_RM_MAX_TIMEOUTS: u8 = 3;
 
+const NEW_CONVERSATION: &str = "clear";
+
 /// How long Claude Code may start without a sign of progress.
 const STARTUP_QUIET: Duration = Duration::from_secs(60);
 /// The user's startup hooks may take longer. Claude Code ends each one at its own timeout, 10
@@ -968,6 +970,16 @@ impl Session for ClaudeSession {
 
     async fn send(&self, content: Vec<ContentBlock>) -> Result<()> {
         let blocks = prompt_blocks(&content)?;
+        if let Some(command) = self
+            .state
+            .lock()
+            .unwrap()
+            .new_conversation_command(&content)
+        {
+            return Err(bad_request(format!(
+                "/{command} starts another Claude Code conversation, which this thread cannot follow. Start a new thread instead"
+            )));
+        }
         let id = uuid()?;
         let _writes = self.writes.lock().await;
         {
@@ -1209,6 +1221,24 @@ impl State {
         if let Some(refresh) = &self.context_refresh {
             let _ = refresh.send(query);
         }
+    }
+
+    /// Claude moves its process to another session ID on this command. The thread would go on under
+    /// the old one, and lose everything after the command once the process is released.
+    fn new_conversation_command<'a>(&self, content: &'a [ContentBlock]) -> Option<&'a str> {
+        let typed = content.iter().find_map(|block| match block {
+            ContentBlock::Text { text } => text.strip_prefix('/')?.split_whitespace().next(),
+            _ => None,
+        })?;
+        let command = self.initialize["commands"]
+            .as_array()?
+            .iter()
+            .find(|command| command["name"] == NEW_CONVERSATION)?;
+        let aliases = command["aliases"].as_array().into_iter().flatten();
+        std::iter::once(&command["name"])
+            .chain(aliases)
+            .any(|name| name == typed)
+            .then_some(typed)
     }
 
     fn current_prompt(&self) -> Option<&String> {
@@ -1976,6 +2006,7 @@ fn slash_commands(value: &Value) -> Vec<SlashCommand> {
                 input_hint: string(command, "argumentHint").map(str::to_owned),
             })
         })
+        .filter(|command| command.name != NEW_CONVERSATION)
         .collect()
 }
 
@@ -2103,6 +2134,32 @@ pub(crate) fn add_tokens(left: Option<u64>, right: Option<u64>) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_commands_claude_runs_as_a_new_conversation_are_refused() {
+        let text = |text: &str| vec![ContentBlock::Text { text: text.into() }];
+        let mut state = State::default();
+        assert_eq!(state.new_conversation_command(&text("/clear")), None);
+        state.initialize = json!({"commands":[
+            {"name":"compact"}, {"name":"clear","aliases":["reset","new"]}]});
+        for (typed, command) in [
+            ("/clear", Some("clear")),
+            ("/reset", Some("reset")),
+            ("/new topic", Some("new")),
+            // Claude reads these as ordinary text or another command.
+            (" /clear", None),
+            ("/Clear", None),
+            ("/newer", None),
+            ("/compact", None),
+            ("clear", None),
+        ] {
+            assert_eq!(
+                state.new_conversation_command(&text(typed)),
+                command,
+                "{typed}"
+            );
+        }
+    }
 
     #[test]
     fn native_turns_keep_permissions_and_queued_local_prompts_separate() {
