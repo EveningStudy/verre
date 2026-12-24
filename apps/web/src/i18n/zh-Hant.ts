@@ -240,6 +240,7 @@ export const zhHant: Record<MessageKey, string> = {
   "composer.steer": "立即傳送",
   "composer.queue": "加入佇列",
   "composer.queued": "佇列中",
+  "composer.queueHeld": "隨下一則訊息送出",
   "composer.cancelQueued": "取消",
   "composer.stop": "停止",
   "composer.cancelSend": "收回",

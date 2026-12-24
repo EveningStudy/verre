@@ -240,6 +240,7 @@ export const zh: Record<MessageKey, string> = {
   "composer.steer": "立即发送",
   "composer.queue": "加入队列",
   "composer.queued": "排队中",
+  "composer.queueHeld": "随下一条消息发出",
   "composer.cancelQueued": "取消",
   "composer.stop": "停止",
   "composer.cancelSend": "撤回",

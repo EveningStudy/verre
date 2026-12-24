@@ -696,7 +696,7 @@ export function Composer(props: ComposerProps) {
               key={entry.id}
               className="flex items-center gap-2 rounded-lg border border-border/70 bg-card/75 px-2.5 py-1 text-xs text-muted-foreground"
             >
-              <span className="shrink-0 font-medium text-foreground/80">{t("composer.queued")}</span>
+              <span className="shrink-0 font-medium text-foreground/80">{t(props.running ? "composer.queued" : "composer.queueHeld")}</span>
               <span className="min-w-0 flex-1 truncate">{queuedPreview(entry.content)}</span>
               {props.onCancelQueued ? (
                 <Tip label={t("composer.editQueued")}>

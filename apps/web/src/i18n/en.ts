@@ -238,6 +238,7 @@ export const en = {
   "composer.steer": "Send now",
   "composer.queue": "Queue message",
   "composer.queued": "Queued",
+  "composer.queueHeld": "Sends with your next message",
   "composer.cancelQueued": "Cancel",
   "composer.stop": "Stop",
   "composer.cancelSend": "Take back",
