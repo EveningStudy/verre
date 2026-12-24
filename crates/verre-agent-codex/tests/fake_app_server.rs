@@ -73,6 +73,7 @@ fn app_server() {
     };
     let mut started = 0;
     let mut limit_reads = 0;
+    let mut login_pending = false;
     let mut initialized = false;
     let mut cwd = Value::Null;
     for line in io::stdin().lock().lines() {
@@ -114,10 +115,19 @@ fn app_server() {
             }
             "account/read" => {
                 assert_eq!(params, &json!({"refreshToken": false}));
+                if std::mem::take(&mut login_pending) {
+                    for id in ["replaced-login", "fake-login"] {
+                        send(event(
+                            "account/login/completed",
+                            json!({"loginId": id, "success": true, "error": null}),
+                        ));
+                    }
+                }
                 json!({"account": {"type": "chatgpt", "planType": "pro"}, "requiresOpenaiAuth": true})
             }
             "account/login/start" => {
                 assert_eq!(params, &json!({"type": "chatgptDeviceCode"}));
+                login_pending = true;
                 json!({"type": "chatgptDeviceCode", "loginId": "fake-login", "userCode": "fake-code",
                     "verificationUrl": "https://example.test/device"})
             }
@@ -532,7 +542,11 @@ async fn test_adapter() {
     assert_eq!(info.auth.provider.as_deref(), Some("magpie"));
     assert_eq!(info.auth.endpoint.as_deref(), Some("http://127.0.0.1:3425"));
     assert_eq!(info.auth.methods[0].id, "chatgpt");
+    assert!(!agent.signing_in());
     let auth = agent.authenticate("chatgptDeviceCode").await.unwrap();
+    assert!(agent.signing_in());
+    agent.info().await;
+    assert!(!agent.signing_in());
     assert_eq!(auth.code.as_deref(), Some("fake-code"));
     assert_eq!(auth.url.as_deref(), Some("https://example.test/device"));
     let options = agent.options(None, &BTreeMap::new()).await.unwrap().options;

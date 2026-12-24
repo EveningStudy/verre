@@ -255,7 +255,11 @@ impl Registry {
             let activity = entry.activity.lock().unwrap();
             activity.in_use && activity.release_requested
         };
-        if requested && !entry.retired.load(Ordering::Acquire) && !has_live_thread() {
+        if requested
+            && !entry.retired.load(Ordering::Acquire)
+            && !entry.agent.signing_in()
+            && !has_live_thread()
+        {
             entry.release().await;
         }
     }
@@ -285,7 +289,7 @@ impl Registry {
                                 || activity.warm_since.elapsed() >= WARM_IDLE
                         })
             };
-            if release && !has_live_thread(id) {
+            if release && !entry.agent.signing_in() && !has_live_thread(id) {
                 entry.release().await;
             }
         }
