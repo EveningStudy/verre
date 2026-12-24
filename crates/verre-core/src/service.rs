@@ -3197,16 +3197,24 @@ mod tests {
         .await
         .unwrap();
         assert!(core.home.settings().notifications_enabled);
+        assert_eq!(
+            core.home.settings().notifications.sound,
+            NotificationSound::Glass
+        );
         core.notify(params.clone());
         assert!(matches!(
             notifications.try_recv(),
             Err(broadcast::error::TryRecvError::Empty)
         ));
         core.update_settings(SettingsUpdateParams {
-            patch: json!({"notifications": {"mode": "notifications_and_sound"}}),
+            patch: json!({"notifications": {"mode": "notifications_and_sound", "sound": "marimba"}}),
         })
         .await
         .unwrap();
+        assert_eq!(
+            core.home.settings().notifications.sound,
+            NotificationSound::Marimba
+        );
         core.notify(params.clone());
         assert!(notifications.try_recv().is_ok());
         core.update_settings(SettingsUpdateParams {

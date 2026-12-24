@@ -83,6 +83,16 @@ const shots = [
   ["host-settings-about-update-zh", `/settings/about?theme=light&lang=zh&update&hosts&host=${HOST}`, { ...app, height: 1500 }, [{ type: "wait", ms: 5200 }]],
   ["phone-settings-about-update", `/settings/about?theme=dark&update&remote=manage`, phone, [{ type: "click", text: "Check for updates" }, { type: "wait", ms: 500 }]],
   ["settings-about-zh", `/settings/about?theme=dark&lang=zh`, desktop],
+  ["settings-notification-sound-zh", `/settings/notifications?theme=light&lang=zh`, desktop, [
+    { type: "click", text: "系统弹窗" },
+    { type: "wait", ms: 400 },
+    { type: "click", text: "弹窗 + 声音" },
+    { type: "wait", ms: 400 },
+    { type: "click", text: "玻璃" },
+    { type: "wait", ms: 400 },
+    { type: "click", text: "木琴" },
+    { type: "wait", ms: 400 },
+  ]],
   ["settings-voice-zh", `/settings/voice?theme=light&lang=zh`, { ...desktop, height: 1500 }],
   ["settings-voice-polish-zh", `/settings/voice?theme=light&lang=zh`, { ...desktop, height: 1750 }, [{ type: "click", text: "清晰润色" }, { type: "wait", ms: 300 }]],
   ["settings-voice-narrow", `/settings/voice?theme=dark`, { width: 320, height: 2200, scale: 2, mobile: true }, [{ type: "click", text: "Polish" }, { type: "wait", ms: 300 }]],
@@ -264,7 +274,7 @@ async function capture(name, path, view, actions = []) {
         await cdp("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(action.selector)})?.focus()` }, sessionId);
       if (action.type === "click" && action.selector) await cdp("Runtime.evaluate", { expression: `document.querySelector(${JSON.stringify(action.selector)})?.click()` }, sessionId);
       else if (action.type === "click")
-        await cdp("Runtime.evaluate", { expression: `[...document.querySelectorAll("button, [role=menuitem]")].find((b) => [...b.childNodes].filter((n) => n.nodeName !== "KBD").map((n) => n.textContent).join("").trim() === ${JSON.stringify(action.text)})?.click()` }, sessionId);
+        await cdp("Runtime.evaluate", { expression: `[...document.querySelectorAll("button, [role=menuitem], [role=menuitemradio]")].find((b) => [...b.childNodes].filter((n) => n.nodeName !== "KBD").map((n) => n.textContent).join("").trim() === ${JSON.stringify(action.text)})?.click()` }, sessionId);
       if (action.type === "text") await cdp("Input.insertText", { text: action.text }, sessionId);
       if (action.type === "key") {
         const key = { key: action.key, code: action.key, windowsVirtualKeyCode: action.key === "Enter" ? 13 : 0 };

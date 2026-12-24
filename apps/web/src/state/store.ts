@@ -532,7 +532,7 @@ function alertThread(thread: ThreadSummary, kind: NotificationKind, host: string
   const notif = resolvedNotificationSettings(deviceSettings);
   const { key, wanted } = ALERTS[kind];
   if (!notif[wanted] || (notif.backgroundOnly && visible)) return;
-  if (hasSound(notif.mode)) void playNotificationChime(kind);
+  if (hasSound(notif.mode)) void playNotificationChime(kind, notif.sound);
   if (!device || device.remoteClient || !hasPopup(notif.mode)) return;
   const text = translate(resolvedLanguage(usePrefs.getState().language), key);
   const name = hostName(host);

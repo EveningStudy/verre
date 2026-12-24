@@ -1,8 +1,9 @@
-import type { BadgeParams, BadgeTone, NotificationMode, NotificationSettings, Settings, ThreadSummary } from "~/api/types";
+import type { BadgeParams, BadgeTone, NotificationMode, NotificationSettings, NotificationSound, Settings, ThreadSummary } from "~/api/types";
 import { threadAttention } from "~/state/threadState";
 
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   mode: "notifications",
+  sound: "glass",
   onComplete: true,
   onInput: true,
   onError: true,
@@ -28,21 +29,39 @@ export function hasSound(mode: NotificationMode): boolean {
 
 export type NotificationKind = "complete" | "input" | "error";
 
-/** Two taps on a glass: rising when done, level when waiting for you, falling and lower on failure. */
-const CHIME_TAPS: Record<NotificationKind, readonly [number, number]> = {
-  complete: [830.61, 1108.73],
-  input: [1108.73, 1108.73],
-  error: [554.37, 415.3],
+interface Chime {
+  taps: Record<NotificationKind, readonly number[]>;
+  /** Seconds between taps. */
+  gap: number;
+  /** Seconds for a tap to reach full level. */
+  attack: number;
+  /** What rings in one tap, as [frequency ratio, level, seconds to fade by 80 dB]. */
+  modes: readonly (readonly [number, number, number])[];
+}
+
+/** In each one, done rises and failure falls to lower notes. Levels are set so that all three sound about as loud. */
+const CHIMES: Record<NotificationSound, Chime> = {
+  glass: {
+    taps: { complete: [830.61, 1108.73], input: [1108.73, 1108.73], error: [554.37, 415.3] },
+    gap: 0.11,
+    attack: 0.003,
+    modes: [[1, 0.24, 1.1], [2.32, 0.05, 0.5], [4.25, 0.018, 0.2]],
+  },
+  classic: {
+    taps: { complete: [523.25, 659.25], input: [587.33, 783.99], error: [392, 311.13] },
+    gap: 0.095,
+    attack: 0.008,
+    modes: [[1, 0.3, 0.265]],
+  },
+  marimba: {
+    taps: { complete: [440, 587.33, 739.99], input: [739.99, 739.99], error: [369.99, 293.66] },
+    gap: 0.1,
+    attack: 0.002,
+    modes: [[1, 0.38, 0.5], [3.93, 0.06, 0.14], [9.24, 0.016, 0.05]],
+  },
 };
 
-/** Vibration modes of a wine glass, as [frequency ratio, level, seconds to fade by 80 dB]. */
-const GLASS_MODES = [
-  [1, 0.24, 1.1],
-  [2.32, 0.05, 0.5],
-  [4.25, 0.018, 0.2],
-] as const;
-
-const TAP_GAP = 0.11;
+export const NOTIFICATION_SOUNDS = Object.keys(CHIMES) as NotificationSound[];
 
 const CHIME_LIFETIME_MS = 1000;
 /** Time for a fresh start of each audio context tried. */
@@ -132,7 +151,10 @@ async function prepareAudio(requestedAt: number) {
   }
 }
 
-export async function playNotificationChime(kind: NotificationKind): Promise<"scheduled" | "skipped" | "failed"> {
+export async function playNotificationChime(
+  kind: NotificationKind,
+  sound: NotificationSound = DEFAULT_NOTIFICATION_SETTINGS.sound,
+): Promise<"scheduled" | "skipped" | "failed"> {
   const nowMs = Date.now();
   if (nowMs - (lastRequestedAt[kind] ?? -Infinity) < 400) return "skipped";
   lastRequestedAt[kind] = nowMs;
@@ -145,14 +167,15 @@ export async function playNotificationChime(kind: NotificationKind): Promise<"sc
     if (Date.now() - nowMs > CHIME_LIFETIME_MS) return "skipped";
     if (ctx !== audioCtx || ctx.state !== "running") throw new Error("Audio unavailable before scheduling");
     const start = ctx.currentTime + 0.01;
-    for (const [index, freq] of CHIME_TAPS[kind].entries()) {
-      const t0 = start + index * TAP_GAP;
-      for (const [ratio, level, fade] of GLASS_MODES) {
+    const { taps, gap, attack, modes } = CHIMES[sound];
+    for (const [index, freq] of taps[kind].entries()) {
+      const t0 = start + index * gap;
+      for (const [ratio, level, fade] of modes) {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.frequency.value = freq * ratio;
         gain.gain.setValueAtTime(0, t0);
-        gain.gain.linearRampToValueAtTime(level, t0 + 0.003);
+        gain.gain.linearRampToValueAtTime(level, t0 + attack);
         gain.gain.exponentialRampToValueAtTime(level / 10_000, t0 + fade);
         osc.connect(gain);
         gain.connect(ctx.destination);

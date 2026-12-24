@@ -1053,6 +1053,16 @@ pub enum NotificationMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
+pub enum NotificationSound {
+    #[default]
+    Glass,
+    Classic,
+    Marimba,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
 pub enum BadgeScope {
     #[default]
     Attention,
@@ -1073,6 +1083,7 @@ pub enum BadgeClearMode {
 #[ts(export)]
 pub struct NotificationSettings {
     pub mode: NotificationMode,
+    pub sound: NotificationSound,
     pub on_complete: bool,
     pub on_input: bool,
     pub on_error: bool,
@@ -1086,6 +1097,7 @@ impl Default for NotificationSettings {
     fn default() -> Self {
         Self {
             mode: NotificationMode::Notifications,
+            sound: NotificationSound::Glass,
             on_complete: true,
             on_input: true,
             on_error: true,

@@ -1346,6 +1346,7 @@ export const settings: Settings = {
   notificationsEnabled: true,
   notifications: {
     mode: "notifications",
+    sound: "glass",
     onComplete: true,
     onInput: true,
     onError: true,

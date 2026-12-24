@@ -38,6 +38,7 @@ import type {
   HostCheck,
   NotificationMode,
   NotificationSettings,
+  NotificationSound,
   Pairing,
   SavedHost,
   Settings,
@@ -70,6 +71,7 @@ import {
 import {
   hasPopup,
   hasSound,
+  NOTIFICATION_SOUNDS,
   playNotificationChime,
   resolvedNotificationSettings,
   unlockNotificationAudio,
@@ -2436,15 +2438,20 @@ function NotificationsSection() {
   const alertsOff = notif.mode === "off";
   const modes: NotificationMode[] = ["off", "notifications", "sound", "notifications_and_sound"];
   const modeLabel = (mode: NotificationMode) => t(`settings.notificationsMode.${mode}`);
+  const soundLabel = (sound: NotificationSound) => t(`settings.notificationsSound.${sound}`);
   const patchNotif = (patch: Partial<NotificationSettings>) => void update({ notifications: patch });
+  const playSample = async (sound: NotificationSound) => {
+    const result = await playNotificationChime("complete", sound);
+    if (result === "failed") toast.error(t("settings.notificationsTestSoundFailed"));
+    return result;
+  };
   const testAlert = () => {
     if (alertsOff) {
       toast.info(t("settings.notificationsTestOff"));
       return;
     }
     if (hasSound(notif.mode)) {
-      void playNotificationChime("complete").then((result) => {
-        if (result === "failed") toast.error(t("settings.notificationsTestSoundFailed"));
+      void playSample(notif.sound).then((result) => {
         if (result === "scheduled" && notif.mode === "sound") toast.success(t("settings.notificationsTestSound"));
       });
     }
@@ -2503,6 +2510,32 @@ function NotificationsSection() {
             </MenuPopup>
           </Menu>
         </Row>
+        {hasSound(notif.mode) ? (
+          <Row label={t("settings.notificationsSound")}>
+            <Menu>
+              <MenuTrigger disabled={disabled} render={<Button size="sm" variant="outline" className="min-w-40 justify-between" />}>
+                <span className="truncate">{soundLabel(notif.sound)}</span>
+                <ChevronDownIcon className="size-3.5 opacity-70" />
+              </MenuTrigger>
+              <MenuPopup align="end" className="w-48">
+                <MenuRadioGroup
+                  value={notif.sound}
+                  onValueChange={(next) => {
+                    const sound = next as NotificationSound;
+                    void playSample(sound);
+                    patchNotif({ sound });
+                  }}
+                >
+                  {NOTIFICATION_SOUNDS.map((sound) => (
+                    <MenuRadioItem key={sound} value={sound} closeOnClick={false}>
+                      {soundLabel(sound)}
+                    </MenuRadioItem>
+                  ))}
+                </MenuRadioGroup>
+              </MenuPopup>
+            </Menu>
+          </Row>
+        ) : null}
         {!alertsOff ? (
           <Row label={t("settings.notificationsBackgroundOnly")} hint={t("settings.notificationsBackgroundOnlyHint")}>
             <Switch

@@ -7,6 +7,7 @@ export type { BadgeTone } from "./bindings/BadgeTone";
 export type { CustomAcpAgent } from "./bindings/CustomAcpAgent";
 export type { NotificationMode } from "./bindings/NotificationMode";
 export type { NotificationSettings } from "./bindings/NotificationSettings";
+export type { NotificationSound } from "./bindings/NotificationSound";
 export type { AppInfo } from "./bindings/AppInfo";
 export type { ConfigOption } from "./bindings/ConfigOption";
 export type { ContentBlock } from "./bindings/ContentBlock";

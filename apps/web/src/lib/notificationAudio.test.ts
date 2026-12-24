@@ -61,6 +61,19 @@ describe("notification audio", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it.each([
+    ["glass", 3, [830.61, 1108.73], [1108.73, 1108.73], [554.37, 415.3]],
+    ["classic", 1, [523.25, 659.25], [587.33, 783.99], [392, 311.13]],
+    ["marimba", 3, [440, 587.33, 739.99], [739.99, 739.99], [369.99, 293.66]],
+  ] as const)("plays the notes of %s for each event", async (sound, partials, complete, input, error) => {
+    for (const [kind, notes] of Object.entries({ complete, input, error })) {
+      first.starts = [];
+      expect(await chime.playNotificationChime(kind as "complete" | "input" | "error", sound)).toBe("scheduled");
+      expect(first.starts.filter((_, index) => index % partials === 0).map(([hz]) => hz)).toEqual(notes);
+      expect(first.starts).toHaveLength(notes.length * partials);
+    }
+  });
+
   it("replaces a closed context cached on the first gesture", async () => {
     chime.unlockNotificationAudio();
     await first.close();
