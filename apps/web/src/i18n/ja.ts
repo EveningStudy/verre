@@ -241,6 +241,7 @@ export const ja: Record<MessageKey, string> = {
   "composer.steer": "今すぐ送信",
   "composer.queue": "キューに追加",
   "composer.queued": "キュー待機中",
+  "composer.queueHeld": "次のメッセージと送信",
   "composer.cancelQueued": "キャンセル",
   "composer.stop": "停止",
   "composer.cancelSend": "取り消す",
