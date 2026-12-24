@@ -4,6 +4,7 @@ import type { CustomAcpAgent, Settings } from "~/api/types";
 import { useT } from "~/i18n";
 import { Button } from "../ui/button";
 import { Badge, Input, Label, Textarea } from "../ui/primitives";
+import { envText, parseEnv } from "./agentDraft";
 
 const EMPTY: CustomAcpAgent = { id: "", name: "", command: "", args: [], env: {} };
 
@@ -12,21 +13,6 @@ function slug(name: string) {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
-}
-
-function envText(env: Record<string, string>) {
-  return Object.entries(env)
-    .map(([key, value]) => `${key}=${value}`)
-    .join("\n");
-}
-
-function parseEnv(text: string) {
-  const env: Record<string, string> = {};
-  for (const line of text.split("\n")) {
-    const index = line.indexOf("=");
-    if (index > 0) env[line.slice(0, index).trim()] = line.slice(index + 1);
-  }
-  return env;
 }
 
 /** User-defined ACP agents: any command that speaks ACP on stdio. Saved as the whole list. */
