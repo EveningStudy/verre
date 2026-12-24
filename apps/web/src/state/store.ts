@@ -1674,7 +1674,20 @@ if (typeof history.state?.verreNav !== "number") {
   setNavMax(navIndex);
 }
 
-const cancellingQueue = new Set<string>();
+const takingBack = new Map<string, Promise<ContentBlock[]>>();
+
+/** Removes a queued message from the core and returns its content, or nothing once the agent has it. */
+function takeQueued(threadId: string, queueId: string): Promise<ContentBlock[]> {
+  const key = `${threadId}\n${queueId}`;
+  const inflight = takingBack.get(key);
+  if (inflight) return inflight.then(() => []);
+  const taken = client()
+    .request("threads.cancelQueued", { threadId, queueId })
+    .then(({ cancelled }) => cancelled?.content ?? [])
+    .finally(() => takingBack.delete(key));
+  takingBack.set(key, taken);
+  return taken;
+}
 
 function applyNavigatedRoute(route: Route) {
   set(routePatch(route));
@@ -2166,25 +2179,19 @@ export const actions = {
   },
 
   async cancelQueued(threadId: string, queueId: string) {
-    const inflightKey = `${threadId}\n${queueId}`;
-    if (cancellingQueue.has(inflightKey)) return;
-    cancellingQueue.add(inflightKey);
     try {
-      const { cancelled } = await client().request("threads.cancelQueued", { threadId, queueId });
-      if (cancelled && cancelled.content.length > 0) {
-        actions.restoreDraft(threadId, cancelled.content);
-        requestAnimationFrame(() => {
-          const area = document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${CSS.escape(threadId)}"]`);
-          if (area && !area.disabled) {
-            area.focus();
-            area.setSelectionRange(area.value.length, area.value.length);
-          }
-        });
-      }
+      const content = await takeQueued(threadId, queueId);
+      if (content.length === 0) return;
+      actions.restoreDraft(threadId, content);
+      requestAnimationFrame(() => {
+        const area = document.querySelector<HTMLTextAreaElement>(`textarea[data-composer="${CSS.escape(threadId)}"]`);
+        if (area && !area.disabled) {
+          area.focus();
+          area.setSelectionRange(area.value.length, area.value.length);
+        }
+      });
     } catch (error) {
       toast.error(errorMessage(error));
-    } finally {
-      cancellingQueue.delete(inflightKey);
     }
   },
 
@@ -2209,8 +2216,18 @@ export const actions = {
     return thread;
   },
 
+  /** Stopping drops the queue, so its messages go back to the composer first. */
   async interrupt(threadId: string) {
-    await client().request("threads.interrupt", { threadId }).catch((error) => toast.error(errorMessage(error)));
+    try {
+      const queue = get().open[threadId]?.queue ?? [];
+      const taken = await Promise.allSettled(queue.map(({ id }) => takeQueued(threadId, id)));
+      for (const result of taken.reverse()) {
+        if (result.status === "fulfilled" && result.value.length > 0) actions.restoreDraft(threadId, result.value);
+      }
+      await client().request("threads.interrupt", { threadId });
+    } catch (error) {
+      toast.error(errorMessage(error));
+    }
   },
 
   async respond(threadId: string, requestId: string, resolution: RequestResolution) {
