@@ -38,6 +38,21 @@ function sections(choices: Choice[]) {
   return [...map.entries()];
 }
 
+/** Similar names often differ only at the end, so a long one wraps; past two lines, hovering shows it in full. */
+function ChoiceLabel({ label, className }: { label: string; className?: string }) {
+  return (
+    <span
+      className={cn("line-clamp-2 min-w-0 wrap-anywhere", className)}
+      onPointerEnter={(event) => {
+        const element = event.currentTarget;
+        element.title = element.scrollHeight > element.clientHeight ? label : "";
+      }}
+    >
+      {label}
+    </span>
+  );
+}
+
 /** Renders any agent-reported setting the same way: the agent decides which ones exist. */
 export function OptionPicker({
   option,
@@ -90,7 +105,7 @@ export function OptionPicker({
       <MenuTrigger disabled={disabled} className={triggerClass} aria-label={option.name} title={tooltip}>
         {trigger}
       </MenuTrigger>
-      <MenuPopup side="top" align="start" className="w-64">
+      <MenuPopup side="top" align="start" className="w-max min-w-[min(16rem,calc(100vw-2rem))] max-w-[min(20rem,calc(100vw-2rem))]">
         <MenuGroupLabel>{option.name}</MenuGroupLabel>
         <MenuRadioGroup value={option.currentValue} onValueChange={(value) => onChange(String(value))}>
           {sections(choices).map(([section, list], index) => (
@@ -100,9 +115,9 @@ export function OptionPicker({
               {list.map((choice) => (
                 <MenuRadioItem key={choice.value} value={choice.value} className="items-start py-1.5">
                   <span className="flex min-w-0 flex-col">
-                    <span className="inline-flex items-center gap-1.5 truncate">
-                      {choice.danger ? <ShieldOffIcon className="size-3.5 shrink-0 text-warning-foreground" /> : null}
-                      <span className="truncate">{choice.label}</span>
+                    <span className="flex items-start gap-1.5">
+                      {choice.danger ? <ShieldOffIcon className="h-lh w-3.5 shrink-0 text-warning-foreground" /> : null}
+                      <ChoiceLabel label={choice.label} />
                     </span>
                     {choice.description ? <span className="text-xs text-muted-foreground">{choice.description}</span> : null}
                   </span>
@@ -175,7 +190,7 @@ function SearchablePicker({
       <PopoverTrigger disabled={disabled} className={triggerClass} aria-label={option.name} title={tooltip}>
         {trigger}
       </PopoverTrigger>
-      <PopoverPopup side="top" align="start" className="w-72" initialFocus={inputRef}>
+      <PopoverPopup side="top" align="start" className="w-80 max-w-[calc(100vw-2rem)]" initialFocus={inputRef}>
         <div className="flex items-center gap-2 border-b px-3">
           <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" />
           <input
@@ -220,11 +235,11 @@ function SearchablePicker({
                     data-index={current}
                     onMouseMove={() => setActive(current)}
                     onClick={() => pick(choice)}
-                    className={cn("flex min-h-7 w-full items-center gap-2 rounded-sm px-2 py-1 text-left text-sm", current === active && "bg-accent")}
+                    className={cn("flex min-h-7 w-full items-start gap-2 rounded-sm px-2 py-1 text-left text-sm", current === active && "bg-accent")}
                   >
-                    {choice.danger ? <ShieldOffIcon className="size-3.5 shrink-0 text-warning-foreground" /> : null}
-                    <span className="min-w-0 flex-1 truncate">{choice.label}</span>
-                    {selected ? <CheckIcon className="size-3.5 shrink-0" /> : null}
+                    {choice.danger ? <ShieldOffIcon className="h-lh w-3.5 shrink-0 text-warning-foreground" /> : null}
+                    <ChoiceLabel label={choice.label} className="flex-1" />
+                    {selected ? <CheckIcon className="h-lh w-3.5 shrink-0" /> : null}
                   </button>
                 );
               })}
