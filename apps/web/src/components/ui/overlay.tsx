@@ -94,7 +94,7 @@ export function MenuRadioItem({ className, children, closeOnClick = true, ...pro
   return (
     <MenuPrimitive.RadioItem closeOnClick={closeOnClick} className={cn(itemClass, "pe-7 relative", className)} {...props}>
       {children}
-      <MenuPrimitive.RadioItemIndicator className="absolute end-2 flex">
+      <MenuPrimitive.RadioItemIndicator className="absolute end-2 flex h-lh items-center">
         <CheckIcon className="size-3.5" />
       </MenuPrimitive.RadioItemIndicator>
     </MenuPrimitive.RadioItem>

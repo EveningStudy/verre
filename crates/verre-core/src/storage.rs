@@ -309,7 +309,7 @@ impl Index {
             .prepare_cached(&format!(
                 "WITH project_threads AS (
                 SELECT t.cwd, t.updated, l.child IS NULL AND t.internal=0
-                    AND NOT ({EFFECTIVE_ARCHIVED}) AS root
+                    AND NOT ({EFFECTIVE_ARCHIVED}) AND NOT {CATALOG_STUB} AS root
                 FROM threads t LEFT JOIN links l ON l.child=t.id
                 LEFT JOIN json_each(?1) o ON o.key=t.id
                 WHERE t.cwd IS NOT NULL AND {VISIBLE_HISTORY}
@@ -1505,7 +1505,7 @@ mod tests {
                     native_id: id.into(),
                     title: format!("History {id}"),
                     preview: None,
-                    cwd: None,
+                    cwd: Some("/app".into()),
                     created_at: None,
                     updated_at: 100,
                     source,
@@ -1552,6 +1552,10 @@ mod tests {
             .map(|t| t.native_id)
             .collect();
         assert_eq!(default_ids, vec!["coding-cloud", "local-quick"]);
+        let projects = index.projects("{}").unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].thread_count, 3);
+        assert_eq!(projects[0].root_thread_count as usize, default_ids.len());
 
         let cloud_sources = [ThreadSource::Cloud];
         let cloud_ids: Vec<_> = index

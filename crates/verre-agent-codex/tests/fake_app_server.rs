@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     io::{self, BufRead, Write},
     path::PathBuf,
@@ -73,6 +73,7 @@ fn app_server() {
     };
     let mut started = 0;
     let mut limit_reads = 0;
+    let mut login_pending = false;
     let mut initialized = false;
     let mut cwd = Value::Null;
     for line in io::stdin().lock().lines() {
@@ -114,10 +115,19 @@ fn app_server() {
             }
             "account/read" => {
                 assert_eq!(params, &json!({"refreshToken": false}));
+                if std::mem::take(&mut login_pending) {
+                    for id in ["replaced-login", "fake-login"] {
+                        send(event(
+                            "account/login/completed",
+                            json!({"loginId": id, "success": true, "error": null}),
+                        ));
+                    }
+                }
                 json!({"account": {"type": "chatgpt", "planType": "pro"}, "requiresOpenaiAuth": true})
             }
             "account/login/start" => {
                 assert_eq!(params, &json!({"type": "chatgptDeviceCode"}));
+                login_pending = true;
                 json!({"type": "chatgptDeviceCode", "loginId": "fake-login", "userCode": "fake-code",
                     "verificationUrl": "https://example.test/device"})
             }
@@ -343,6 +353,15 @@ fn app_server() {
                     assert_eq!(params["limit"], 1);
                 }
                 if params["threadId"] == "empty-thread" {
+                    send(event(
+                        "warning",
+                        json!({"threadId": "empty-thread", "message": "Careful"}),
+                    ));
+                    send(
+                        json!({"id": 0, "method": "mcpServer/elicitation/request", "params":
+                        {"threadId": "empty-thread", "turnId": null, "serverName": "docs",
+                            "mode": "url", "url": "https://example.test", "message": "Sign in"}}),
+                    );
                     json!({"data": []})
                 } else {
                     json!({"data": [{"id": "history-turn", "status": "completed"}]})
@@ -532,7 +551,11 @@ async fn test_adapter() {
     assert_eq!(info.auth.provider.as_deref(), Some("magpie"));
     assert_eq!(info.auth.endpoint.as_deref(), Some("http://127.0.0.1:3425"));
     assert_eq!(info.auth.methods[0].id, "chatgpt");
+    assert!(!agent.signing_in());
     let auth = agent.authenticate("chatgptDeviceCode").await.unwrap();
+    assert!(agent.signing_in());
+    agent.info().await;
+    assert!(!agent.signing_in());
     assert_eq!(auth.code.as_deref(), Some("fake-code"));
     assert_eq!(auth.url.as_deref(), Some("https://example.test/device"));
     let options = agent.options(None, &BTreeMap::new()).await.unwrap().options;
@@ -882,17 +905,42 @@ async fn test_adapter() {
         forked.side_question("Closed?", &[]).await.unwrap_err().code,
         ErrorCode::AgentUnavailable
     );
-    let (sink, _empty_events) = mpsc::unbounded_channel();
-    let empty_thread = agent.attach("empty-thread", None, sink).await.unwrap();
-    assert_eq!(
-        empty_thread
-            .side_question("No turns yet?", &[])
-            .await
-            .unwrap_err()
-            .code,
-        ErrorCode::BadRequest
-    );
-    empty_thread.detach().await;
+    // The thread keeps showing the items of an earlier attachment, so a later one must not reuse
+    // their IDs even when Codex counts its requests from the start again.
+    let mut shown = Vec::new();
+    for _ in 0..2 {
+        let (sink, mut empty_events) = mpsc::unbounded_channel();
+        let empty_thread = agent.attach("empty-thread", None, sink).await.unwrap();
+        assert_eq!(
+            empty_thread
+                .side_question("No turns yet?", &[])
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::BadRequest
+        );
+        empty_thread.detach().await;
+        loop {
+            match recv(&mut empty_events).await {
+                SessionEvent::Item(item) => match &item.kind {
+                    ItemKind::Notice { .. } => shown.push(item.id),
+                    ItemKind::Request(request) if request.resolution.is_none() => {
+                        assert_eq!(request.request_id, "n:0");
+                        shown.push(item.id);
+                    }
+                    ItemKind::Request(request) => {
+                        assert_eq!(request.resolution, Some(RequestResolution::Cancelled));
+                        assert_eq!(shown.last(), Some(&item.id));
+                    }
+                    _ => {}
+                },
+                SessionEvent::Closed { .. } => break,
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(shown.len(), 4);
+    assert_eq!(shown.iter().collect::<BTreeSet<_>>().len(), 4, "{shown:?}");
     let (sink, mut resumed_events) = mpsc::unbounded_channel();
     let resumed = agent.attach("saved", None, sink).await.unwrap();
     assert_eq!(resumed.native_id(), "saved");

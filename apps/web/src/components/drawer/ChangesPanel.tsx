@@ -231,6 +231,7 @@ export function ChangesPanel({ threadId }: { threadId: string }) {
   const cwd = summary?.cwd ?? null;
   const canMention = !!summary?.resumable;
   const status = useStore((s) => (cwd ? s.gitStatus[cwd] : undefined));
+  const statusError = useStore((s) => (cwd ? s.gitStatusErrors[cwd] : undefined));
   const edited = useEditedFiles(threadId);
   const [refreshing, setRefreshing] = useState(false);
   const [open, setOpen] = useState<Record<string, boolean>>({});
@@ -371,6 +372,7 @@ export function ChangesPanel({ threadId }: { threadId: string }) {
             </div>
           ) : (
             <>
+              {statusError ? <p className="px-2 pt-1 pb-1.5 text-xs wrap-anywhere text-destructive-foreground">{statusError}</p> : null}
               {files.length > 0 ? (
                 <div className="mb-1 px-2 pt-1 pb-1.5 text-xs text-muted-foreground">{t("changes.workingTree", { n: files.length })}</div>
               ) : null}
@@ -427,7 +429,7 @@ export function ChangesPanel({ threadId }: { threadId: string }) {
                   ))}
                 </>
               ) : null}
-              {files.length === 0 && !showEdited ? (
+              {files.length === 0 && !showEdited && !statusError ? (
                 <p className="px-2 py-6 text-center text-sm text-muted-foreground">{repo ? t("changes.clean") : t("changes.notRepoEmpty")}</p>
               ) : null}
             </>

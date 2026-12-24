@@ -235,6 +235,7 @@ export const ko: Record<MessageKey, string> = {
   "composer.refreshOptions": "옵션 새로 고침",
   "composer.optionsAfterSend": "첫 메시지 전송 후 추가 옵션 사용 가능",
   "composer.unlistedCommand": "{command} 명령은 실행되지 않으며 입력한 메시지가 {agent}에 일반 텍스트로 전송됩니다.",
+  "composer.leavesThread": "{command} 명령은 다른 대화를 시작하므로 이 스레드에서 사용할 수 없습니다. 새 스레드를 만드세요.",
   "composer.optionsFailed": "옵션을 읽지 못함 · 다시 시도",
   "composer.resendAnyway": "그대로 전송",
   "composer.steer": "지금 보내기",

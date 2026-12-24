@@ -333,6 +333,7 @@ fn parse_worktrees(data: &[u8], root: &Path) -> WorktreesResult {
             branch: None,
             head: None,
             detached: false,
+            exists: path.is_dir(),
         };
         if is_main {
             result.main_root = Some(worktree.path.clone());
@@ -1517,6 +1518,24 @@ mod tests {
             .unwrap();
         assert_eq!(detached.branch, None);
         assert_eq!(detached.head, first.head);
+        assert!(worktrees.worktrees.iter().all(|entry| entry.exists));
+
+        fs::remove_dir_all(&detached.path).unwrap();
+        let after = Repository::discover(&main)
+            .await
+            .unwrap()
+            .unwrap()
+            .worktrees()
+            .await
+            .unwrap();
+        let gone: Vec<_> = after
+            .worktrees
+            .iter()
+            .filter(|entry| !entry.exists)
+            .collect();
+        assert_eq!(after.worktrees.len(), 3, "Git still lists it");
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].path, detached.path);
         assert_eq!(fs::read(main.join(".git/index")).unwrap(), index);
         assert!(!main.join(".git/index.lock").exists());
 

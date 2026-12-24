@@ -36,6 +36,8 @@ const DISABLE_DANGEROUS_RM_TIMEOUT: &str = "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIM
 pub(crate) const DANGEROUS_RM_TIMEOUT: Duration = Duration::from_secs(120);
 const DANGEROUS_RM_MAX_TIMEOUTS: u8 = 3;
 
+const NEW_CONVERSATION: &str = "clear";
+
 /// How long Claude Code may start without a sign of progress.
 const STARTUP_QUIET: Duration = Duration::from_secs(60);
 /// The user's startup hooks may take longer. Claude Code ends each one at its own timeout, 10
@@ -149,6 +151,8 @@ impl Drop for AbortOnDrop {
 }
 
 struct Permission {
+    /// Asked by a subagent, which can outlive the turn that started it.
+    from_subagent: bool,
     request: InteractionRequest,
     input: Value,
     suggestions: Vec<Value>,
@@ -718,7 +722,7 @@ impl ClaudeSession {
             let mut state = session.state.lock().unwrap();
             let mut events = Vec::new();
             state.timeline.finish_streams(&mut events);
-            state.cancel_permissions(&mut events);
+            state.cancel_permissions(&mut events, |_| true);
             drop(state);
             for event in events {
                 session.emit(event);
@@ -821,7 +825,7 @@ impl ClaudeSession {
                             state.mode = mode.into();
                         }
                         if row["slash_commands"].is_array() {
-                            let commands = slash_commands(&row["slash_commands"])
+                            let mut commands = slash_commands(&row["slash_commands"])
                                 .into_iter()
                                 .map(|command| {
                                     state
@@ -832,6 +836,12 @@ impl ClaudeSession {
                                         .unwrap_or(command)
                                 })
                                 .collect::<Vec<_>>();
+                            // This list has no aliases, which Claude runs all the same.
+                            for known in &state.commands {
+                                if known.leaves_thread.is_some() && !commands.contains(known) {
+                                    commands.push(known.clone());
+                                }
+                            }
                             if commands != state.commands {
                                 state.commands = commands;
                                 events.push(SessionEvent::Commands(state.commands.clone()));
@@ -968,6 +978,11 @@ impl Session for ClaudeSession {
 
     async fn send(&self, content: Vec<ContentBlock>) -> Result<()> {
         let blocks = prompt_blocks(&content)?;
+        if let Some(command) = self.state.lock().unwrap().thread_leaving_command(&content) {
+            return Err(bad_request(format!(
+                "/{command} starts another Claude Code conversation, which this thread cannot follow. Start a new thread instead"
+            )));
+        }
         let id = uuid()?;
         let _writes = self.writes.lock().await;
         {
@@ -1209,6 +1224,21 @@ impl State {
         if let Some(refresh) = &self.context_refresh {
             let _ = refresh.send(query);
         }
+    }
+
+    /// Claude moves its process to another session ID on this command. The thread would go on under
+    /// the old one, and lose everything after the command once the process is released.
+    fn thread_leaving_command<'a>(&self, content: &'a [ContentBlock]) -> Option<&'a str> {
+        let typed = content.iter().find_map(|block| match block {
+            ContentBlock::Text { text } => {
+                text.strip_prefix('/')?.split(char::is_whitespace).next()
+            }
+            _ => None,
+        })?;
+        self.commands
+            .iter()
+            .any(|command| command.leaves_thread == Some(true) && command.name == typed)
+            .then_some(typed)
     }
 
     fn current_prompt(&self) -> Option<&String> {
@@ -1555,6 +1585,7 @@ impl State {
         self.permissions.insert(
             id.into(),
             Permission {
+                from_subagent: string(source, "agent_id").is_some(),
                 request,
                 input,
                 suggestions,
@@ -1574,8 +1605,15 @@ impl State {
         }
     }
 
-    fn cancel_permissions(&mut self, events: &mut Vec<SessionEvent>) {
-        for (_, permission) in self.permissions.drain() {
+    fn cancel_permissions(
+        &mut self,
+        events: &mut Vec<SessionEvent>,
+        ended: impl Fn(&Permission) -> bool,
+    ) {
+        for (_, permission) in self
+            .permissions
+            .extract_if(|_, permission| ended(permission))
+        {
             events.push(resolved(permission, RequestResolution::Cancelled));
         }
     }
@@ -1598,7 +1636,8 @@ impl State {
             }
         }
         self.timeline.finish_streams(events);
-        self.cancel_permissions(events);
+        // Claude withdraws a subagent's request itself with `control_cancel_request`.
+        self.cancel_permissions(events, |permission| !permission.from_subagent);
         let error = row["is_error"] == true
             || string(row, "subtype").is_some_and(|kind| kind.starts_with("error"));
         let shown_error = self.timeline.take_api_error();
@@ -1961,22 +2000,27 @@ fn prompt_blocks(content: &[ContentBlock]) -> Result<Vec<Value>> {
 }
 
 fn slash_commands(value: &Value) -> Vec<SlashCommand> {
-    value
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|command| {
-            Some(SlashCommand {
-                native: None,
-                name: string(command, "name")
-                    .or_else(|| command.as_str())?
-                    .trim_start_matches('/')
-                    .into(),
-                description: string(command, "description").map(str::to_owned),
-                input_hint: string(command, "argumentHint").map(str::to_owned),
-            })
-        })
-        .collect()
+    let mut commands = Vec::new();
+    for command in value.as_array().into_iter().flatten() {
+        let Some(name) = string(command, "name").or_else(|| command.as_str()) else {
+            continue;
+        };
+        let name = name.trim_start_matches('/');
+        let mut names = vec![name];
+        let leaves_thread = (name == NEW_CONVERSATION).then_some(true);
+        if leaves_thread.is_some() {
+            let aliases = command["aliases"].as_array().into_iter().flatten();
+            names.extend(aliases.filter_map(Value::as_str));
+        }
+        commands.extend(names.into_iter().map(|name| SlashCommand {
+            native: None,
+            leaves_thread,
+            name: name.into(),
+            description: string(command, "description").map(str::to_owned),
+            input_hint: string(command, "argumentHint").map(str::to_owned),
+        }));
+    }
+    commands
 }
 
 /// The `fastMode` setting for a speed choice.
@@ -2105,13 +2149,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_commands_claude_runs_as_a_new_conversation_are_refused() {
+        let text = |text: &str| vec![ContentBlock::Text { text: text.into() }];
+        let mut state = State::default();
+        assert_eq!(state.thread_leaving_command(&text("/clear")), None);
+        state.commands = slash_commands(&json!([
+            {"name":"compact","aliases":["shrink"]}, {"name":"clear","aliases":["reset","new"]}]));
+        assert_eq!(state.commands.len(), 4);
+        for (typed, command) in [
+            ("/clear", Some("clear")),
+            ("/reset", Some("reset")),
+            ("/new topic", Some("new")),
+            // Claude reads these as ordinary text or another command.
+            (" /clear", None),
+            ("/ clear", None),
+            ("/Clear", None),
+            ("/newer", None),
+            ("/compact", None),
+            ("clear", None),
+        ] {
+            assert_eq!(
+                state.thread_leaving_command(&text(typed)),
+                command,
+                "{typed}"
+            );
+        }
+    }
+
+    #[test]
     fn native_turns_keep_permissions_and_queued_local_prompts_separate() {
         let mut state = State::default();
         let mut events = Vec::new();
         state.prompts.push_back(None);
         state.permission("request", &json!({"tool_name":"Read"}), &mut events);
         assert_eq!(state.status(), ThreadStatus::AwaitingInput);
-        state.cancel_permissions(&mut events);
+        state.cancel_permissions(&mut events, |_| true);
         assert_eq!(state.status(), ThreadStatus::Running);
         state.prompts.push_back(Some("next".into()));
         state.match_prompt(&json!({"isSidechain":true, "user_message_uuid":"next"}));

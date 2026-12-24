@@ -235,6 +235,7 @@ export const zh: Record<MessageKey, string> = {
   "composer.refreshOptions": "刷新选项",
   "composer.optionsAfterSend": "发送首条消息后可查看更多选项",
   "composer.unlistedCommand": "当前输入不会执行 {command}，将作为普通消息发给 {agent}。",
+  "composer.leavesThread": "{command} 会另开一个会话，之后的内容不会留在这里。请直接新建会话。",
   "composer.optionsFailed": "选项读取失败 · 重试",
   "composer.resendAnyway": "原样重发",
   "composer.steer": "立即发送",

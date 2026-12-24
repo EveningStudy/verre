@@ -1,7 +1,7 @@
 import { ArrowUpIcon, ChevronRightIcon, FileIcon, FolderIcon, FolderOpenIcon, HardDriveIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { client } from "~/api/client";
-import type { FsEntry } from "~/api/types";
+import type { FsListResult } from "~/api/bindings/FsListResult";
 import { useT } from "~/i18n";
 import { pickSystemFolder, useDesktopChrome } from "~/lib/desktopChrome";
 import { cn } from "~/lib/utils";
@@ -15,31 +15,44 @@ export function FolderBrowser({ open, onOpenChange, onChoose }: { open: boolean;
   const t = useT();
   const local = useIsLocalDesktop();
   const { chrome } = useDesktopChrome();
-  const [path, setPath] = useState<string | undefined>(undefined);
-  const [listing, setListing] = useState<{ path: string; parent: string | null; entries: FsEntry[] } | null>(null);
+  const [listing, setListing] = useState<FsListResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [typed, setTyped] = useState("");
+  const latest = useRef(0);
+
+  /** Shows a folder. Resolves to null when it cannot be read or something else was asked for since. */
+  const show = async (path: string | undefined) => {
+    const id = ++latest.current;
+    setLoading(true);
+    try {
+      const result = await client().request("fs.list", path === undefined ? {} : { path });
+      if (id !== latest.current) return null;
+      setListing(result);
+      setTyped(result.path);
+      return result;
+    } catch (error) {
+      if (id === latest.current) toast.error(errorMessage(error));
+      return null;
+    } finally {
+      if (id === latest.current) setLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
-    let current = true;
-    setLoading(true);
-    client()
-      .request("fs.list", path === undefined ? {} : { path })
-      .then((result) => {
-        if (!current) return;
-        setListing(result);
-        setTyped(result.path);
-      })
-      .catch((error) => {
-        if (current) toast.error(errorMessage(error));
-      })
-      .finally(() => {
-        if (current) setLoading(false);
-      });
+    void show(listing?.path);
     return () => {
-      current = false;
+      latest.current += 1;
     };
-  }, [open, path]);
+  }, [open]);
+
+  /** The path field is what the user sees as the choice, so a typed path is opened before it is chosen. */
+  const choose = async () => {
+    const folder = listing?.path === typed ? listing : await show(typed.trim());
+    if (!folder?.path) return;
+    onChoose(folder.path);
+    onOpenChange(false);
+  };
 
   const atRoots = listing?.path === "";
   const canSystemPick = local && chrome !== "web";
@@ -54,7 +67,7 @@ export function FolderBrowser({ open, onOpenChange, onChoose }: { open: boolean;
           className="flex items-center gap-2 px-5 pt-4"
           onSubmit={(event) => {
             event.preventDefault();
-            setPath(typed.trim());
+            void show(typed.trim());
           }}
         >
           <Button
@@ -62,7 +75,7 @@ export function FolderBrowser({ open, onOpenChange, onChoose }: { open: boolean;
             variant="outline"
             aria-label={t("folder.up")}
             disabled={listing?.parent === null || listing?.parent === undefined}
-            onClick={() => listing?.parent !== null && listing?.parent !== undefined && setPath(listing.parent)}
+            onClick={() => listing?.parent !== null && listing?.parent !== undefined && void show(listing.parent)}
           >
             <ArrowUpIcon />
           </Button>
@@ -87,7 +100,7 @@ export function FolderBrowser({ open, onOpenChange, onChoose }: { open: boolean;
                 key={entry.path}
                 type="button"
                 disabled={!entry.isDir}
-                onClick={() => setPath(entry.path)}
+                onClick={() => void show(entry.path)}
                 className={cn(
                   "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm",
                   entry.isDir ? "hover:bg-accent" : "cursor-default text-muted-foreground/70",
@@ -131,12 +144,8 @@ export function FolderBrowser({ open, onOpenChange, onChoose }: { open: boolean;
               {t("common.cancel")}
             </Button>
             <Button
-              disabled={loading || !listing || atRoots}
-              onClick={() => {
-                if (!listing) return;
-                onChoose(listing.path);
-                onOpenChange(false);
-              }}
+              disabled={loading || !typed.trim()}
+              onClick={() => void choose()}
             >
               {t("folder.choose")}
             </Button>

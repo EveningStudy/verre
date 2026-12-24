@@ -23,7 +23,7 @@ import { isDangerChoice } from "./optionChoices";
 import { RateLimitBadge, type UsageTone, rateLimitSource, usageChipClass, usageValueClass } from "./RateLimits";
 import { type TranscriptSpan, VoiceButton } from "./VoiceButton";
 import { useComposerFit } from "./composerFit";
-import { unlistedCommand } from "./slashCommand";
+import { threadLeavingCommand, unlistedCommand } from "./slashCommand";
 
 /** The question behind `/btw`, or null for any other message. */
 function sideQuestionOf(text: string) {
@@ -397,7 +397,7 @@ export function Composer(props: ComposerProps) {
     if (trigger.kind === "command") {
       const query = trigger.query.toLowerCase();
       return props.commands
-        .filter((command) => command.name.toLowerCase().includes(query))
+        .filter((command) => !command.leavesThread && command.name.toLowerCase().includes(query))
         .map((command) => ({
           key: `command:${command.name}`,
           kind: "command",
@@ -568,7 +568,8 @@ export function Composer(props: ComposerProps) {
   };
 
   const hasContent = draft.trim().length > 0 || attachments.length > 0;
-  const canSend = hasContent && !props.readOnly && !props.sendBlocked && !sending;
+  const leavingCommand = props.readOnly ? null : threadLeavingCommand(draft, props.commands);
+  const canSend = hasContent && !props.readOnly && !props.sendBlocked && !leavingCommand && !sending;
   const unconfirmed = useStore((s) => !!s.unconfirmedDrafts[props.draftKey]);
   const draftNotice = useStore((s) => s.draftNotices[props.draftKey]);
   const unknownCommand = props.readOnly ? null : unlistedCommand(draft, props.commands, attachments.length);
@@ -667,11 +668,13 @@ export function Composer(props: ComposerProps) {
           </button>
         </div>
       ) : null}
-      {unknownCommand && !completingCommand ? (
+      {leavingCommand || (unknownCommand && !completingCommand) ? (
         <div role="status" className="mb-1.5 flex items-center gap-2 rounded-lg border border-border/70 bg-card/75 px-2.5 py-1 text-xs text-muted-foreground">
           <InfoIcon className="size-3.5 shrink-0" />
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-            {t("composer.unlistedCommand", { command: `/${unknownCommand}`, agent: props.agentName })}
+            {leavingCommand
+              ? t("composer.leavesThread", { command: `/${leavingCommand}` })
+              : t("composer.unlistedCommand", { command: `/${unknownCommand}`, agent: props.agentName })}
           </span>
         </div>
       ) : null}

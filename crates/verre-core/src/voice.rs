@@ -2968,6 +2968,9 @@ mod tests {
             "uh-huh",
             "Rum",
             "唔该",
+            "Make the gap 5 mm wide.",
+            "Use mm, not inches.",
+            "间距改成 8 mm，边距 10 mm。",
         ] {
             assert_eq!(remove_fillers(unchanged), unchanged);
         }
@@ -3254,6 +3257,30 @@ mod tests {
             apply_replacements("在维尔里用 claude code 改 main 里的 ai 配置", &rules),
             "在Verre里用 Claude Code 改 main 里的 AI 配置"
         );
+    }
+
+    #[test]
+    fn replacements_leave_text_that_is_already_written_right() {
+        let rules = BTreeMap::from([
+            ("claude".into(), "Claude Code".into()),
+            ("维尔".into(), "维尔里".into()),
+            ("hub".into(), "GitHub hub".into()),
+            ("um".into(), String::new()),
+        ]);
+        for (heard, written) in [
+            ("ask claude, not Claude", "ask Claude Code, not Claude Code"),
+            (
+                "claude code or Claude Code or claude",
+                "Claude Code or Claude Code or Claude Code",
+            ),
+            ("用维尔打开维尔里", "用维尔里打开维尔里"),
+            ("the hub on github hub", "the GitHub hub on GitHub hub"),
+            ("ask um claude", "ask  Claude Code"),
+        ] {
+            let once = apply_replacements(heard, &rules);
+            assert_eq!(once, written);
+            assert_eq!(apply_replacements(&once, &rules), written);
+        }
     }
 
     #[test]

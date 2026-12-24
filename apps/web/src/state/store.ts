@@ -222,6 +222,8 @@ interface State {
   unreadCompleted: Record<string, boolean>;
   /** Read-only Git summary per working directory, fetched when a thread opens or a turn ends. */
   gitStatus: Record<string, GitStatusResult>;
+  /** Why the latest read of a folder's Git status failed; `gitStatus` keeps the one before it. */
+  gitStatusErrors: Record<string, string>;
   /** Read-only list of Git worktrees per working directory. */
   worktrees: Record<string, WorktreesResult>;
   voice: VoiceStatus | null;
@@ -459,6 +461,7 @@ export const useStore = create<State>(() => ({
   loadingMore: false,
   unreadCompleted: getStoredUnreadCompleted(),
   gitStatus: {},
+  gitStatusErrors: {},
   worktrees: {},
   voice: null,
   voiceProgress: null,
@@ -489,6 +492,9 @@ const HISTORY_PAGE = 500;
 const MAX_LOADED = 4000;
 const MAX_WINDOW = MAX_LOADED - HISTORY_PAGE;
 
+/** Tool bodies read at once. The core refuses every request past its limit per connection, so a file
+ * edited hundreds of times must not use it up. */
+const TOOL_BODY_READS = 4;
 const toolBodies = new Map<string, Promise<void>>();
 
 function patchOpen(threadId: string, patch: (thread: OpenThread) => Partial<OpenThread>) {
@@ -651,7 +657,9 @@ function handleEvent(event: ServerEvent) {
       const thread = get().open[threadId];
       if (!thread || seq <= thread.seq) return;
       if (seq !== thread.seq + 1) {
-        void actions.openThread(threadId, true);
+        // The core replays what followed its snapshot, so an open under way already covers this
+        // event. Another one would discard that answer, again for every event of a streaming reply.
+        if (!opening.has(threadId)) void actions.openThread(threadId, true).catch(() => undefined);
         return;
       }
       patchOpen(threadId, () => ({ seq }));
@@ -1961,6 +1969,12 @@ export const actions = {
     }
   },
 
+  /** Reads the first few of these collapsed calls in full. Call again with what is still collapsed
+   * as each arrives: reads already under way are shared, and the next ones take the free places. */
+  loadToolBodies(threadId: string, itemIds: string[]): Promise<unknown> {
+    return Promise.all(itemIds.slice(0, TOOL_BODY_READS).map((itemId) => actions.loadToolBody(threadId, itemId)));
+  },
+
   /** Reads one tool call in full and puts it in place of the collapsed one. */
   loadToolBody(threadId: string, itemId: string): Promise<void> {
     const key = `${threadId}\n${itemId}`;
@@ -2275,10 +2289,14 @@ export const actions = {
     const promise = client()
       .request("workspace.gitStatus", { cwd })
       .then((status) => {
-        set({ gitStatus: { ...get().gitStatus, [cwd]: status } });
+        const { [cwd]: _, ...gitStatusErrors } = get().gitStatusErrors;
+        set({ gitStatus: { ...get().gitStatus, [cwd]: status }, gitStatusErrors });
         return status;
       })
-      .catch(() => null)
+      .catch((error) => {
+        set({ gitStatusErrors: { ...get().gitStatusErrors, [cwd]: errorMessage(error) } });
+        return null;
+      })
       .finally(() => gitInflight.delete(cwd));
     gitInflight.set(cwd, promise);
     return promise;

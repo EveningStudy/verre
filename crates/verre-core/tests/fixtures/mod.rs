@@ -157,6 +157,7 @@ impl Agent for Fake {
             )],
             commands: vec![SlashCommand {
                 native: None,
+                leaves_thread: None,
                 name: "help".into(),
                 description: None,
                 input_hint: None,

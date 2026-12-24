@@ -1487,6 +1487,10 @@ mod tests {
             *self.auth.lock().unwrap()
         }
 
+        fn signing_in(&self) -> bool {
+            self.process_auth() == Some(AuthState::Required)
+        }
+
         async fn authenticate(&self, _: &str) -> Result<AuthenticateResult> {
             unreachable!()
         }
@@ -2143,6 +2147,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn release_waits_for_a_pending_sign_in() {
+        let agent = Arc::new(InventoryAgent {
+            id: "codex",
+            auth: Mutex::new(Some(AuthState::Required)),
+            initial_usage: None,
+            listing: Mutex::new(Ok(SessionPage::default())),
+        });
+        let registry = Registry::new([agent.clone() as Arc<dyn Agent>]).unwrap();
+        drop(registry.enter("codex", true).await.unwrap());
+        registry.request_release("codex");
+        registry.release_requested("codex", || false).await;
+        registry.release_idle(|_| false, Some(Duration::ZERO)).await;
+        assert_eq!(agent.process_auth(), Some(AuthState::Required));
+        *agent.auth.lock().unwrap() = Some(AuthState::Ok);
+        registry.release_idle(|_| false, Some(Duration::ZERO)).await;
+        assert_eq!(agent.process_auth(), None);
+    }
+
+    #[tokio::test]
     async fn idle_release_preserves_vendor_sign_in_until_auth_error() {
         let root = tempfile::tempdir().unwrap();
         let home = Home::open(root.path().join(".verre"), root.path().into()).unwrap();
@@ -2402,6 +2425,7 @@ mod tests {
             stale.options = fresh.options;
             stale.commands.push(verre_proto::SlashCommand {
                 native: None,
+                leaves_thread: None,
                 name: "retired".into(),
                 description: None,
                 input_hint: None,

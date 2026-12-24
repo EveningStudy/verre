@@ -233,6 +233,7 @@ export const en = {
   "composer.refreshOptions": "Refresh options",
   "composer.optionsAfterSend": "More options after the first message",
   "composer.unlistedCommand": "{command} won’t run here. The message will be sent as text to {agent}.",
+  "composer.leavesThread": "{command} starts another conversation, which this thread cannot follow. Create a new thread instead.",
   "composer.optionsFailed": "Couldn't read options · Retry",
   "composer.resendAnyway": "Send anyway",
   "composer.steer": "Send now",

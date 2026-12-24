@@ -217,6 +217,10 @@ pub struct SlashCommand {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub native: Option<bool>,
+    // Starts another conversation, which the thread cannot follow, so sending it is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub leaves_thread: Option<bool>,
     pub name: String,
     pub description: Option<String>,
     pub input_hint: Option<String>,

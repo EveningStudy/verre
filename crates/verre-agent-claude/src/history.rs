@@ -15,7 +15,7 @@ use verre_proto::{rpc::ErrorCode, ContentBlock, ThreadSource, ThreadUsage, Token
 use crate::{
     bad_request,
     context::{Context, Windows},
-    events::{injected_user, synthetic_user, timestamp, user_content, Timeline},
+    events::{injected_user, queued_message, synthetic_user, timestamp, user_content, Timeline},
     io_error,
     session::accumulate_usage,
     string,
@@ -248,12 +248,22 @@ pub(crate) fn latest_user_rows(root: &Path, id: &str) -> Result<Vec<String>> {
     let mut message = None;
     let mut any = None;
     scan(file, |line| {
-        if !has_type(line, |kind| kind == b"user") {
+        let queued = is_queued_prompt(line);
+        if !queued && !has_type(line, |kind| kind == b"user") {
             return;
         }
         let Ok(row) = serde_json::from_slice::<Value>(line) else {
             return;
         };
+        if queued {
+            let kept = row["isSidechain"] != true
+                && !string(&row, "uuid").is_some_and(|id| rewound.contains(id));
+            if let Some((id, _)) = queued_message(&row).filter(|_| kept) {
+                message = Some(id.to_owned());
+                any = Some(id.to_owned());
+            }
+            return;
+        }
         let Some(id) = string(&row, "uuid").filter(|id| {
             row["type"] == "user" && row["isSidechain"] != true && !rewound.contains(*id)
         }) else {
@@ -281,7 +291,24 @@ pub(crate) fn was_rewound(root: &Path, id: &str, target: &str) -> Result<bool> {
     let Some(path) = locate(root, id)? else {
         return Ok(false);
     };
-    Ok(rewound_rows(&path).map_err(io_error)?.contains(target))
+    let rewound = rewound_rows(&path).map_err(io_error)?;
+    let mut removed = rewound.contains(target);
+    let Some(file) = open_optional(&path)
+        .map_err(io_error)?
+        .filter(|_| !removed && !rewound.is_empty())
+    else {
+        return Ok(removed);
+    };
+    // A message that joined a running turn is stored in a row with another ID.
+    scan(file, |line| {
+        if !removed && is_queued_prompt(line) {
+            let row = serde_json::from_slice::<Value>(line).unwrap_or_default();
+            removed = queued_message(&row).is_some_and(|(id, _)| id == target)
+                && string(&row, "uuid").is_some_and(|id| rewound.contains(id));
+        }
+    })
+    .map_err(io_error)?;
+    Ok(removed)
 }
 
 fn read_sidechain_meta(path: &Path) -> io::Result<Value> {
@@ -306,8 +333,6 @@ struct HistoryTranscript {
 
 impl HistoryTranscript {
     fn read(&mut self, file: File, parent: Option<&str>) -> io::Result<()> {
-        static TASK: std::sync::LazyLock<memmem::Finder<'static>> =
-            std::sync::LazyLock::new(|| memmem::Finder::new(b"<task-notification>"));
         let mut events = Vec::new();
         let turn_at_open = self.timeline.turn.clone();
         self.timeline.turn = parent
@@ -320,8 +345,7 @@ impl HistoryTranscript {
                 }
             });
         scan(file, |line| {
-            let queued = TASK.find(line).is_some() && has_type(line, |kind| kind == b"attachment");
-            if !queued
+            if !is_queued_prompt(line)
                 && !has_type(line, |kind| {
                     matches!(kind, b"assistant" | b"user" | b"system" | b"result")
                 })
@@ -418,7 +442,7 @@ impl HistoryTranscript {
                 Some("result") if main => self.usage.context.result(&row),
                 Some("attachment") => {
                     self.timeline
-                        .queued_notification(&row, row_parent.as_deref(), &mut events);
+                        .queued_prompt(&row, row_parent.as_deref(), &mut events);
                 }
                 _ => {}
             }
@@ -788,6 +812,12 @@ fn scan(file: File, mut row: impl FnMut(&[u8])) -> io::Result<()> {
     }
 }
 
+fn is_queued_prompt(line: &[u8]) -> bool {
+    static QUEUED: std::sync::LazyLock<memmem::Finder<'static>> =
+        std::sync::LazyLock::new(|| memmem::Finder::new(b"\"queued_command\""));
+    QUEUED.find(line).is_some() && has_type(line, |kind| kind == b"attachment")
+}
+
 fn has_type(mut line: &[u8], matches: impl Fn(&[u8]) -> bool) -> bool {
     let kind = |tail: &[u8]| {
         let Some(value) = trim_start(tail).strip_prefix(b":") else {
@@ -1144,6 +1174,77 @@ mod tests {
                 "From another window"
             ]
         );
+    }
+
+    #[test]
+    fn a_message_that_joined_a_running_turn_stays_in_the_transcript() {
+        let id = "01a07c95-7d45-7983-a759-ad414c92947e";
+        let queued = |id: &str, prompt: Value, extra: Value| {
+            let mut attachment =
+                json!({"type":"queued_command","prompt":prompt,"commandMode":"prompt"});
+            attachment
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            json!({"parentUuid":"output","attachment":attachment,"type":"attachment","uuid":id})
+        };
+        let rows = [
+            user("first", None, "First"),
+            json!({"type":"assistant","uuid":"call","parentUuid":"first","message":{"content":[
+                {"type":"tool_use","id":"wait","name":"Bash","input":{"command":"sleep 5"}}]}}),
+            json!({"type":"user","uuid":"output","parentUuid":"call","message":{"content":[
+                {"type":"tool_result","tool_use_id":"wait","content":"Done"}]}}),
+            queued(
+                "peer",
+                json!("From a peer"),
+                json!({"origin":{"kind":"peer"}}),
+            ),
+            queued("meta", json!("Not typed"), json!({"isMeta":true})),
+            queued(
+                "row",
+                json!([{"type":"text","text":"Also this"}]),
+                json!({"source_uuid":"sent"}),
+            ),
+            answer("answer", "row", "Both done"),
+        ];
+        let transcript = read_rows(&rows);
+        assert_eq!(texts(&transcript), ["First", "Also this", "Both done"]);
+        let kinds: Vec<_> = transcript
+            .items
+            .iter()
+            .map(|item| (item.id.as_str(), item.turn_id.as_deref()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("first", Some("first")),
+                ("wait", Some("first")),
+                ("sent", Some("first")),
+                ("api-answer:0", Some("first")),
+                ("turn:answer", Some("answer")),
+            ]
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let write = |rows: &[Value]| {
+            let rows: Vec<_> = rows.iter().map(Value::to_string).collect();
+            fs::write(project.join(format!("{id}.jsonl")), rows.join("\n")).unwrap();
+        };
+        write(&rows);
+        assert_eq!(latest_user_rows(root.path(), id).unwrap(), ["sent"]);
+        assert!(!was_rewound(root.path(), id, "sent").unwrap());
+        let mut rows = rows.to_vec();
+        rows.push(cut("row"));
+        write(&rows);
+        assert!(was_rewound(root.path(), id, "sent").unwrap());
+        assert!(!was_rewound(root.path(), id, "first").unwrap());
+        assert_eq!(
+            latest_user_rows(root.path(), id).unwrap(),
+            ["first", "output"]
+        );
+        assert_eq!(texts(&read_rows(&rows)), ["First"]);
     }
 
     #[test]

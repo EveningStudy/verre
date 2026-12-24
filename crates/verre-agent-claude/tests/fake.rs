@@ -70,7 +70,20 @@ async fn test() {
         .await
         .unwrap();
     assert_eq!(starter.options[0].choices[0].value, "haiku");
-    assert_eq!(starter.commands[0].name, "help");
+    let offered: Vec<_> = starter
+        .commands
+        .iter()
+        .map(|command| (command.name.as_str(), command.leaves_thread.is_some()))
+        .collect();
+    assert_eq!(
+        offered,
+        [
+            ("help", false),
+            ("clear", true),
+            ("reset", true),
+            ("new", true)
+        ]
+    );
     let selected = BTreeMap::from([("model".into(), "haiku".into())]);
     let options = agent
         .options(Some(temp.path()), &selected)
@@ -470,6 +483,13 @@ async fn test() {
         .await
         .unwrap();
     assert!(agent.has_native_name(session.native_id()).await.unwrap());
+    let recorded = session.wire_log().snapshot().len();
+    for command in ["/clear", "/new release notes"] {
+        let refused = session.send(vec![text(command)]).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::BadRequest);
+        assert!(refused.message.contains("Start a new thread"));
+    }
+    assert_eq!(session.wire_log().snapshot().len(), recorded);
     session.detach().await;
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
 
@@ -594,6 +614,7 @@ async fn test() {
     }
     context_usage(temp.path()).await;
     incoming_turn(temp.path()).await;
+    background_subagent_approval(temp.path()).await;
     rollback(&agent, temp.path(), &project).await;
     verre_entrypoint_history_and_native_fast_mode().await;
     bypass_wide_removal_timeout_and_streak(temp.path()).await;
@@ -738,6 +759,81 @@ async fn bypass_wide_removal_timeout_and_streak(root: &Path) {
     }
     session.detach().await;
     disabled.shutdown().await;
+}
+
+async fn background_subagent_approval(root: &Path) {
+    let mut spec = SpawnSpec::new(env::current_exe().unwrap());
+    spec.env
+        .insert("FAKE_CLAUDE_MODE".into(), "background_subagent".into());
+    let agent = ClaudeAgent::from_spec(Some(spec), root);
+    let (sink, mut events) = unbounded_channel();
+    let session = agent
+        .start(
+            StartRequest {
+                cwd: root.into(),
+                content: vec![text("delegate")],
+                options: BTreeMap::new(),
+                gate: Default::default(),
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+
+    let mut resolutions = BTreeMap::new();
+    let mut ended = false;
+    loop {
+        match next(&mut events).await {
+            SessionEvent::Item(item) => match item.kind {
+                ItemKind::Request(request) => {
+                    resolutions.insert(request.request_id, request.resolution);
+                }
+                ItemKind::TurnEnd { .. } => ended = true,
+                _ => {}
+            },
+            SessionEvent::Status(status) if ended => {
+                assert_eq!(status, ThreadStatus::AwaitingInput);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        resolutions,
+        BTreeMap::from([
+            ("main".into(), Some(RequestResolution::Cancelled)),
+            ("subagent".into(), None),
+            ("withdrawn".into(), None),
+        ])
+    );
+
+    session
+        .respond(
+            "subagent",
+            RequestResolution::Selected {
+                option_id: "allow".into(),
+            },
+        )
+        .await
+        .unwrap();
+    loop {
+        match next(&mut events).await {
+            SessionEvent::Item(item) => {
+                if let ItemKind::Request(request) = item.kind {
+                    resolutions.insert(request.request_id, request.resolution);
+                }
+            }
+            SessionEvent::Status(ThreadStatus::Idle) => break,
+            _ => {}
+        }
+    }
+    assert_eq!(
+        resolutions["withdrawn"],
+        Some(RequestResolution::Cancelled),
+        "Claude withdraws the request it no longer needs"
+    );
+    session.detach().await;
+    agent.shutdown().await;
 }
 
 async fn incoming_turn(root: &Path) {
@@ -1327,7 +1423,10 @@ fn fake(args: &[String]) {
                                     {"value":"haiku","displayName":"Haiku","supportedEffortLevels":["low"],"defaultEffortLevel":"low"},
                                     {"value":"default","displayName":"Default","supportedEffortLevels":["low","high"],"defaultEffortLevel":"low"}
                                 ],
-                                "commands":[{"name":"help","description":"Help","argumentHint":""}],
+                                "commands":[
+                                    {"name":"help","description":"Help","argumentHint":""},
+                                    {"name":"clear","description":"Start a new session","argumentHint":"[name]","aliases":["reset","new"]}
+                                ],
                                 "claude_code_version":"test-version","current_permission_mode":initial_mode,
                                 "account":{"subscriptionType":"pro","apiProvider":"vertex"}
                             })
@@ -1522,6 +1621,22 @@ fn fake(args: &[String]) {
                     json!({"type":"result","subtype":"success","usage":{"input_tokens":900},
                     "modelUsage":{"custom":{"contextWindow":1000000,"inputTokens":900}}}),
                 );
+            }
+            "user" if mode.as_deref() == Some("background_subagent") => {
+                emit(row);
+                permission("main", "Write", json!({"file_path":"main.rs"}), json!([]));
+                for id in ["subagent", "withdrawn"] {
+                    emit(json!({"type":"control_request","request_id":id,"request":{
+                        "subtype":"can_use_tool","tool_name":"Write","tool_use_id":format!("{id}-call"),
+                        "agent_id":"background-task","input":{"file_path":"child.rs"}
+                    }}));
+                }
+                emit(json!({"type":"result","subtype":"success","uuid":"delegated"}));
+            }
+            "control_response" if mode.as_deref() == Some("background_subagent") => {
+                assert_eq!(row["response"]["request_id"], "subagent");
+                assert_eq!(row["response"]["response"]["behavior"], "allow");
+                emit(json!({"type":"control_cancel_request","request_id":"withdrawn"}));
             }
             "user" if mode.as_deref() == Some("wide_removal") => {
                 emit(row.clone());
