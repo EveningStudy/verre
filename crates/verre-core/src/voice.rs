@@ -2968,6 +2968,9 @@ mod tests {
             "uh-huh",
             "Rum",
             "唔该",
+            "Make the gap 5 mm wide.",
+            "Use mm, not inches.",
+            "间距改成 8 mm，边距 10 mm。",
         ] {
             assert_eq!(remove_fillers(unchanged), unchanged);
         }
