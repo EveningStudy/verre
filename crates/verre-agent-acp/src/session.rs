@@ -1189,7 +1189,8 @@ impl State {
     }
 
     fn start_autonomous_turn(&mut self) {
-        if self.turn.is_some() || self.replay.is_some() || self.closed {
+        // Without a sink the session is still loading, and its updates are replayed history.
+        if self.turn.is_some() || self.replay.is_some() || self.closed || self.sink.is_none() {
             return;
         }
         self.turn = Some(Turn {
