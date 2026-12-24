@@ -233,6 +233,12 @@ fn fake(scenario: &str) {
                         .unwrap()
                         .remove("resume");
                 }
+                if scenario == "load-only" {
+                    result["agentCapabilities"]["sessionCapabilities"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("resume");
+                }
                 if scenario == "antigravity-fork" {
                     result["agentInfo"] =
                         json!({"name": "Antigravity ACP Server", "version": "1.5.32"});
@@ -417,6 +423,15 @@ fn fake(scenario: &str) {
                                 json!({"sessionUpdate":"fixture_future_update","content":{"text":"excluded from diagnostics"}}),
                             );
                         }
+                    } else if scenario == "load-only" {
+                        chunk(&params["sessionId"], "user_message_chunk", "old prompt");
+                        update(
+                            &params["sessionId"],
+                            json!({"sessionUpdate":"tool_call","toolCallId":"unfinished","title":"Run","status":"in_progress"}),
+                        );
+                        chunk(&params["sessionId"], "agent_message_chunk", "old answer");
+                        output(json!({"id":id,"result":{"configOptions":config}}));
+                        continue;
                     } else if scenario == "antigravity-fork" {
                         chunk(&params["sessionId"], "user_message_chunk", "first prompt");
                         update(
@@ -548,7 +563,11 @@ fn fake(scenario: &str) {
                             json!({"sessionUpdate":"config_option_update","configOptions":config}),
                         );
                     }
-                    "hi" if matches!(scenario, "dynamic-options" | "degraded-then-ready") => {
+                    "hi" if matches!(
+                        scenario,
+                        "dynamic-options" | "degraded-then-ready" | "load-only"
+                    ) =>
+                    {
                         chunk(session, "agent_message_chunk", "ok");
                     }
                     "turbo-auto" if scenario == "antigravity-turbo" => {
@@ -1700,6 +1719,33 @@ async fn acp_per_turn_fork() {
 
 /// A preset's quota command stays off the blocking `info()` path, reports limits through
 /// `rate_limits()` and again after each turn; an agent without one reports none.
+async fn replay_while_resuming_starts_no_turn() {
+    let agent = agent("load-only");
+    let (sink, mut events) = mpsc::unbounded_channel();
+    let session = agent.attach("stored", None, sink).await.unwrap();
+    session.send(vec![text("hi")]).await.unwrap();
+    let (reason, seen) = until_end(&mut events).await;
+    assert_eq!(reason, StopReason::EndTurn);
+    let messages: Vec<_> = seen
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::Item(item) => match &item.kind {
+                ItemKind::UserMessage { content } => Some(content.clone()),
+                ItemKind::AgentMessage {
+                    text: reply,
+                    streaming: false,
+                } => Some(vec![text(reply)]),
+                ItemKind::AgentMessage { .. } => None,
+                other => panic!("unexpected item {other:?}"),
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(messages, [[text("hi")], [text("ok")]]);
+    session.detach().await;
+    agent.shutdown().await;
+}
+
 async fn native_quota_command() {
     let mut spec = SpawnSpec::new(env::current_exe().unwrap());
     spec.args = vec!["--agent".into(), "dynamic-options".into()];
@@ -1766,6 +1812,7 @@ async fn suites() {
     antigravity_turbo_mode().await;
     degraded_prepared_session_is_not_reused().await;
     acp_per_turn_fork().await;
+    replay_while_resuming_starts_no_turn().await;
     native_quota_command().await;
     a_session_the_agent_cannot_find_becomes_read_only().await;
     let silent = agent("cancel-timeout");
