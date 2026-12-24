@@ -149,6 +149,8 @@ impl Drop for AbortOnDrop {
 }
 
 struct Permission {
+    /// Asked by a subagent, which can outlive the turn that started it.
+    from_subagent: bool,
     request: InteractionRequest,
     input: Value,
     suggestions: Vec<Value>,
@@ -718,7 +720,7 @@ impl ClaudeSession {
             let mut state = session.state.lock().unwrap();
             let mut events = Vec::new();
             state.timeline.finish_streams(&mut events);
-            state.cancel_permissions(&mut events);
+            state.cancel_permissions(&mut events, |_| true);
             drop(state);
             for event in events {
                 session.emit(event);
@@ -1555,6 +1557,7 @@ impl State {
         self.permissions.insert(
             id.into(),
             Permission {
+                from_subagent: string(source, "agent_id").is_some(),
                 request,
                 input,
                 suggestions,
@@ -1574,8 +1577,15 @@ impl State {
         }
     }
 
-    fn cancel_permissions(&mut self, events: &mut Vec<SessionEvent>) {
-        for (_, permission) in self.permissions.drain() {
+    fn cancel_permissions(
+        &mut self,
+        events: &mut Vec<SessionEvent>,
+        ended: impl Fn(&Permission) -> bool,
+    ) {
+        for (_, permission) in self
+            .permissions
+            .extract_if(|_, permission| ended(permission))
+        {
             events.push(resolved(permission, RequestResolution::Cancelled));
         }
     }
@@ -1598,7 +1608,8 @@ impl State {
             }
         }
         self.timeline.finish_streams(events);
-        self.cancel_permissions(events);
+        // Claude withdraws a subagent's request itself with `control_cancel_request`.
+        self.cancel_permissions(events, |permission| !permission.from_subagent);
         let error = row["is_error"] == true
             || string(row, "subtype").is_some_and(|kind| kind.starts_with("error"));
         let shown_error = self.timeline.take_api_error();
@@ -2111,7 +2122,7 @@ mod tests {
         state.prompts.push_back(None);
         state.permission("request", &json!({"tool_name":"Read"}), &mut events);
         assert_eq!(state.status(), ThreadStatus::AwaitingInput);
-        state.cancel_permissions(&mut events);
+        state.cancel_permissions(&mut events, |_| true);
         assert_eq!(state.status(), ThreadStatus::Running);
         state.prompts.push_back(Some("next".into()));
         state.match_prompt(&json!({"isSidechain":true, "user_message_uuid":"next"}));

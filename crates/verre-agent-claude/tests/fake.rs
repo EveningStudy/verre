@@ -594,6 +594,7 @@ async fn test() {
     }
     context_usage(temp.path()).await;
     incoming_turn(temp.path()).await;
+    background_subagent_approval(temp.path()).await;
     rollback(&agent, temp.path(), &project).await;
     verre_entrypoint_history_and_native_fast_mode().await;
     bypass_wide_removal_timeout_and_streak(temp.path()).await;
@@ -738,6 +739,81 @@ async fn bypass_wide_removal_timeout_and_streak(root: &Path) {
     }
     session.detach().await;
     disabled.shutdown().await;
+}
+
+async fn background_subagent_approval(root: &Path) {
+    let mut spec = SpawnSpec::new(env::current_exe().unwrap());
+    spec.env
+        .insert("FAKE_CLAUDE_MODE".into(), "background_subagent".into());
+    let agent = ClaudeAgent::from_spec(Some(spec), root);
+    let (sink, mut events) = unbounded_channel();
+    let session = agent
+        .start(
+            StartRequest {
+                cwd: root.into(),
+                content: vec![text("delegate")],
+                options: BTreeMap::new(),
+                gate: Default::default(),
+            },
+            sink,
+        )
+        .await
+        .unwrap();
+
+    let mut resolutions = BTreeMap::new();
+    let mut ended = false;
+    loop {
+        match next(&mut events).await {
+            SessionEvent::Item(item) => match item.kind {
+                ItemKind::Request(request) => {
+                    resolutions.insert(request.request_id, request.resolution);
+                }
+                ItemKind::TurnEnd { .. } => ended = true,
+                _ => {}
+            },
+            SessionEvent::Status(status) if ended => {
+                assert_eq!(status, ThreadStatus::AwaitingInput);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        resolutions,
+        BTreeMap::from([
+            ("main".into(), Some(RequestResolution::Cancelled)),
+            ("subagent".into(), None),
+            ("withdrawn".into(), None),
+        ])
+    );
+
+    session
+        .respond(
+            "subagent",
+            RequestResolution::Selected {
+                option_id: "allow".into(),
+            },
+        )
+        .await
+        .unwrap();
+    loop {
+        match next(&mut events).await {
+            SessionEvent::Item(item) => {
+                if let ItemKind::Request(request) = item.kind {
+                    resolutions.insert(request.request_id, request.resolution);
+                }
+            }
+            SessionEvent::Status(ThreadStatus::Idle) => break,
+            _ => {}
+        }
+    }
+    assert_eq!(
+        resolutions["withdrawn"],
+        Some(RequestResolution::Cancelled),
+        "Claude withdraws the request it no longer needs"
+    );
+    session.detach().await;
+    agent.shutdown().await;
 }
 
 async fn incoming_turn(root: &Path) {
@@ -1522,6 +1598,22 @@ fn fake(args: &[String]) {
                     json!({"type":"result","subtype":"success","usage":{"input_tokens":900},
                     "modelUsage":{"custom":{"contextWindow":1000000,"inputTokens":900}}}),
                 );
+            }
+            "user" if mode.as_deref() == Some("background_subagent") => {
+                emit(row);
+                permission("main", "Write", json!({"file_path":"main.rs"}), json!([]));
+                for id in ["subagent", "withdrawn"] {
+                    emit(json!({"type":"control_request","request_id":id,"request":{
+                        "subtype":"can_use_tool","tool_name":"Write","tool_use_id":format!("{id}-call"),
+                        "agent_id":"background-task","input":{"file_path":"child.rs"}
+                    }}));
+                }
+                emit(json!({"type":"result","subtype":"success","uuid":"delegated"}));
+            }
+            "control_response" if mode.as_deref() == Some("background_subagent") => {
+                assert_eq!(row["response"]["request_id"], "subagent");
+                assert_eq!(row["response"]["response"]["behavior"], "allow");
+                emit(json!({"type":"control_cancel_request","request_id":"withdrawn"}));
             }
             "user" if mode.as_deref() == Some("wide_removal") => {
                 emit(row.clone());
