@@ -97,7 +97,7 @@ jobs:
             build-essential curl wget file libssl-dev \
             libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
             libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
-            patchelf xvfb xauth x11-utils libglib2.0-bin libx11-dev
+            patchelf xvfb xauth dbus-daemon x11-utils libglib2.0-bin libx11-dev
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -257,7 +257,8 @@ jobs:
         timeout-minutes: 2
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: xvfb-run -a node .github/scripts/smoke-appimage.mjs "$TARGET_RELEASE_DIR"/bundle/appimage/*.AppImage
+        # The runner's own message bus never answers for the desktop portal, which holds the window back for 30 seconds.
+        run: xvfb-run -a dbus-run-session -- node .github/scripts/smoke-appimage.mjs "$TARGET_RELEASE_DIR"/bundle/appimage/*.AppImage
 
       - name: Verify macOS bundle signature and microphone configuration
         if: runner.os == 'macOS'
