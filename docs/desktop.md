@@ -167,6 +167,33 @@ and every package job pass, then leaves the release as a draft for publication.
 Before publishing, fill in the draft's **What's changed** section: Settings →
 About shows it, without the download table, when the update is offered.
 
+### macOS signature
+
+macOS remembers a permission, such as access to **Documents** or the
+microphone, for the signature it was given to. An ad hoc signature is different
+in every build, so each update asks again. A signature from one fixed
+certificate keeps the permissions, even if the certificate is self-signed.
+
+The workflow uses the first of these it finds in the repository secrets:
+
+1. `APPLE_CERTIFICATE` and `APPLE_SIGNING_IDENTITY`: a Developer ID, which can
+   also be notarized so that Gatekeeper opens a downloaded copy.
+2. `MACOS_SELF_SIGNED_CERTIFICATE` (a base64-encoded `.p12`) and
+   `MACOS_SELF_SIGNED_CERTIFICATE_PASSWORD`: Gatekeeper still blocks the first
+   start of a downloaded copy.
+3. Neither: an ad hoc signature, with a warning in the workflow run.
+
+Changing from one to another, or replacing the self-signed certificate, makes
+macOS ask everyone once more, so make it long-lived and keep a backup:
+
+```sh
+openssl req -x509 -newkey rsa:2048 -sha256 -days 10950 -keyout key.pem -out cert.pem \
+  -subj "/CN=Verre self-signed" -addext "basicConstraints=critical,CA:false" \
+  -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
+openssl pkcs12 -export -inkey key.pem -in cert.pem -out verre.p12 \
+  -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1
+```
+
 ## Icons
 
 Two SVG sources preserve platform-native proportions:

@@ -122,12 +122,14 @@ jobs:
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          MACOS_SELF_SIGNED_CERTIFICATE: ${{ secrets.MACOS_SELF_SIGNED_CERTIFICATE }}
           WINDOWS_CODESIGN_PFX: ${{ secrets.WINDOWS_CODESIGN_PFX }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           VERRE_UPDATER_PUBKEY: ${{ secrets.VERRE_UPDATER_PUBKEY }}
         run: |
           {
             echo "apple=$(if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then echo true; else echo false; fi)"
+            echo "macos_self_signed=$(if [ -n "$MACOS_SELF_SIGNED_CERTIFICATE" ]; then echo true; else echo false; fi)"
             echo "windows=$(if [ -n "$WINDOWS_CODESIGN_PFX" ]; then echo true; else echo false; fi)"
             echo "updater=$(if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && [ -n "$VERRE_UPDATER_PUBKEY" ]; then echo true; else echo false; fi)"
           } >> "$GITHUB_OUTPUT"
@@ -158,6 +160,34 @@ jobs:
           if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
             echo "VERRE_VERIFY_NOTARIZATION=true" >> "$GITHUB_ENV"
           fi
+
+      - name: Configure self-signed macOS signing (optional)
+        # Without a Developer ID, one fixed certificate lets macOS keep the user's permissions across updates.
+        # See docs/desktop.md. Tauri imports only Apple-issued certificates, so this step does it.
+        if: runner.os == 'macOS' && steps.signing.outputs.apple != 'true' && steps.signing.outputs.macos_self_signed == 'true'
+        shell: bash
+        env:
+          MACOS_SELF_SIGNED_CERTIFICATE: ${{ secrets.MACOS_SELF_SIGNED_CERTIFICATE }}
+          MACOS_SELF_SIGNED_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_SELF_SIGNED_CERTIFICATE_PASSWORD }}
+        run: |
+          p12="$RUNNER_TEMP/verre-macos-signing.p12"
+          keychain="$RUNNER_TEMP/verre-macos-signing.keychain-db"
+          password=$(uuidgen)
+          trap 'rm -f "$p12"' EXIT
+          base64 --decode <<< "$MACOS_SELF_SIGNED_CERTIFICATE" > "$p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$p12" -k "$keychain" -P "$MACOS_SELF_SIGNED_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          # codesign finds an untrusted certificate only through the search list.
+          security list-keychains -d user | xargs security list-keychains -d user -s "$keychain"
+          fingerprint=$(security find-certificate -a -Z "$keychain" | awk '/^SHA-1 hash:/ { print $3 }')
+          [[ "$fingerprint" =~ ^[0-9A-F]{40}$ ]] || { echo "Expected one signing certificate" >&2; exit 1; }
+          config="$RUNNER_TEMP/verre-macos-signing.json"
+          printf '{"bundle":{"macOS":{"signingIdentity":"%s"}}}' "$fingerprint" > "$config"
+          echo "VERRE_MACOS_SIGNING_CONFIG=$config" >> "$GITHUB_ENV"
+          echo "VERRE_MACOS_SIGNING_FINGERPRINT=$fingerprint" >> "$GITHUB_ENV"
 
       - name: Configure Windows signing (optional)
         if: runner.os == 'Windows' && steps.signing.outputs.windows == 'true'
@@ -217,6 +247,7 @@ jobs:
           if ($env:RUST_TARGET) { $tauriArgs += @("--target", $env:RUST_TARGET) }
           if ($env:RUNNER_OS -eq "Windows") { $tauriArgs += @("--bundles", "nsis") }
           if ($env:VERRE_WINDOWS_SIGNING_CONFIG) { $tauriArgs += @("--config", $env:VERRE_WINDOWS_SIGNING_CONFIG) }
+          if ($env:VERRE_MACOS_SIGNING_CONFIG) { $tauriArgs += @("--config", $env:VERRE_MACOS_SIGNING_CONFIG) }
           if ($env:VERRE_UPDATER_CONFIG) { $tauriArgs += @("--config", $env:VERRE_UPDATER_CONFIG) }
           pnpm dlx @tauri-apps/cli@2.12.6 @tauriArgs
 
@@ -243,6 +274,10 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "$RUNNER_TEMP/verre-entitlements.plist")" = true
           if [ "$DISTRIBUTION_SIGNED" = true ]; then
             codesign --verify --strict "$bundles"/dmg/*.dmg
+          elif [ -n "${VERRE_MACOS_SIGNING_FINGERPRINT:-}" ]; then
+            codesign -d -r- "$app" 2>&1 | grep -iF "certificate leaf = H\"$VERRE_MACOS_SIGNING_FINGERPRINT\""
+          else
+            echo "::warning::Verre.app is signed ad hoc, so macOS will ask users for its permissions again after this update"
           fi
           if [ "${VERRE_VERIFY_NOTARIZATION:-false}" = true ]; then
             xcrun stapler validate "$app"
