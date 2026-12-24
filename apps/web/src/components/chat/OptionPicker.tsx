@@ -16,7 +16,7 @@ import {
   PopoverPopup,
   PopoverTrigger,
 } from "../ui/overlay";
-import { type Choice, prepare } from "./optionChoices";
+import { type Choice, optionText, prepare } from "./optionChoices";
 
 const categoryIcons = {
   model: CpuIcon,
@@ -60,6 +60,7 @@ export function OptionPicker({
   defaultValue,
   disabled,
   iconOnly,
+  fullWidth,
 }: {
   option: ConfigOption;
   onChange: (value: string) => void;
@@ -67,9 +68,12 @@ export function OptionPicker({
   disabled?: boolean;
   /** A narrow composer shows the setting by its icon; the name and value stay in the tooltip. */
   iconOnly?: boolean;
+  /** In a list of settings the value may take the whole row. */
+  fullWidth?: boolean;
 }) {
   const t = useT();
-  const choices = useMemo(() => prepare(option), [option]);
+  const choices = useMemo(() => prepare(option, t), [option, t]);
+  const name = optionText(t, option.name);
   const [menuOpen, setMenuOpen] = useState(false);
   const groupRef = useRef<HTMLDivElement>(null);
   useCurrentInView(menuOpen, () => groupRef.current?.parentElement);
@@ -77,39 +81,41 @@ export function OptionPicker({
   const danger = !!current?.danger;
   const emphasized = !danger && option.category === "mode" && Boolean(defaultValue && option.currentValue !== defaultValue);
   const Icon = danger ? ShieldOffIcon : categoryIcons[option.category];
-  const label = current?.label || option.name;
-  const description = current?.description ?? option.description;
-  const tooltip = description ? `${option.name}: ${label} — ${description}` : `${option.name}: ${label}`;
+  const label = current?.label || name;
+  const description = current?.description ?? (option.description && optionText(t, option.description));
+  const tooltip = description ? `${name}: ${label} — ${description}` : `${name}: ${label}`;
   const triggerClass = cn(
     composerControlClass,
     iconOnly
       ? "px-1.5"
-      : option.category === "model"
-        ? "min-w-0 shrink min-w-[5.5rem] max-w-[13rem]"
-        : option.category === "thought_level"
-          ? "min-w-0 shrink max-w-[7.5rem]"
-          : "min-w-0 shrink max-w-[10rem] @min-[44rem]:max-w-[12rem] @max-[32rem]:px-1.5",
+      : fullWidth
+        ? "min-w-0 max-w-full shrink"
+        : option.category === "model"
+          ? "min-w-0 shrink min-w-[5.5rem] max-w-[13rem]"
+          : option.category === "thought_level"
+            ? "min-w-0 shrink max-w-[7.5rem]"
+            : "min-w-0 shrink max-w-[10rem] @min-[44rem]:max-w-[12rem] @max-[32rem]:px-1.5",
     danger && "text-foreground [&_svg:not([class*='text-'])]:text-warning-foreground",
     emphasized && "text-foreground [&_svg:not([class*='text-'])]:text-foreground/80",
   );
   const trigger = (
     <>
       {option.category !== "model" || danger || iconOnly ? <Icon /> : null}
-      {iconOnly ? null : <span className={cn("min-w-0 max-w-44 truncate", !current && "text-muted-foreground")}>{label}</span>}
+      {iconOnly ? null : <span className={cn("min-w-0 truncate", !fullWidth && "max-w-44", !current && "text-muted-foreground")}>{label}</span>}
       <ChevronDownIcon className="-me-1 size-3 shrink-0 opacity-70" />
     </>
   );
   if (choices.length > SEARCHABLE_AFTER)
-    return <SearchablePicker option={option} choices={choices} onChange={onChange} disabled={disabled} trigger={trigger} triggerClass={triggerClass} tooltip={tooltip} />;
+    return <SearchablePicker option={option} name={name} choices={choices} onChange={onChange} disabled={disabled} trigger={trigger} triggerClass={triggerClass} tooltip={tooltip} />;
   const safeDefault = defaultValue ?? choices.find((choice) => !choice.danger)?.value;
   const resettable = danger && !!safeDefault && safeDefault !== option.currentValue && choices.some((choice) => choice.value === safeDefault);
   return (
     <Menu open={menuOpen} onOpenChange={setMenuOpen}>
-      <MenuTrigger disabled={disabled} className={triggerClass} aria-label={option.name} title={tooltip}>
+      <MenuTrigger disabled={disabled} className={triggerClass} aria-label={name} title={tooltip}>
         {trigger}
       </MenuTrigger>
       <MenuPopup side="top" align="start" className="w-max min-w-[min(16rem,calc(100vw-2rem))] max-w-[min(20rem,calc(100vw-2rem))]">
-        <MenuGroupLabel>{option.name}</MenuGroupLabel>
+        <MenuGroupLabel>{name}</MenuGroupLabel>
         <MenuRadioGroup ref={groupRef} value={option.currentValue} onValueChange={(value) => onChange(String(value))}>
           {sections(choices).map(([section, list], index) => (
             <div key={section || index}>
@@ -163,6 +169,7 @@ function useCurrentInView(open: boolean, scroller: () => HTMLElement | null | un
 
 function SearchablePicker({
   option,
+  name,
   choices,
   onChange,
   disabled,
@@ -171,6 +178,7 @@ function SearchablePicker({
   tooltip,
 }: {
   option: ConfigOption;
+  name: string;
   choices: Choice[];
   onChange: (value: string) => void;
   disabled?: boolean;
@@ -187,7 +195,7 @@ function SearchablePicker({
   useCurrentInView(open, () => listRef.current);
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   const filtered = choices.filter((choice) => {
-    const haystack = `${choice.label} ${choice.value} ${choice.section}`.toLowerCase();
+    const haystack = `${choice.label} ${choice.name} ${choice.value} ${choice.section}`.toLowerCase();
     return terms.every((term) => haystack.includes(term));
   });
   const grouped = sections(filtered);
@@ -209,7 +217,7 @@ function SearchablePicker({
         }
       }}
     >
-      <PopoverTrigger disabled={disabled} className={triggerClass} aria-label={option.name} title={tooltip}>
+      <PopoverTrigger disabled={disabled} className={triggerClass} aria-label={name} title={tooltip}>
         {trigger}
       </PopoverTrigger>
       <PopoverPopup side="top" align="start" className="w-80 max-w-[calc(100vw-2rem)]" initialFocus={inputRef}>
@@ -218,7 +226,7 @@ function SearchablePicker({
           <input
             ref={inputRef}
             value={query}
-            placeholder={`${option.name}…`}
+            placeholder={`${name}…`}
             aria-label={t("sidebar.search")}
             onChange={(event) => {
               setQuery(event.target.value);
@@ -240,7 +248,7 @@ function SearchablePicker({
             className="h-9 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-placeholder"
           />
         </div>
-        <div ref={listRef} role="listbox" aria-label={option.name} className="max-h-[min(22rem,var(--available-height))] overflow-y-auto p-1">
+        <div ref={listRef} role="listbox" aria-label={name} className="max-h-[min(22rem,var(--available-height))] overflow-y-auto p-1">
           {filtered.length === 0 ? <div className="px-2 py-1.5 text-sm text-muted-foreground">{t("palette.empty")}</div> : null}
           {grouped.map(([section, list]) => (
             <div key={section}>

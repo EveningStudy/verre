@@ -125,6 +125,7 @@ const shots = [
   ["phone-composer", `/t/${LONG}?theme=light&lang=zh`, phone],
   ["phone-composer-narrow", `/t/${LONG}?theme=dark`, { width: 320, height: 700, scale: 2, mobile: true }],
   ["phone-composer-overflow", `/t/${LONG}?theme=light&lang=zh`, phone, [{ type: "click", selector: 'button[aria-label="更多选项"]' }, { type: "wait", ms: 400 }]],
+  ["phone-composer-overflow-narrow", `/t/${MAIN}?theme=dark`, { width: 320, height: 700, scale: 2, mobile: true }, [{ type: "click", selector: 'button[aria-label="More options"]' }, { type: "wait", ms: 400 }]],
   ["phone-composer-remote", `/t/${QUESTION}?theme=light&remote=1`, phone],
   ["phone-notifications-remote", `/settings/notifications?theme=light&remote=1&lang=zh`, { ...phone, height: 1300 }],
   ["phone-settings", `/settings/remote?theme=dark&pairing=1`, phone],

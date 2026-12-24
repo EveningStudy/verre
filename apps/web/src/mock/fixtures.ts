@@ -128,11 +128,16 @@ export const agentOptions: Record<string, { options: ConfigOption[]; commands: S
       },
       {
         id: "reasoning_effort",
-        name: "Reasoning",
+        name: "Reasoning effort",
         description: null,
         category: "thought_level",
         currentValue: "medium",
-        choices: [choice("low", "Low"), choice("medium", "Medium"), choice("high", "High"), choice("xhigh", "Extra high")],
+        choices: [
+          choice("low", "low", "Fast responses with lighter reasoning"),
+          choice("medium", "medium", "Balances speed and reasoning depth for everyday tasks"),
+          choice("high", "high", "Greater reasoning depth for complex problems"),
+          choice("xhigh", "xhigh", "Extra high reasoning depth for complex problems"),
+        ],
       },
       {
         id: "permissions",

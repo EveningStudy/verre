@@ -702,8 +702,8 @@ export const TurnEnd = memo(function TurnEnd({
       : null;
   const { model, effort, thinkingMs } = item.run ?? {};
   const setup = [
-    model && recordedLabel(options?.find((option) => option.category === "model"), model),
-    effort && recordedLabel(options?.find((option) => option.category === "thought_level"), effort),
+    model && recordedLabel(options?.find((option) => option.category === "model"), model, t),
+    effort && recordedLabel(options?.find((option) => option.category === "thought_level"), effort, t),
   ].filter(Boolean).join(" · ");
   const started = turn?.startedAt != null ? t("item.turnStarted", { time: startTime(turn.startedAt, htmlLangTag(lang)) }) : null;
   const details = [

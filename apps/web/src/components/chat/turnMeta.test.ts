@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ConfigOption, Item } from "~/api/types";
 import { startTime } from "~/lib/format";
-import { recordedLabel } from "./optionChoices";
+import type { Translate } from "~/i18n";
+import { en } from "~/i18n/en";
+import { zh } from "~/i18n/zh";
+import { isDangerChoice, optionText, prepare, recordedLabel } from "./optionChoices";
 import { turnMeta } from "./turnMeta";
 
 let ordinal = 0;
@@ -40,12 +43,39 @@ describe("recordedLabel", () => {
     choices: [{ value, name, description: null, group: null, danger: false }],
   });
 
+  const inEnglish: Translate = (key) => en[key];
+  const inChinese: Translate = (key) => zh[key];
+
   it("prefers the agent's name and otherwise reads the recorded value", () => {
-    expect(recordedLabel(option("model", "GPT-6.3 Astra", "gpt-6.3-astra"), "gpt-6.3-astra")).toBe("GPT-6.3 Astra");
-    expect(recordedLabel(undefined, "gpt-6.3-astra")).toBe("gpt-6.3-astra");
-    expect(recordedLabel(option("model", "Default", "default"), "claude-opus-5-6")).toBe("Opus 5.6");
-    expect(recordedLabel(undefined, "claude-haiku-4-5-20251001")).toBe("Haiku 4.5");
-    expect(recordedLabel(option("thought_level", "low", "low"), "xhigh")).toBe("Xhigh");
+    expect(recordedLabel(option("model", "GPT-6.3 Astra", "gpt-6.3-astra"), "gpt-6.3-astra", inEnglish)).toBe("GPT-6.3 Astra");
+    expect(recordedLabel(undefined, "gpt-6.3-astra", inEnglish)).toBe("gpt-6.3-astra");
+    expect(recordedLabel(option("model", "Default", "default"), "claude-opus-5-6", inEnglish)).toBe("Opus 5.6");
+    expect(recordedLabel(undefined, "claude-haiku-4-5-20251001", inEnglish)).toBe("Haiku 4.5");
+    expect(recordedLabel(option("thought_level", "low", "low"), "xhigh", inEnglish)).toBe("Xhigh");
+    expect(recordedLabel(undefined, "xhigh", inChinese)).toBe("超高");
+  });
+
+  it("translates common wording and leaves an agent's own as it is", () => {
+    const label = (category: ConfigOption["category"], name: string, value: string, t = inChinese) => prepare(option(category, name, value), t)[0]!.label;
+    expect(label("mode", "bypassPermissions", "bypassPermissions")).toBe("跳过权限检查");
+    expect(label("mode", "Bypass Permissions", "bypass")).toBe("跳过权限检查");
+    expect(label("mode", "Bypass Permissions", "bypass", inEnglish)).toBe("Bypass Permissions");
+    expect(label("mode", "dontAsk", "dontAsk", inEnglish)).toBe("Don't ask");
+    expect(label("mode", "Quick Spec", "quick-spec")).toBe("Quick Spec");
+    expect(label("model", "Auto", "auto")).toBe("Auto");
+    expect(optionText(inChinese, "Sandbox profile")).toBe("沙箱权限");
+    expect(optionText(inChinese, "A setting of its own")).toBe("A setting of its own");
+  });
+
+  it("still flags a translated choice that relaxes safeguards", () => {
+    const access = option("mode", "Full access", ":danger-full-access");
+    expect(isDangerChoice(access, access.choices[0]!)).toBe(true);
+    expect(prepare(access, inChinese)[0]).toMatchObject({ label: "完全访问", danger: true });
+  });
+
+  it("knows each English wording once", () => {
+    const words = Object.entries(en).filter(([key]) => key.startsWith("option.")).map(([, text]) => text.toLowerCase());
+    expect(new Set(words).size).toBe(words.length);
   });
 });
 
