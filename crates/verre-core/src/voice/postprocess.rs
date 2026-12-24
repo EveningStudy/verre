@@ -694,32 +694,61 @@ fn parse_zh_small_int(slice: &[char]) -> Option<u32> {
         }
         return Some(val);
     }
+    // Anything but one digit before each smaller unit is an approximation such as 三四十.
     let mut total = 0u32;
-    let mut current = 0u32;
+    let mut digit = None;
+    let mut unit = 10_000;
+    let mut after_zero = false;
     for &c in slice {
-        if let Some(d) = zh_digit(c) {
-            current = d.to_digit(10)?;
-        } else if c == '十' {
-            total += if current == 0 { 10 } else { current * 10 };
-            current = 0;
-        } else if c == '百' {
-            if current == 0 {
+        if c == '零' || c == '〇' {
+            if digit.is_some() || total == 0 {
                 return None;
             }
-            total += current * 100;
-            current = 0;
-        } else if c == '千' {
-            if current == 0 {
+            after_zero = true;
+        } else if let Some(d) = zh_digit(c) {
+            if digit.is_some() {
                 return None;
             }
-            total += current * 1000;
-            current = 0;
+            digit = Some(d.to_digit(10)?);
         } else {
-            return None;
+            let next = match c {
+                '十' => 10,
+                '百' => 100,
+                '千' => 1000,
+                _ => return None,
+            };
+            let count = match digit.take() {
+                Some(count) => count,
+                None if next == 10 && total == 0 => 1,
+                None => return None,
+            };
+            if next >= unit {
+                return None;
+            }
+            total += count * next;
+            unit = next;
+            after_zero = false;
         }
     }
-    total += current;
-    (total > 0 && total <= 9999).then_some(total)
+    if let Some(digit) = digit {
+        // 三千五 is 3500, while 三千零五 is 3005.
+        total += digit * if after_zero { 1 } else { unit / 10 };
+    }
+    (total > 0).then_some(total)
+}
+
+/// Reads a spoken amount. Two bare digits are more often a range (两三秒) than a number read digit
+/// by digit, so they are left as spoken.
+fn parse_zh_amount(slice: &[char]) -> Option<u32> {
+    let range = slice.len() == 2
+        && slice
+            .iter()
+            .all(|&c| zh_digit(c).is_some_and(|digit| digit != '0'));
+    if range {
+        None
+    } else {
+        parse_zh_small_int(slice)
+    }
 }
 
 fn is_zh_num_char(c: char) -> bool {
@@ -925,7 +954,7 @@ fn normalize_spoken_versions_and_units(text: &str) -> String {
                 int_end += 1;
             }
             if int_end > num_start {
-                if let Some(int_val) = parse_zh_small_int(&chars[num_start..int_end]) {
+                if let Some(int_val) = parse_zh_amount(&chars[num_start..int_end]) {
                     if chars.get(int_end) == Some(&'点')
                         && chars
                             .get(int_end + 1)
@@ -990,6 +1019,16 @@ fn normalize_spoken_versions_and_units(text: &str) -> String {
             while int_end < chars.len() && is_zh_num_char(chars[int_end]) {
                 int_end += 1;
             }
+            // Only part of a larger or vaguer amount, as in 两万五千 or 几十.
+            let partial = i > 0
+                && (matches!(chars[i - 1], '万' | '亿')
+                    || (matches!(chars[i - 1], '几' | '数')
+                        && matches!(chars[i], '十' | '百' | '千')));
+            let spoken = if partial {
+                None
+            } else {
+                parse_zh_amount(&chars[i..int_end])
+            };
             // Spoken Chinese decimal like `一点七B`, `一点五秒`, `十二点五GB`, `二百九十九点九九元`
             if int_end > i
                 && int_end < chars.len()
@@ -1012,7 +1051,7 @@ fn normalize_spoken_versions_and_units(text: &str) -> String {
                 } else {
                     frac_end
                 };
-                if let Some(int_val) = parse_zh_small_int(&chars[i..int_end]) {
+                if let Some(int_val) = spoken {
                     if let Some((ulen, unit, space, _)) =
                         match_unit(&chars, unit_start, Some(int_val), true)
                     {
@@ -1036,7 +1075,7 @@ fn normalize_spoken_versions_and_units(text: &str) -> String {
                 } else {
                     int_end
                 };
-                if let Some(int_val) = parse_zh_small_int(&chars[i..int_end]) {
+                if let Some(int_val) = spoken {
                     if let Some((ulen, unit, space, allow_int)) =
                         match_unit(&chars, unit_start, Some(int_val), false)
                     {
@@ -1051,6 +1090,12 @@ fn normalize_spoken_versions_and_units(text: &str) -> String {
                         }
                     }
                 }
+            }
+
+            if int_end > i {
+                out.extend(&chars[i..int_end]);
+                i = int_end;
+                continue;
             }
 
             // ASCII digits + unit casing/spacing (`12gb` -> `12 GB`, `1.7b` -> `1.7B`, `50元` -> `50 元`, `1.5秒` -> `1.5 秒`)
@@ -1683,6 +1728,41 @@ mod tests {
             normalize_tech_text("设置 200ms，使用 github", false),
             "设置 200ms，使用 github"
         );
+    }
+
+    #[test]
+    fn spoken_numbers_keep_their_value() {
+        for (spoken, written) in [
+            ("一共三千五块钱", "一共 3500 块钱"),
+            ("设成一百五毫秒", "设成 150 ms"),
+            ("一百零五毫秒", "105 ms"),
+            ("两千零五元", "2005 元"),
+            ("一千零五十元", "1050 元"),
+            ("二十五秒", "25 秒"),
+            ("二五六GB", "256 GB"),
+            ("二百九十九点九九元", "299.99 元"),
+            ("百分之一百二十", "120%"),
+        ] {
+            assert_eq!(normalize_tech_text(spoken, true), written);
+        }
+        for spoken in [
+            "等两三秒",
+            "再等一两分钟",
+            "大概三四十秒",
+            "十五六秒",
+            "两三百毫秒",
+            "三五分钟",
+            "等几十秒",
+            "差几十兆",
+            "数百毫秒",
+            "百八十块钱",
+            "两万五千元",
+            "一万零五十元",
+            "两三万元",
+            "百分之七八十",
+        ] {
+            assert_eq!(normalize_tech_text(spoken, true), spoken);
+        }
     }
 
     #[test]
