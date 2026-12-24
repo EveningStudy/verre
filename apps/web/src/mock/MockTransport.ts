@@ -1045,8 +1045,8 @@ export class MockTransport implements Transport {
         isRepo: true,
         mainRoot: main,
         worktrees: [
-          { path: main, branch: "main", head: "4f2c1a9", isMain: true, isCurrent: params.cwd === main, detached: false },
-          { path: linked, branch: "feat/preview-drawer", head: "9b07e3d", isMain: false, isCurrent: params.cwd === linked, detached: false },
+          { path: main, branch: "main", head: "4f2c1a9", isMain: true, isCurrent: params.cwd === main, detached: false, exists: true },
+          { path: linked, branch: "feat/preview-drawer", head: "9b07e3d", isMain: false, isCurrent: params.cwd === linked, detached: false, exists: true },
         ],
       };
     },
