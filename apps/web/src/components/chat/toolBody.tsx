@@ -6,7 +6,7 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/primitives";
 
 /** Reads tool bodies the history page left out, once something that shows them is open. The items
- * change in the store, so this unmounts when they arrive. */
+ * change in the store, so each arrival asks for the next ones and this unmounts after the last. */
 export function ToolBodyLoader({ threadId, itemIds }: { threadId: string; itemIds: string[] }) {
   const t = useT();
   const key = itemIds.join("\n");
@@ -15,7 +15,7 @@ export function ToolBodyLoader({ threadId, itemIds }: { threadId: string; itemId
   useEffect(() => {
     let current = true;
     setError(null);
-    Promise.all(key.split("\n").map((itemId) => actions.loadToolBody(threadId, itemId))).catch((reason: unknown) => {
+    actions.loadToolBodies(threadId, key.split("\n")).catch((reason: unknown) => {
       if (current) setError(errorMessage(reason));
     });
     return () => {
