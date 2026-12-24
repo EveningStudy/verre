@@ -668,6 +668,10 @@ fn fake(scenario: &str) {
                     "follow-up" if scenario == "reactive-wakeup" => {
                         chunk(session, "agent_message_chunk", "Follow-up ok.");
                     }
+                    "rejected" => {
+                        output(json!({"id":id,"error":{"code":-32603,"message":"Not now"}}));
+                        continue;
+                    }
                     "hello-pi" if scenario == "startup-banner" => {
                         chunk(session, "agent_message_chunk", "Real pi answer.");
                     }
@@ -2234,9 +2238,43 @@ async fn suites() {
     banner_session.detach().await;
     banner_agent.shutdown().await;
 
+    a_rejected_mid_turn_message_is_reported().await;
     per_workspace_runtime_isolation().await;
 
     println!("ACP fake-agent suites passed");
+}
+
+async fn a_rejected_mid_turn_message_is_reported() {
+    let agent = agent("mid-turn").with_mid_turn_input(true);
+    let (sink, mut events) = mpsc::unbounded_channel();
+    let session = agent
+        .start(request(vec![text("cancel")]), sink)
+        .await
+        .unwrap();
+    session.send(vec![text("rejected")]).await.unwrap();
+    let reported = async {
+        loop {
+            if let SessionEvent::Item(item) = events.recv().await.unwrap() {
+                match item.kind {
+                    ItemKind::Notice { text, .. } => return text,
+                    ItemKind::TurnEnd { .. } => panic!("the first message is still running"),
+                    _ => {}
+                }
+            }
+        }
+    };
+    let notice = tokio::time::timeout(Duration::from_secs(5), reported)
+        .await
+        .expect("the rejection is shown");
+    assert!(notice.contains("Not now"), "{notice}");
+    session.interrupt().await.unwrap();
+    let (reason, seen) = until_end(&mut events).await;
+    assert_eq!(reason, StopReason::Cancelled);
+    assert!(!seen.iter().any(|event| matches!(
+        event,
+        SessionEvent::Item(item) if matches!(item.kind, ItemKind::Notice { .. })
+    )));
+    agent.shutdown().await;
 }
 
 async fn per_workspace_runtime_isolation() {

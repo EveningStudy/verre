@@ -585,13 +585,6 @@ impl AcpSession {
         if matches!(&reply, Err(Error::Remote(error)) if error.code == -32000) {
             state.emit(SessionEvent::AuthRequired);
         }
-        let Some(turn) = state.turn.as_mut() else {
-            return;
-        };
-        turn.pending -= 1;
-        if turn.pending > 0 {
-            return;
-        }
         let reason = match &reply {
             Ok(value) => match value["stopReason"].as_str() {
                 Some("cancelled" | "canceled") => StopReason::Cancelled,
@@ -616,6 +609,13 @@ impl AcpSession {
                 );
                 state.upsert(draft);
             }
+        }
+        let Some(turn) = state.turn.as_mut() else {
+            return;
+        };
+        turn.pending -= 1;
+        if turn.pending > 0 {
+            return;
         }
         let confirmed = reply
             .as_ref()
