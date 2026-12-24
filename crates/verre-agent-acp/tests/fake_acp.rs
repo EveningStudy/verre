@@ -498,6 +498,15 @@ fn fake(scenario: &str) {
                         prompt_id = id.clone();
                         continue;
                     }
+                    "after stop" if scenario == "cancel-timeout" => {
+                        let (session, id) = (session.clone(), id.clone());
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_secs(32));
+                            chunk(&session, "agent_message_chunk", "Follow-up done.");
+                            output(json!({"id":id,"result":{"stopReason":"end_turn"}}));
+                        });
+                        continue;
+                    }
                     "Interact" => {
                         prompt_id = id.clone();
                         update(
@@ -863,6 +872,42 @@ fn fake(scenario: &str) {
         };
         output(json!({"id":id,"result":result}));
     }
+}
+
+async fn an_unanswered_stop_ends_the_turn() {
+    let silent = agent("cancel-timeout");
+    let (sink, mut events) = mpsc::unbounded_channel();
+    let session = silent
+        .start(request(vec![text("cancel")]), sink)
+        .await
+        .unwrap();
+    session.interrupt().await.unwrap();
+    let (reason, _) = tokio::time::timeout(Duration::from_secs(35), until_end(&mut events))
+        .await
+        .unwrap();
+    assert_eq!(reason, StopReason::Cancelled);
+    silent.shutdown().await;
+}
+
+async fn a_message_sent_after_a_stop_outlives_it() {
+    let agent = agent("cancel-timeout").with_mid_turn_input(true);
+    let (sink, mut events) = mpsc::unbounded_channel();
+    let session = agent
+        .start(request(vec![text("cancel")]), sink)
+        .await
+        .unwrap();
+    session.interrupt().await.unwrap();
+    session.send(vec![text("after stop")]).await.unwrap();
+    let (reason, seen) = tokio::time::timeout(Duration::from_secs(40), until_end(&mut events))
+        .await
+        .unwrap();
+    assert_eq!(reason, StopReason::EndTurn);
+    assert!(seen.iter().any(|event| matches!(
+        event,
+        SessionEvent::Item(item)
+            if matches!(&item.kind, ItemKind::AgentMessage { text, .. } if text == "Follow-up done.")
+    )));
+    agent.shutdown().await;
 }
 
 async fn a_session_the_agent_cannot_find_becomes_read_only() {
@@ -1768,18 +1813,10 @@ async fn suites() {
     acp_per_turn_fork().await;
     native_quota_command().await;
     a_session_the_agent_cannot_find_becomes_read_only().await;
-    let silent = agent("cancel-timeout");
-    let (sink, mut events) = mpsc::unbounded_channel();
-    let session = silent
-        .start(request(vec![text("cancel")]), sink)
-        .await
-        .unwrap();
-    session.interrupt().await.unwrap();
-    let (reason, _) = tokio::time::timeout(Duration::from_secs(35), until_end(&mut events))
-        .await
-        .unwrap();
-    assert_eq!(reason, StopReason::Cancelled);
-    silent.shutdown().await;
+    tokio::join!(
+        an_unanswered_stop_ends_the_turn(),
+        a_message_sent_after_a_stop_outlives_it()
+    );
 
     let failure = agent("startup-failure").info().await.error.unwrap();
     assert!(
