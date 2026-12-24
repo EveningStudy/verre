@@ -10,7 +10,8 @@ use rusqlite::{Connection, OptionalExtension, Row};
 use serde_json::json;
 use verre_agent_api::{codex_internal_source, codex_web_source, ItemDraft, Transcript};
 use verre_proto::{
-    ContentBlock, ItemKind, StopReason, ThreadUsage, TokenUsage, ToolContent, ToolStatus, TurnRun,
+    ContentBlock, ItemKind, NoticeLevel, StopReason, ThreadUsage, TokenUsage, ToolContent,
+    ToolStatus, TurnRun,
 };
 use verre_store_antigravity::sqlite::open_readonly;
 
@@ -141,7 +142,7 @@ fn rollout_parts_mark(parts: &[PathBuf]) -> String {
         .iter()
         .filter_map(|path| file_mark(path))
         .collect::<String>();
-    mark.push_str(":source:rollout-v2");
+    mark.push_str(":source:rollout-v3");
     if parts.len() > 1 {
         mark.push_str(":split");
     }
@@ -261,7 +262,7 @@ fn read_state(
             stamps.push((path.clone(), stamp));
         }
         if !paths.is_empty() {
-            disk_mark.push_str(":source:rollout-v2");
+            disk_mark.push_str(":source:rollout-v3");
             if paths.len() > 1 {
                 disk_mark.push_str(":split");
             }
@@ -441,20 +442,16 @@ fn rollout_id(path: &Path) -> Option<&str> {
     name.get(20..56).filter(|id| uuid(id))
 }
 
-fn rollout_has_window_suffix(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    let Some(name) = name.strip_prefix("rollout-") else {
-        return false;
-    };
-    let Some(name) = name
-        .strip_suffix(".jsonl.zst")
-        .or_else(|| name.strip_suffix(".jsonl"))
-    else {
-        return false;
-    };
-    name.get(20..56).is_some_and(uuid) && name[56..].starts_with('_')
+/// The ID Codex gives the file itself. It is the thread ID until a revert moves the thread to a new
+/// file, named `rollout-<time>-<thread ID>_<file ID>`.
+fn rollout_file_id(path: &Path) -> Option<&str> {
+    let thread = rollout_id(path)?;
+    let name = path.file_name()?.to_str()?;
+    let (_, rest) = name.split_once(thread)?;
+    match rest.strip_prefix('_') {
+        Some(own) => own.split('.').next(),
+        None => Some(thread),
+    }
 }
 
 pub(super) fn rollout_record(parts: &[PathBuf], id: String) -> Result<Option<SessionRecord>> {
@@ -563,13 +560,18 @@ fn rollout_parent(path: &Path) -> Option<String> {
 }
 
 fn raw_lines(path: &Path) -> Result<impl Iterator<Item = Vec<u8>>> {
+    raw_lines_until(path, None)
+}
+
+/// `end` counts uncompressed bytes.
+fn raw_lines_until(path: &Path, end: Option<u64>) -> Result<impl Iterator<Item = Vec<u8>>> {
     let file = File::open(path).map_err(internal)?;
     let reader: Box<dyn Read> = if is_compressed_rollout(path) {
         Box::new(zstd::Decoder::new(file).map_err(internal)?)
     } else {
         Box::new(file)
     };
-    Ok(BufReader::new(reader)
+    Ok(BufReader::new(reader.take(end.unwrap_or(u64::MAX)))
         .split(b'\n')
         .map_while(std::io::Result::ok))
 }
@@ -580,29 +582,128 @@ fn json_lines<Record: serde::de::DeserializeOwned>(
     Ok(raw_lines(path)?.filter_map(|line| serde_json::from_slice::<Record>(&line).ok()))
 }
 
+/// A rollout file and the byte its part of the history ends at, or `None` for the whole file.
+type Segment = (PathBuf, Option<u64>);
+
+struct Lineage {
+    segments: Vec<Segment>,
+    missing: bool,
+}
+
+/// The files that make up a paginated thread, oldest first. Codex never rewrites one: a revert or a
+/// fork starts a new file whose `history_base` says how much of an earlier file it continues, and
+/// what lies past that point is no longer in the thread. Returns `None` for the older format, which
+/// has no such reference.
+fn rollout_lineage(
+    files: &HashMap<String, Vec<PathBuf>>,
+    current: &Path,
+) -> Result<Option<Lineage>> {
+    let mut segments: Vec<Segment> = vec![(current.to_owned(), None)];
+    let mut missing = false;
+    loop {
+        let (path, _) = &segments[segments.len() - 1];
+        let meta = raw_lines(path)?
+            .next()
+            .and_then(|line| serde_json::from_slice::<Value>(&line).ok())
+            .map(|mut row| row["payload"].take())
+            .unwrap_or_default();
+        if meta["history_mode"] != "paginated" {
+            if segments.len() == 1 {
+                return Ok(None);
+            }
+            break;
+        }
+        let base = &meta["history_base"];
+        if base.is_null() || inherits_hidden_history(&meta, path) {
+            break;
+        }
+        let source = base["thread_id"].as_str().and_then(|id| {
+            files
+                .values()
+                .flatten()
+                .find(|path| rollout_file_id(path) == Some(id))
+        });
+        match (source, base["end_byte_offset"].as_u64()) {
+            (Some(source), Some(end)) if segments.iter().all(|(path, _)| path != source) => {
+                segments.push((source.clone(), Some(end)));
+            }
+            _ => {
+                missing = true;
+                break;
+            }
+        }
+    }
+    segments.reverse();
+    Ok(Some(Lineage { segments, missing }))
+}
+
+/// Codex keeps what an attached thread (a subagent) inherits from its parent out of its history.
+/// After a revert the base can also be an earlier part of the thread itself, which stays visible.
+fn inherits_hidden_history(meta: &Value, path: &Path) -> bool {
+    let base = &meta["history_base"];
+    if meta["attached_thread"] != true || meta["forked_from_id"].is_null() {
+        return false;
+    }
+    match meta["forked_from_ordinal_exclusive"].as_u64() {
+        Some(fork) => base["end_ordinal_exclusive"].as_u64() <= Some(fork),
+        None => {
+            base["thread_id"] == meta["forked_from_id"]
+                || rollout_file_id(path) == meta["id"].as_str()
+        }
+    }
+}
+
+fn missing_history_notice(id: &str) -> ItemDraft {
+    ItemDraft {
+        id: format!("{id}:missing-history"),
+        ts: None,
+        turn_id: None,
+        kind: ItemKind::Notice {
+            level: NoticeLevel::Warning,
+            text: "Earlier messages of this thread are missing from Codex's files.".into(),
+            detail: None,
+        },
+    }
+}
+
 pub(in crate::history) fn fallback(root: &Path, id: &str) -> Result<Option<Transcript>> {
-    let mut parts = Vec::new();
+    let mut files: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for folder in ["sessions", "archived_sessions"] {
-        parts.extend(rollouts(&root.join(folder))?.remove(id).unwrap_or_default());
+        for (id, parts) in rollouts(&root.join(folder))? {
+            files.entry(id).or_default().extend(parts);
+        }
     }
-    if let Some(rollout) = state_rollout(root, id)? {
-        parts.push(rollout);
-    }
+    let selected = state_rollout(root, id)?;
+    let mut parts = files.remove(id).unwrap_or_default();
+    parts.extend(selected.clone());
     sort_and_dedup_parts(&mut parts);
+    let current = selected.or_else(|| parts.last().cloned());
+    files.insert(id.to_owned(), parts.clone());
+    let lineage = match &current {
+        Some(current) => rollout_lineage(&files, current)?,
+        None => None,
+    };
+    let reverted =
+        lineage.is_some() && current.is_some_and(|current| rollout_file_id(&current) != Some(id));
+    let Lineage { segments, missing } = lineage.unwrap_or_else(|| Lineage {
+        segments: parts.into_iter().map(|path| (path, None)).collect(),
+        missing: false,
+    });
 
     let projection_db = database(root, "thread_history_");
-    let allow_projection = match parts.as_slice() {
-        [] => true,
-        [only] => !is_compressed_rollout(only) && !rollout_has_window_suffix(only),
-        _ => false,
-    };
+    let allow_projection = !missing
+        && match segments.as_slice() {
+            [] => true,
+            [(only, _)] => !is_compressed_rollout(only) && rollout_file_id(only) == Some(id),
+            _ => false,
+        };
     let mut projection_error = None;
     let mut projection = None;
     let mut projection_read = false;
     if allow_projection {
         if let Some(path) = &projection_db {
             match open_readonly(path).map_err(internal).and_then(|conn| {
-                if !projection_covers_rollout(&conn, id, &parts)? {
+                if !projection_covers_rollout(&conn, id, &segments)? {
                     return Ok(None);
                 }
                 projection_read = true;
@@ -615,18 +716,22 @@ pub(in crate::history) fn fallback(root: &Path, id: &str) -> Result<Option<Trans
         }
     }
     if let Some(mut transcript) = projection {
-        if let Ok(rollout) = read_rollouts(&parts, id, false) {
+        if let Ok(rollout) = read_rollouts(&segments, id, false) {
             transcript.usage = rollout.usage;
             add_turn_ends(&mut transcript.items, rollout.items);
         }
         return Ok(Some(transcript));
     }
-    if !parts.is_empty() {
-        let transcript = read_rollouts(&parts, id, true)?;
-        if transcript
-            .items
-            .iter()
-            .any(|item| !matches!(item.kind, ItemKind::TurnEnd { .. }))
+    if !segments.is_empty() {
+        let mut transcript = read_rollouts(&segments, id, true)?;
+        if missing {
+            transcript.items.insert(0, missing_history_notice(id));
+        }
+        if reverted
+            || transcript
+                .items
+                .iter()
+                .any(|item| !matches!(item.kind, ItemKind::TurnEnd { .. }))
         {
             return Ok(Some(transcript));
         }
@@ -656,9 +761,9 @@ pub(in crate::history) fn fallback(root: &Path, id: &str) -> Result<Option<Trans
 /// Codex's `thread_history_*.sqlite` tracks one byte offset per thread and stalls once a rollout
 /// splits across window files or lags behind active writes. Only treat it as complete when its
 /// recorded byte offset matches the single uncompressed rollout on disk.
-fn projection_covers_rollout(conn: &Connection, id: &str, parts: &[PathBuf]) -> Result<bool> {
-    let [only] = parts else {
-        return Ok(parts.is_empty());
+fn projection_covers_rollout(conn: &Connection, id: &str, segments: &[Segment]) -> Result<bool> {
+    let [(only, _)] = segments else {
+        return Ok(segments.is_empty());
     };
     let Ok(mut stmt) = conn.prepare(
         "SELECT next_rollout_byte_offset FROM thread_history_projection_state WHERE thread_id=?1",
@@ -719,7 +824,7 @@ fn add_turn_ends(items: &mut Vec<ItemDraft>, ends: Vec<ItemDraft>) {
 }
 
 /// Without `include_items` only the usage and the turn ends are read.
-fn read_rollouts(parts: &[PathBuf], id: &str, include_items: bool) -> Result<Transcript> {
+fn read_rollouts(segments: &[Segment], id: &str, include_items: bool) -> Result<Transcript> {
     static TOKEN_COUNT: LazyLock<Finder<'static>> =
         LazyLock::new(|| Finder::new(b"\"token_count\""));
     static EVENT_MSG: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(b"\"event_msg\""));
@@ -735,12 +840,12 @@ fn read_rollouts(parts: &[PathBuf], id: &str, include_items: bool) -> Result<Tra
     let mut usage = ThreadUsage::default();
     let mut turn_usage = None;
     let mut run = TurnRun::default();
-    for path in parts {
+    for (path, end) in segments {
         let part = path
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or_default();
-        for (index, line) in raw_lines(path)?.enumerate() {
+        for (index, line) in raw_lines_until(path, *end)?.enumerate() {
             if !include_items {
                 if TOKEN_COUNT.find(&line).is_none()
                     && TURN_CONTEXT.find(&line).is_none()
@@ -1805,6 +1910,132 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["proj-only", "fc-proj"]
         );
+    }
+
+    fn paginated_rollout(path: &Path, id: &str, meta: Value, turns: &[&str]) -> Vec<u64> {
+        let mut payload = json!({"id": id, "source": "cli", "history_mode": "paginated"});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(meta.as_object().unwrap().clone());
+        let mut body = json!({"type": "session_meta", "payload": payload}).to_string() + "\n";
+        let mut starts = Vec::new();
+        for turn in turns {
+            starts.push(body.len() as u64);
+            for payload in [
+                json!({"type": "task_started", "turn_id": turn}),
+                json!({"type": "item_completed", "turn_id": turn, "item": {
+                    "type": "UserMessage", "id": turn, "content": [{"type": "text", "text": turn}]
+                }}),
+            ] {
+                body += &(json!({"type": "event_msg", "payload": payload}).to_string() + "\n");
+            }
+        }
+        starts.push(body.len() as u64);
+        if is_compressed_rollout(path) {
+            fs::write(path, zstd::encode_all(body.as_bytes(), 0).unwrap()).unwrap();
+        } else {
+            fs::write(path, body).unwrap();
+        }
+        starts
+    }
+
+    fn read_ids(root: &Path, id: &str) -> Vec<String> {
+        let transcript = fallback(root, id).unwrap().unwrap();
+        transcript.items.into_iter().map(|item| item.id).collect()
+    }
+
+    #[test]
+    fn reverted_threads_leave_out_the_turns_codex_dropped() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = root.path().join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let id = "01a26c00-1111-7000-8000-000000000001";
+        let second = "01a26c05-2222-7000-8000-000000000002";
+        let third = "01a26c06-3333-7000-8000-000000000003";
+        let base = |rollout: &str, end: u64| {
+            json!({"history_base": {
+                "thread_id": rollout, "end_ordinal_exclusive": 3, "end_byte_offset": end
+            }})
+        };
+        let starts = paginated_rollout(
+            &sessions.join(format!("rollout-2026-12-12T10-00-00-{id}.jsonl.zst")),
+            id,
+            json!({}),
+            &["kept", "undone"],
+        );
+        let reverted = sessions.join(format!("rollout-2026-12-12T11-00-00-{id}_{second}.jsonl"));
+        let next = paginated_rollout(&reverted, id, base(id, starts[1]), &["again", "undone too"]);
+        assert_eq!(read_ids(root.path(), id), ["kept", "again", "undone too"]);
+
+        let twice = sessions.join(format!("rollout-2026-12-12T12-00-00-{id}_{third}.jsonl"));
+        paginated_rollout(&twice, id, base(second, next[1]), &["last"]);
+        assert_eq!(read_ids(root.path(), id), ["kept", "again", "last"]);
+
+        let state = Connection::open(root.path().join("state_5.sqlite")).unwrap();
+        state
+            .execute_batch("CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT);")
+            .unwrap();
+        state
+            .execute(
+                "INSERT INTO threads VALUES (?1,?2)",
+                (id, reverted.to_string_lossy().as_ref()),
+            )
+            .unwrap();
+        assert_eq!(read_ids(root.path(), id), ["kept", "again", "undone too"]);
+    }
+
+    #[test]
+    fn threads_reverted_to_their_start_do_not_show_the_old_projection() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = root.path().join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let id = "01a26c00-1111-7000-8000-000000000001";
+        paginated_rollout(
+            &sessions.join(format!("rollout-2026-12-12T10-00-00-{id}.jsonl")),
+            id,
+            json!({}),
+            &["undone"],
+        );
+        let reverted = sessions.join(format!(
+            "rollout-2026-12-12T11-00-00-{id}_01a26c05-2222-7000-8000-000000000002.jsonl"
+        ));
+        paginated_rollout(&reverted, id, json!({}), &[]);
+        assert!(read_ids(root.path(), id).is_empty());
+        paginated_rollout(&reverted, id, json!({}), &["fresh"]);
+        assert_eq!(read_ids(root.path(), id), ["fresh"]);
+    }
+
+    #[test]
+    fn forks_show_the_turns_they_inherit_and_attached_threads_do_not() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = root.path().join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let parent = "01a26c00-1111-7000-8000-000000000001";
+        let fork = "01a26c05-2222-7000-8000-000000000002";
+        let source = sessions.join(format!("rollout-2026-12-12T10-00-00-{parent}.jsonl"));
+        let starts = paginated_rollout(&source, parent, json!({}), &["shared", "later"]);
+        let path = sessions.join(format!("rollout-2026-12-12T11-00-00-{fork}.jsonl"));
+        let mut meta = json!({
+            "forked_from_id": parent,
+            "forked_from_ordinal_exclusive": 3,
+            "history_base": {
+                "thread_id": parent, "end_ordinal_exclusive": 3, "end_byte_offset": starts[1]
+            },
+        });
+        paginated_rollout(&path, fork, meta.clone(), &["own"]);
+        assert_eq!(read_ids(root.path(), fork), ["shared", "own"]);
+
+        meta["attached_thread"] = json!(true);
+        paginated_rollout(&path, fork, meta.clone(), &["own"]);
+        assert_eq!(read_ids(root.path(), fork), ["own"]);
+
+        meta["attached_thread"] = json!(false);
+        paginated_rollout(&path, fork, meta, &["own"]);
+        fs::remove_file(source).unwrap();
+        let transcript = fallback(root.path(), fork).unwrap().unwrap();
+        assert!(matches!(transcript.items[0].kind, ItemKind::Notice { .. }));
+        assert_eq!(transcript.items[1].id, "own");
     }
 
     #[test]

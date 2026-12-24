@@ -87,6 +87,18 @@ Trimmed handshake and history probe from the installed server:
   `account/rateLimits/read` returned a snapshot. Rolling notifications can omit
   previously observed fields, so the adapter merges snapshots by limit ID.
 
+## Rollout files
+
+Codex starts a paginated thread by default. Its rollout files are never rewritten: `thread/revert`
+keeps the thread ID and moves the thread to a new file, `rollout-<time>-<thread ID>_<file ID>`, and
+`threads.rollout_path` in the state database names the current one. `history_base` in that file's
+`session_meta` says which earlier file it continues and the uncompressed byte its part of it ends
+at (`thread_id` there is a file ID); without one the thread was reverted to its start. A fork uses the
+same field to refer to its parent's file. The disk reader follows these references, so turns undone in
+Codex stay out and turns a fork inherits are shown. What a subagent (`attached_thread`) inherits is
+left out, as Codex does. A file that is gone leaves a notice in the thread. Files without
+`history_mode: "paginated"` are joined in the order of their names.
+
 ## Context usage
 
 `thread/tokenUsage/updated` reports the last request and the thread's running total. The context
