@@ -114,7 +114,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 
 `ServerEvent` in `verre-proto`:
 
-- `thread.event`: for opened threads only; `seq` increases by one per thread. `ThreadEvent` is `item_added`, `item_updated`, `text_delta`, `summary`, `options`, `commands`, `usage`, `queue` or `side_answers` (the last two replace the whole list).
+- `thread.event`: for opened threads only; `seq` increases by one per thread. `ThreadEvent` is `item_added`, `item_updated`, `text_delta`, `summary`, `options`, `commands`, `usage`, `queue` or `side_answers` (the last two replace the whole list). Updates of a tool call that is still running carry the whole call, so the core spaces them out by its size and always sends the latest state; a change of status goes out at once.
 - `thread.completed`: the native runtime confirmed a live turn ended with a normal stop reason. Emitted once per turn and never inferred from history, idle status, or startup events. Carries `{ thread: ThreadSummary }` and reaches all connections.
 - `threads.upserted` / `threads.removed`: the thread list changed (new session, title, status, link, history refresh). Sent to every connection.
 - `agents.changed`: a single agent with a newly observed official rate-limit snapshot. The core also broadcasts the updated agent list via `agents.updated`.
