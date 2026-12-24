@@ -222,6 +222,8 @@ interface State {
   unreadCompleted: Record<string, boolean>;
   /** Read-only Git summary per working directory, fetched when a thread opens or a turn ends. */
   gitStatus: Record<string, GitStatusResult>;
+  /** Why the latest read of a folder's Git status failed; `gitStatus` keeps the one before it. */
+  gitStatusErrors: Record<string, string>;
   /** Read-only list of Git worktrees per working directory. */
   worktrees: Record<string, WorktreesResult>;
   voice: VoiceStatus | null;
@@ -459,6 +461,7 @@ export const useStore = create<State>(() => ({
   loadingMore: false,
   unreadCompleted: getStoredUnreadCompleted(),
   gitStatus: {},
+  gitStatusErrors: {},
   worktrees: {},
   voice: null,
   voiceProgress: null,
@@ -2275,10 +2278,14 @@ export const actions = {
     const promise = client()
       .request("workspace.gitStatus", { cwd })
       .then((status) => {
-        set({ gitStatus: { ...get().gitStatus, [cwd]: status } });
+        const { [cwd]: _, ...gitStatusErrors } = get().gitStatusErrors;
+        set({ gitStatus: { ...get().gitStatus, [cwd]: status }, gitStatusErrors });
         return status;
       })
-      .catch(() => null)
+      .catch((error) => {
+        set({ gitStatusErrors: { ...get().gitStatusErrors, [cwd]: errorMessage(error) } });
+        return null;
+      })
       .finally(() => gitInflight.delete(cwd));
     gitInflight.set(cwd, promise);
     return promise;
