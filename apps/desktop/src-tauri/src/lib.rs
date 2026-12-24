@@ -4,6 +4,7 @@ mod badge;
 mod core;
 mod files;
 mod fonts;
+mod placement;
 mod updater;
 
 use std::error::Error;
@@ -270,7 +271,7 @@ fn core_window(
         .and_then(|core| core.window_hidden_before_update())
         .unwrap_or_else(autostart::launched_at_login);
     let builder = window_builder(app, WebviewUrl::External(url), tag)
-        .visible(!hidden)
+        .visible(false)
         .theme(native_theme(initial_theme.theme.as_deref()));
     let builder = if let Some(background) = window_background(&initial_theme) {
         builder.background_color(background)
@@ -321,11 +322,17 @@ fn core_window(
             }
         })
         .build()?;
+    placement::restore(&window, &handle.embedded_core);
+    placement::remember(&window, handle.embedded_core.clone());
     watch_window_close(&window, handle.embedded_core.clone());
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     watch_window_state(&window);
     #[cfg(target_os = "windows")]
     allow_loopback_microphone(&window, allowed_mic_origin);
+    if !hidden {
+        window.show()?;
+        let _ = window.set_focus();
+    }
     if let Some(mut theme) = handle.theme_rx {
         let window = window.clone();
         tauri::async_runtime::spawn(async move {
@@ -457,7 +464,7 @@ fn window_builder<'app>(
 ) -> WebviewWindowBuilder<'app, Wry, AppHandle> {
     let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW, url)
         .title(instance_title("Verre", tag))
-        .inner_size(1280.0, 820.0)
+        .inner_size(placement::DEFAULT_SIZE.0, placement::DEFAULT_SIZE.1)
         .min_inner_size(900.0, 600.0)
         .center();
     #[cfg(target_os = "macos")]

@@ -98,6 +98,10 @@ and exits the application. On macOS, opening Verre again from the Dock also
 restores its window while the core continues running. The window closes
 normally in development URL mode.
 
+With the embedded core, the main window opens where it was last, at the same size and
+maximized if it was. When no connected screen can show it any more, it is centered on the
+main one. The place is kept in `state.json` (see `apps/desktop/src-tauri/src/placement.rs`).
+
 Useful knobs while developing:
 
 - `CARGO_TARGET_DIR=target/desktop` keeps this heavy dependency tree out of
