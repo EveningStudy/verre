@@ -654,7 +654,9 @@ function handleEvent(event: ServerEvent) {
       const thread = get().open[threadId];
       if (!thread || seq <= thread.seq) return;
       if (seq !== thread.seq + 1) {
-        void actions.openThread(threadId, true);
+        // The core replays what followed its snapshot, so an open under way already covers this
+        // event. Another one would discard that answer, again for every event of a streaming reply.
+        if (!opening.has(threadId)) void actions.openThread(threadId, true).catch(() => undefined);
         return;
       }
       patchOpen(threadId, () => ({ seq }));
