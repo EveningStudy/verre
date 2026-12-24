@@ -489,6 +489,9 @@ const HISTORY_PAGE = 500;
 const MAX_LOADED = 4000;
 const MAX_WINDOW = MAX_LOADED - HISTORY_PAGE;
 
+/** Tool bodies read at once. The core refuses every request past its limit per connection, so a file
+ * edited hundreds of times must not use it up. */
+const TOOL_BODY_READS = 4;
 const toolBodies = new Map<string, Promise<void>>();
 
 function patchOpen(threadId: string, patch: (thread: OpenThread) => Partial<OpenThread>) {
@@ -1959,6 +1962,12 @@ export const actions = {
       toast.error(errorMessage(error));
       return "failed";
     }
+  },
+
+  /** Reads the first few of these collapsed calls in full. Call again with what is still collapsed
+   * as each arrives: reads already under way are shared, and the next ones take the free places. */
+  loadToolBodies(threadId: string, itemIds: string[]): Promise<unknown> {
+    return Promise.all(itemIds.slice(0, TOOL_BODY_READS).map((itemId) => actions.loadToolBody(threadId, itemId)));
   },
 
   /** Reads one tool call in full and puts it in place of the collapsed one. */
