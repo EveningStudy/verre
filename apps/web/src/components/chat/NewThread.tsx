@@ -1,7 +1,7 @@
 import { ChevronDownIcon, FolderGit2Icon, FolderXIcon, KeyRoundIcon, RefreshCwIcon, SettingsIcon, SlidersHorizontalIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { client } from "~/api/client";
-import type { AgentInfo, ConfigOption, SlashCommand, WorktreeInfo, WorktreesResult } from "~/api/types";
+import type { AgentInfo, ConfigOption, SlashCommand, WorktreeInfo } from "~/api/types";
 import { useT } from "~/i18n";
 import { basename, samePath, shortVersion, tildePath } from "~/lib/format";
 import { cn } from "~/lib/utils";
@@ -98,12 +98,15 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
   const optionContext = JSON.stringify([agent?.id, agent?.version, effectiveCwd]);
   const realProjectCwd = effectiveCwd && !isScratchOrTempPath(effectiveCwd) && !isQuickChatFolder(effectiveCwd, projects, app) ? effectiveCwd : null;
   const worktreeCwd = effectiveCwd && !missingFolder && !isQuickChatFolder(effectiveCwd, projects, app) ? effectiveCwd : null;
-  const worktrees = useStore((s) => {
+  const worktreesResult = useStore((s) => {
     if (!worktreeCwd) return undefined;
     const direct = s.worktrees[worktreeCwd];
     if (direct) return direct;
     return Object.values(s.worktrees).find((result) => result.worktrees.some((wt) => samePath(wt.path, worktreeCwd)));
   });
+
+  // Git keeps listing a worktree whose folder was deleted. Older hosts do not report `exists`.
+  const worktrees = worktreesResult?.worktrees.filter((wt) => wt.exists !== false) ?? [];
 
   useEffect(() => {
     if (worktreeCwd) void actions.refreshWorktrees(worktreeCwd);
@@ -474,8 +477,8 @@ export function NewThread({ projectPath, agentId: routeAgent }: { projectPath: s
                 onChange={selectCwd}
                 onAddFolder={() => setBrowsing(true)}
               />
-              {effectiveCwd && !missingFolder && worktrees?.isRepo && worktrees.worktrees.length > 1 ? (
-                <WorktreePicker result={worktrees} cwd={effectiveCwd} home={home} onChange={selectCwd} />
+              {effectiveCwd && !missingFolder && worktrees.length > 1 ? (
+                <WorktreePicker list={worktrees} cwd={effectiveCwd} home={home} onChange={selectCwd} />
               ) : null}
             </div>
           }
@@ -572,18 +575,17 @@ function AgentPicker({
 }
 
 function WorktreePicker({
-  result,
+  list,
   cwd,
   home,
   onChange,
 }: {
-  result: WorktreesResult;
+  list: WorktreeInfo[];
   cwd: string;
   home: string | undefined;
   onChange: (path: string) => void;
 }) {
   const t = useT();
-  const list = result.worktrees;
   const current = list.find((wt) => samePath(wt.path, cwd)) ?? list.find((wt) => wt.isCurrent);
   const label = (wt: WorktreeInfo) => wt.branch ?? (wt.detached && wt.head ? wt.head.slice(0, 7) : basename(wt.path));
   return (

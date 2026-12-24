@@ -886,6 +886,8 @@ pub struct WorktreeInfo {
     pub is_main: bool,
     pub is_current: bool,
     pub detached: bool,
+    // False when the folder is gone while Git still has it registered.
+    pub exists: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
