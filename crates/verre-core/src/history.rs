@@ -2402,6 +2402,7 @@ mod tests {
             stale.options = fresh.options;
             stale.commands.push(verre_proto::SlashCommand {
                 native: None,
+                leaves_thread: None,
                 name: "retired".into(),
                 description: None,
                 input_hint: None,

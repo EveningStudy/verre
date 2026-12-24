@@ -70,8 +70,20 @@ async fn test() {
         .await
         .unwrap();
     assert_eq!(starter.options[0].choices[0].value, "haiku");
-    let offered: Vec<_> = starter.commands.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(offered, ["help"]);
+    let offered: Vec<_> = starter
+        .commands
+        .iter()
+        .map(|command| (command.name.as_str(), command.leaves_thread.is_some()))
+        .collect();
+    assert_eq!(
+        offered,
+        [
+            ("help", false),
+            ("clear", true),
+            ("reset", true),
+            ("new", true)
+        ]
+    );
     let selected = BTreeMap::from([("model".into(), "haiku".into())]);
     let options = agent
         .options(Some(temp.path()), &selected)

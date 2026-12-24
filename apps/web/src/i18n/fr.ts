@@ -235,6 +235,7 @@ export const fr: Record<MessageKey, string> = {
   "composer.refreshOptions": "Actualiser les options",
   "composer.optionsAfterSend": "Plus d’options après le premier message",
   "composer.unlistedCommand": "{command} ne sera pas exécutée ici. Le message sera transmis comme texte à {agent}.",
+  "composer.leavesThread": "{command} démarre une autre conversation que ce fil ne peut pas suivre. Créez plutôt un nouveau fil.",
   "composer.optionsFailed": "Options illisibles · Réessayer",
   "composer.resendAnyway": "Envoyer quand même",
   "composer.steer": "Envoyer maintenant",

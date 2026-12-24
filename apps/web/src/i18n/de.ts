@@ -235,6 +235,7 @@ export const de: Record<MessageKey, string> = {
   "composer.refreshOptions": "Optionen aktualisieren",
   "composer.optionsAfterSend": "Weitere Optionen nach der ersten Nachricht",
   "composer.unlistedCommand": "{command} wird hier nicht ausgeführt. Die Nachricht geht als Text an {agent}.",
+  "composer.leavesThread": "{command} beginnt eine andere Unterhaltung, der dieser Thread nicht folgen kann. Erstelle stattdessen einen neuen Thread.",
   "composer.optionsFailed": "Optionen nicht lesbar · Erneut versuchen",
   "composer.resendAnyway": "Trotzdem senden",
   "composer.steer": "Sofort senden",

@@ -88,5 +88,5 @@ The history listing scans top-level project JSONL files and skips large payload 
 
 - `ToolCall` lacks typed child items. Claude Agent calls carry their nested timeline in `output.subagentItems` and preserve the native result in `output.result`.
 - `SessionEvent` has no tool inventory event, so the inventory is visible in the raw `system/init` frame.
-- `/clear` (and its `reset` and `new` aliases) moves the process to a new session ID and transcript, which `Session::native_id()` cannot represent. Verre does not list the command and refuses to send it, because the thread would go on under the old ID and lose everything after the command at the next resume.
+- `/clear` (and its `reset` and `new` aliases) moves the process to a new session ID and transcript, which `Session::native_id()` cannot represent. The adapter reports them as `leavesThread` and refuses to send them, because the thread would go on under the old ID and lose everything after the command at the next resume.
 - Claude's message shape provides text and images. The adapter returns a bad-request error for a structured local file mention because it has no native representation that preserves the original prompt.
