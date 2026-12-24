@@ -129,7 +129,7 @@ Listings and searches use the local index immediately. During a rebuild its init
 
 ## Content rules
 
-- A `text` block is what the user typed, unchanged, including `@path` mentions and `/commands`. When an agent's own interface offers a slash command as a method rather than text, its adapter lists the command and a message that is exactly that command runs the method (Codex `/compact` and `/review`). Clients say when a message starts with a `/command` the agent did not report, because it goes out as typed.
+- A `text` block is what the user typed, unchanged, including `@path` mentions and `/commands`. When an agent's own interface offers a slash command as a method rather than text, its adapter lists the command and a message that is exactly that command runs the method (Codex `/compact` and `/review`). Clients say when a message starts with a `/command` the agent did not report, because it goes out as typed. A command marked `leavesThread` starts another conversation, which the thread cannot follow (Claude Code `/clear`): clients leave it out of menus and point to a new thread, and sending it is refused.
 - `file` blocks accompany a mention as a hint. Adapters map them to the agent's native file mention when one exists and ignore them otherwise; a message is never rejected because of them.
 - A chosen mention target is inserted into the text, so it reaches the agent as typed and needs no block of its own.
 - `projects.list` returns hidden projects too; clients filter on `hidden`. A hidden project hides the threads whose `cwd` is that folder, not threads in its subfolders, which are other projects.

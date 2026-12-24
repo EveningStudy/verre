@@ -235,6 +235,7 @@ export const ja: Record<MessageKey, string> = {
   "composer.refreshOptions": "オプションを更新",
   "composer.optionsAfterSend": "最初の送信後にさらに選択できます",
   "composer.unlistedCommand": "{command} は実行されず、通常のメッセージとして {agent} に送信されます。",
+  "composer.leavesThread": "{command} は別の会話を始めるため、このスレッドでは使えません。新しいスレッドを作成してください。",
   "composer.optionsFailed": "オプションを読み込めませんでした · 再試行",
   "composer.resendAnyway": "このまま送信",
   "composer.steer": "今すぐ送信",

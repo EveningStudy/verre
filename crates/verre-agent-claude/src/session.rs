@@ -36,6 +36,8 @@ const DISABLE_DANGEROUS_RM_TIMEOUT: &str = "CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIM
 pub(crate) const DANGEROUS_RM_TIMEOUT: Duration = Duration::from_secs(120);
 const DANGEROUS_RM_MAX_TIMEOUTS: u8 = 3;
 
+const NEW_CONVERSATION: &str = "clear";
+
 /// How long Claude Code may start without a sign of progress.
 const STARTUP_QUIET: Duration = Duration::from_secs(60);
 /// The user's startup hooks may take longer. Claude Code ends each one at its own timeout, 10
@@ -823,7 +825,7 @@ impl ClaudeSession {
                             state.mode = mode.into();
                         }
                         if row["slash_commands"].is_array() {
-                            let commands = slash_commands(&row["slash_commands"])
+                            let mut commands = slash_commands(&row["slash_commands"])
                                 .into_iter()
                                 .map(|command| {
                                     state
@@ -834,6 +836,12 @@ impl ClaudeSession {
                                         .unwrap_or(command)
                                 })
                                 .collect::<Vec<_>>();
+                            // This list has no aliases, which Claude runs all the same.
+                            for known in &state.commands {
+                                if known.leaves_thread.is_some() && !commands.contains(known) {
+                                    commands.push(known.clone());
+                                }
+                            }
                             if commands != state.commands {
                                 state.commands = commands;
                                 events.push(SessionEvent::Commands(state.commands.clone()));
@@ -970,6 +978,11 @@ impl Session for ClaudeSession {
 
     async fn send(&self, content: Vec<ContentBlock>) -> Result<()> {
         let blocks = prompt_blocks(&content)?;
+        if let Some(command) = self.state.lock().unwrap().thread_leaving_command(&content) {
+            return Err(bad_request(format!(
+                "/{command} starts another Claude Code conversation, which this thread cannot follow. Start a new thread instead"
+            )));
+        }
         let id = uuid()?;
         let _writes = self.writes.lock().await;
         {
@@ -1211,6 +1224,21 @@ impl State {
         if let Some(refresh) = &self.context_refresh {
             let _ = refresh.send(query);
         }
+    }
+
+    /// Claude moves its process to another session ID on this command. The thread would go on under
+    /// the old one, and lose everything after the command once the process is released.
+    fn thread_leaving_command<'a>(&self, content: &'a [ContentBlock]) -> Option<&'a str> {
+        let typed = content.iter().find_map(|block| match block {
+            ContentBlock::Text { text } => {
+                text.strip_prefix('/')?.split(char::is_whitespace).next()
+            }
+            _ => None,
+        })?;
+        self.commands
+            .iter()
+            .any(|command| command.leaves_thread == Some(true) && command.name == typed)
+            .then_some(typed)
     }
 
     fn current_prompt(&self) -> Option<&String> {
@@ -1972,22 +2000,27 @@ fn prompt_blocks(content: &[ContentBlock]) -> Result<Vec<Value>> {
 }
 
 fn slash_commands(value: &Value) -> Vec<SlashCommand> {
-    value
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|command| {
-            Some(SlashCommand {
-                native: None,
-                name: string(command, "name")
-                    .or_else(|| command.as_str())?
-                    .trim_start_matches('/')
-                    .into(),
-                description: string(command, "description").map(str::to_owned),
-                input_hint: string(command, "argumentHint").map(str::to_owned),
-            })
-        })
-        .collect()
+    let mut commands = Vec::new();
+    for command in value.as_array().into_iter().flatten() {
+        let Some(name) = string(command, "name").or_else(|| command.as_str()) else {
+            continue;
+        };
+        let name = name.trim_start_matches('/');
+        let mut names = vec![name];
+        let leaves_thread = (name == NEW_CONVERSATION).then_some(true);
+        if leaves_thread.is_some() {
+            let aliases = command["aliases"].as_array().into_iter().flatten();
+            names.extend(aliases.filter_map(Value::as_str));
+        }
+        commands.extend(names.into_iter().map(|name| SlashCommand {
+            native: None,
+            leaves_thread,
+            name: name.into(),
+            description: string(command, "description").map(str::to_owned),
+            input_hint: string(command, "argumentHint").map(str::to_owned),
+        }));
+    }
+    commands
 }
 
 /// The `fastMode` setting for a speed choice.
@@ -2114,6 +2147,34 @@ pub(crate) fn add_tokens(left: Option<u64>, right: Option<u64>) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_commands_claude_runs_as_a_new_conversation_are_refused() {
+        let text = |text: &str| vec![ContentBlock::Text { text: text.into() }];
+        let mut state = State::default();
+        assert_eq!(state.thread_leaving_command(&text("/clear")), None);
+        state.commands = slash_commands(&json!([
+            {"name":"compact","aliases":["shrink"]}, {"name":"clear","aliases":["reset","new"]}]));
+        assert_eq!(state.commands.len(), 4);
+        for (typed, command) in [
+            ("/clear", Some("clear")),
+            ("/reset", Some("reset")),
+            ("/new topic", Some("new")),
+            // Claude reads these as ordinary text or another command.
+            (" /clear", None),
+            ("/ clear", None),
+            ("/Clear", None),
+            ("/newer", None),
+            ("/compact", None),
+            ("clear", None),
+        ] {
+            assert_eq!(
+                state.thread_leaving_command(&text(typed)),
+                command,
+                "{typed}"
+            );
+        }
+    }
 
     #[test]
     fn native_turns_keep_permissions_and_queued_local_prompts_separate() {

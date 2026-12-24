@@ -235,6 +235,7 @@ export const zhHant: Record<MessageKey, string> = {
   "composer.refreshOptions": "重新整理選項",
   "composer.optionsAfterSend": "傳送首則訊息後可查看更多選項",
   "composer.unlistedCommand": "目前輸入不會執行 {command}，將作為一般訊息傳給 {agent}。",
+  "composer.leavesThread": "{command} 會另開一個對話，之後的內容不會留在這裡。請直接新增對話。",
   "composer.optionsFailed": "選項讀取失敗 · 重試",
   "composer.resendAnyway": "仍要傳送",
   "composer.steer": "立即傳送",

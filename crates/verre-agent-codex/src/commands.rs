@@ -40,12 +40,14 @@ pub(crate) fn list() -> Vec<SlashCommand> {
     vec![
         SlashCommand {
             native: Some(true),
+            leaves_thread: None,
             name: "compact".into(),
             description: Some("Summarize the conversation to free up context".into()),
             input_hint: None,
         },
         SlashCommand {
             native: Some(true),
+            leaves_thread: None,
             name: "review".into(),
             description: Some(
                 "Review the uncommitted changes, or what the instructions describe".into(),

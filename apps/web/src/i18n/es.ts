@@ -235,6 +235,7 @@ export const es: Record<MessageKey, string> = {
   "composer.refreshOptions": "Actualizar opciones",
   "composer.optionsAfterSend": "Más opciones tras el primer mensaje",
   "composer.unlistedCommand": "{command} no se ejecutará aquí. El mensaje se enviará como texto a {agent}.",
+  "composer.leavesThread": "{command} inicia otra conversación que este hilo no puede seguir. Crea un hilo nuevo.",
   "composer.optionsFailed": "No se pudieron leer las opciones · Reintentar",
   "composer.resendAnyway": "Enviar de todos modos",
   "composer.steer": "Enviar ahora",
