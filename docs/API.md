@@ -57,7 +57,7 @@ Unknown fields must be ignored by both sides. Timestamps are milliseconds since 
 | `threads.turns` | `ThreadIdParams` | `ThreadTurnsResult` | Every user turn of one thread, oldest first, including history the client has not loaded yet: the user message ID and ordinal, the start of its text, and the start of the turn's last agent message. Feeds the turn rail and previous/next turn. |
 | `threads.start` | `ThreadStartParams` | `ThreadResult` | Creates the native session, sends the first message, subscribes. |
 | `threads.fork` | `ThreadForkParams` | `ThreadResult` | Forks an idle native session and subscribes to the new one. The new session reports its own effective options. A checkpoint requires native support. |
-| `threads.send` | `ThreadSendParams` | `Empty` | Resumes the native session if needed. During a running turn: steers when the agent supports it, otherwise queues. |
+| `threads.send` | `ThreadSendParams` | `Empty` | Resumes the native session if needed. During a running turn: steers when the agent supports it, otherwise queues. A queue whose session ended, or whose first message the agent refused, is kept but not sent by itself; the next `threads.send` joins it at the end and starts it again. |
 | `threads.cancelSend` | `ThreadCancelSendParams` | `ThreadCancelSendResult` | Takes back a message of this device whose `threads.start` or `threads.send` has not answered yet. `cancelled` is false when the agent already has it. |
 | `threads.cancelQueued` | `ThreadQueueCancelParams` | `ThreadQueueCancelResult` | Removes a queued message if it has not already started and returns it in `cancelled`. |
 | `threads.interrupt` | `ThreadIdParams` | `Empty` | |

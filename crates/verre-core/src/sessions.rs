@@ -88,6 +88,9 @@ struct Timeline {
     /// Answers to `questions` on their way to the agent, whose user messages settle nothing else.
     sent_answers: Vec<Vec<ContentBlock>>,
     queue: VecDeque<QueuedMessage>,
+    /// The session ended or refused a queued message, so the queue waits for the user's next
+    /// message instead of starting a turn by itself.
+    queue_held: bool,
     queue_seq: u64,
     accepted_sends: VecDeque<(String, String)>,
     options: Vec<ConfigOption>,
@@ -160,7 +163,7 @@ impl Sessions {
             .filter(|(_, thread)| Arc::strong_count(thread) == 1)
             .filter_map(|(id, thread)| {
                 let state = thread.state.lock().unwrap();
-                (state.session.is_none() && state.questions.is_empty())
+                (state.session.is_none() && state.questions.is_empty() && state.queue.is_empty())
                     .then(|| (state.last_access.max(state.last_activity), id.clone()))
             })
             .collect();
@@ -1292,15 +1295,7 @@ impl Thread {
                 state.turn_run = None;
                 state.summary.live = false;
                 state.generation += 1;
-                if !state.queue.is_empty() {
-                    state.queue.clear();
-                    state.emit(
-                        &core,
-                        ThreadEvent::Queue {
-                            messages: Vec::new(),
-                        },
-                    );
-                }
+                state.queue_held = true;
                 state.cancel_pending(&core, |_| true);
                 if error.is_some() && was_active && !shutting_down {
                     state.status = ThreadStatus::Error;
@@ -1549,6 +1544,13 @@ impl Thread {
             .await?
             .capabilities
             .mid_turn_input;
+        let held = {
+            let state = self.state.lock().unwrap();
+            state.queue_held && !state.queue.is_empty()
+        };
+        if held {
+            gate.unless_cancelled(self.attach(None)).await?;
+        }
         {
             let mut state = self.state.lock().unwrap();
             let awaiting_input = !state.pending.is_empty();
@@ -1568,9 +1570,14 @@ impl Thread {
                 state.queue_seq += 1;
                 let id = format!("q:{}", state.queue_seq);
                 state.queue.push_back(QueuedMessage { id, content });
+                state.queue_held = false;
                 state.record_send(attempt);
                 let messages = state.queue.iter().cloned().collect();
                 state.emit(&core, ThreadEvent::Queue { messages });
+                if !state.active() {
+                    let thread = self.clone();
+                    tokio::spawn(async move { thread.send_queued().await });
+                }
                 return Ok(true);
             }
         }
@@ -1625,7 +1632,7 @@ impl Thread {
 
     fn ready_to_send(&self) -> bool {
         let state = self.state.lock().unwrap();
-        state.session.is_some() && !state.active() && !state.queue.is_empty()
+        state.session.is_some() && !state.active() && !state.queue.is_empty() && !state.queue_held
     }
 
     async fn send_queued(&self) {
@@ -1633,23 +1640,31 @@ impl Thread {
         let Some(core) = self.core.upgrade() else {
             return;
         };
-        loop {
-            let (session, content) = {
-                let mut state = self.state.lock().unwrap();
-                if state.active() || state.queue.is_empty() {
-                    return;
-                }
-                let Some(session) = state.session.clone() else {
-                    return;
-                };
-                let queued = state.queue.pop_front().unwrap();
-                let messages = state.queue.iter().cloned().collect();
-                state.emit(&core, ThreadEvent::Queue { messages });
-                (session, queued.content)
-            };
-            if self.send_now(&core, session, content).await.is_ok() {
+        let (session, queued) = {
+            let mut state = self.state.lock().unwrap();
+            if state.active() || state.queue_held {
                 return;
             }
+            let Some(session) = state.session.clone() else {
+                return;
+            };
+            let Some(queued) = state.queue.pop_front() else {
+                return;
+            };
+            let messages = state.queue.iter().cloned().collect();
+            state.emit(&core, ThreadEvent::Queue { messages });
+            (session, queued)
+        };
+        if self
+            .send_now(&core, session, queued.content.clone())
+            .await
+            .is_err()
+        {
+            let mut state = self.state.lock().unwrap();
+            state.queue.push_front(queued);
+            state.queue_held = true;
+            let messages = state.queue.iter().cloned().collect();
+            state.emit(&core, ThreadEvent::Queue { messages });
         }
     }
 
@@ -2349,15 +2364,7 @@ impl Thread {
                 return Ok(());
             };
             state.generation += 1;
-            if !state.queue.is_empty() {
-                state.queue.clear();
-                state.emit(
-                    &core,
-                    ThreadEvent::Queue {
-                        messages: Vec::new(),
-                    },
-                );
-            }
+            state.queue_held = true;
             state.cancel_pending(&core, |_| true);
             state.summary.live = false;
             state.status = ThreadStatus::Idle;
@@ -2526,6 +2533,7 @@ impl Timeline {
             questions: HashMap::new(),
             sent_answers: Vec::new(),
             queue: VecDeque::new(),
+            queue_held: false,
             queue_seq: 0,
             accepted_sends: VecDeque::new(),
             options: Vec::new(),
@@ -2630,7 +2638,7 @@ impl Timeline {
 
     fn can_release_idle(&self, idle: Duration) -> bool {
         !self.active()
-            && self.queue.is_empty()
+            && (self.queue.is_empty() || self.queue_held)
             && self.side_questions == 0
             && self.last_activity.elapsed() >= idle
     }
@@ -4654,6 +4662,100 @@ mod tests {
             assert_eq!(resolution(&thread, id), Some(answered(&[])));
         }
         assert_eq!(status(&thread), ThreadStatus::Running);
+    }
+
+    /// Queues messages behind the running turn, as for an agent that takes none meanwhile.
+    fn queue(thread: &Thread, texts: &[&str]) {
+        let mut state = thread.state.lock().unwrap();
+        for text in texts {
+            state.queue_seq += 1;
+            let id = format!("q:{}", state.queue_seq);
+            state.queue.push_back(QueuedMessage {
+                id,
+                content: vec![ContentBlock::Text {
+                    text: (*text).into(),
+                }],
+            });
+        }
+    }
+
+    fn queued(thread: &Thread) -> Vec<String> {
+        thread
+            .snapshot(None, false)
+            .queue
+            .into_iter()
+            .map(|message| match message.content.into_iter().next() {
+                Some(ContentBlock::Text { text }) => text,
+                other => panic!("expected text, got {other:?}"),
+            })
+            .collect()
+    }
+
+    async fn settle() {
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_queue_outlives_the_session_and_goes_out_after_the_next_message() {
+        let (_root, core, thread, session) = asking(&[]);
+        core.sessions.insert(thread.clone());
+        queue(&thread, &["first", "second"]);
+        thread.handle(
+            0,
+            SessionEvent::Closed {
+                error: Some("crashed".into()),
+            },
+        );
+        assert_eq!(status(&thread), ThreadStatus::Error);
+        assert_eq!(queued(&thread), ["first", "second"]);
+        assert!(!core.sessions.settled(), "an update must not drop them");
+
+        {
+            let mut state = thread.state.lock().unwrap();
+            state.session = Some(session.clone());
+            let generation = state.generation;
+            *session.thread.lock().unwrap() = Some((Arc::downgrade(&thread), generation));
+        }
+        assert!(!thread.ready_to_send(), "resuming alone sends nothing");
+        thread.send_queued().await;
+        assert!(session.sent.lock().unwrap().is_empty());
+
+        let content = vec![ContentBlock::Text {
+            text: "third".into(),
+        }];
+        thread
+            .send(content, None, SendGate::default())
+            .await
+            .unwrap();
+        settle().await;
+        assert_eq!(*session.sent.lock().unwrap(), ["first"]);
+        assert_eq!(queued(&thread), ["second", "third"]);
+        for _ in 0..2 {
+            thread.state.lock().unwrap().status = ThreadStatus::Idle;
+            assert!(thread.ready_to_send());
+            thread.send_queued().await;
+        }
+        assert_eq!(*session.sent.lock().unwrap(), ["first", "second", "third"]);
+        assert!(queued(&thread).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_queued_message_stays_queued_with_those_behind_it() {
+        let (_root, _core, thread, session) = asking(&[]);
+        queue(&thread, &["first", "second"]);
+        thread.state.lock().unwrap().status = ThreadStatus::Idle;
+        session.refuse.store(true, Ordering::Relaxed);
+        thread.send_queued().await;
+        assert_eq!(status(&thread), ThreadStatus::Error);
+        assert_eq!(queued(&thread), ["first", "second"]);
+        assert!(!thread.ready_to_send(), "it is not retried by itself");
+
+        assert!(thread.cancel_queued("q:1").is_some());
+        thread.release(Release::Idle(Duration::ZERO)).await.unwrap();
+        assert!(!thread.state.lock().unwrap().summary.live);
+        assert_eq!(queued(&thread), ["second"]);
     }
 
     #[test]
