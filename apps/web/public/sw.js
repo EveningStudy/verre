@@ -12,7 +12,10 @@ self.addEventListener("push", (event) => {
   event.waitUntil(
     self.registration.showNotification(typeof data.title === "string" && data.title ? data.title : "Verre", {
       body: typeof data.body === "string" ? data.body : "",
-      tag: threadId ?? "verre",
+      tag: threadId || "verre",
+      // A thread keeps one notification. Without this the browser swaps in the new text silently, so
+      // a question would go unnoticed behind an earlier "finished".
+      renotify: true,
       icon: "/icon-192.png",
       data: { threadId },
     }),
