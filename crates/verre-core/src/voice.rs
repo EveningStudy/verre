@@ -3257,6 +3257,30 @@ mod tests {
     }
 
     #[test]
+    fn replacements_leave_text_that_is_already_written_right() {
+        let rules = BTreeMap::from([
+            ("claude".into(), "Claude Code".into()),
+            ("维尔".into(), "维尔里".into()),
+            ("hub".into(), "GitHub hub".into()),
+            ("um".into(), String::new()),
+        ]);
+        for (heard, written) in [
+            ("ask claude, not Claude", "ask Claude Code, not Claude Code"),
+            (
+                "claude code or Claude Code or claude",
+                "Claude Code or Claude Code or Claude Code",
+            ),
+            ("用维尔打开维尔里", "用维尔里打开维尔里"),
+            ("the hub on github hub", "the GitHub hub on GitHub hub"),
+            ("ask um claude", "ask  Claude Code"),
+        ] {
+            let once = apply_replacements(heard, &rules);
+            assert_eq!(once, written);
+            assert_eq!(apply_replacements(&once, &rules), written);
+        }
+    }
+
+    #[test]
     fn parses_sherpa_json_from_either_stdout_or_stderr() {
         let lines = [
             "Loading model...",
