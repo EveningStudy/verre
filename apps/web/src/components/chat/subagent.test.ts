@@ -80,5 +80,15 @@ describe("a call whose body stayed behind", () => {
     expect(stats(null, null, SQL_COMMENTS)).toEqual([2, 2]);
     const long = "line\n".repeat(2500);
     expect(stats(long, long)).toEqual([2501, 2501]);
+    const oldLarge = Array.from({ length: 1500 }, (_, i) => `line ${i}`);
+    const newLarge = oldLarge.flatMap((line, i) => (i % 7 === 0 ? [`${line} changed`, `extra ${i}`] : [line]));
+    const block = { type: "diff" as const, path: "f", oldText: oldLarge.join("\n"), newText: newLarge.join("\n"), unified: null };
+    const rendered = diffLines(block);
+    const expected = {
+      additions: rendered.filter((l) => l.kind === "add").length,
+      deletions: rendered.filter((l) => l.kind === "del").length,
+    };
+    expect(diffStats([block])).toEqual(expected);
+    expect(diffStats([block])).toEqual(expected);
   });
 });
