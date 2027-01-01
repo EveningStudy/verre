@@ -827,6 +827,9 @@ pub struct SearchHit {
 pub struct SearchResult {
     /// Best first. Archived threads are included but rank lower; `thread.archived` marks them.
     pub hits: Vec<SearchHit>,
+    /// Matching threads left out because their project is hidden. Zero with `includeHidden`.
+    #[serde(default)]
+    pub hidden: u32,
 }
 
 // --- fs (for the folder picker and @-mentions; read-only) --------------------------------------

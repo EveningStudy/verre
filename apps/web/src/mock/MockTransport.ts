@@ -657,11 +657,12 @@ export class MockTransport implements Transport {
 
   private search(params: Params<"search.threads">): Result<"search.threads"> {
     const query = params.query.trim().toLowerCase();
-    if (!query) return { hits: [] };
+    if (!query) return { hits: [], hidden: 0 };
+    let left = 0;
     const hits: Result<"search.threads">["hits"] = [];
     const hidden = new Set(this.projects.filter((p) => p.hidden).map((p) => p.path));
     for (const thread of this.threads.values()) {
-      if (!params.includeHidden && thread.summary.cwd && hidden.has(thread.summary.cwd)) continue;
+      const out = !params.includeHidden && !!thread.summary.cwd && hidden.has(thread.summary.cwd);
       if (!params.includeInternal && thread.summary.internal) continue;
       const sources = [
         { text: thread.summary.title, itemId: undefined as string | undefined },
@@ -672,12 +673,13 @@ export class MockTransport implements Transport {
         if (index < 0) continue;
         const from = Math.max(0, index - 40);
         const snippet = `${from > 0 ? "…" : ""}${escapeHtml(source.slice(from, index))}<mark>${escapeHtml(source.slice(index, index + query.length))}</mark>${escapeHtml(source.slice(index + query.length, index + query.length + 60))}`;
-        hits.push({ thread: thread.summary, snippet, ...(itemId ? { itemId } : {}) });
+        if (out) left += 1;
+        else hits.push({ thread: thread.summary, snippet, ...(itemId ? { itemId } : {}) });
         break;
       }
     }
     hits.sort((a, b) => Number(a.thread.archived) - Number(b.thread.archived) || b.thread.updatedAt - a.thread.updatedAt);
-    return { hits: hits.slice(0, params.limit ?? 20) };
+    return { hits: hits.slice(0, params.limit ?? 20), hidden: left };
   }
 
   private list(params: Params<"fs.list">): Result<"fs.list"> {

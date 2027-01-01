@@ -8,6 +8,7 @@ import {
   CopyIcon,
   CornerDownLeftIcon,
   DownloadIcon,
+  EyeIcon,
   FileDiffIcon,
   FolderOpenIcon,
   MonitorIcon,
@@ -46,6 +47,10 @@ import { AgentIcon } from "./AgentIcon";
 import { ThemeSwatchDot, themeDisplayName, usePreviewMode } from "./settings/ThemeStudio";
 import { isQuickChatFolder } from "~/lib/quickChats";
 import { Kbd, Spinner } from "./ui/primitives";
+
+const HITS = 30;
+/** Asked for once the reader wants the hidden projects' matches, so that those are all listed. */
+const ALL_HITS = 500;
 
 const THEME_WORDS = [
   "theme",
@@ -140,8 +145,10 @@ export function CommandPalette() {
   const [query, setQuery] = useState("");
   const commandsOnly = /^[>＞]/.test(query.trimStart());
   const search = open && !commandsOnly ? query.trim() : "";
-  const searchKey = search && JSON.stringify([search, showHidden, showInternal, hiddenKey]);
-  const [results, setResults] = useState<{ key: string; hits: SearchHit[]; error?: string } | null>(null);
+  /** The reader asked for the hidden projects' matches of what is typed. */
+  const [revealed, setRevealed] = useState(false);
+  const searchKey = search && JSON.stringify([search, showHidden, revealed, showInternal, hiddenKey]);
+  const [results, setResults] = useState<{ key: string; hits: SearchHit[]; hidden?: number; error?: string } | null>(null);
   const currentResults = results?.key === searchKey ? results : null;
   const hits = currentResults?.hits;
   const searching = !!search && !currentResults;
@@ -154,6 +161,7 @@ export function CommandPalette() {
     if (!open) {
       setQuery("");
       setResults(null);
+      setRevealed(false);
       setActive(0);
     }
   }, [open]);
@@ -170,9 +178,9 @@ export function CommandPalette() {
     let cancelled = false;
     const handle = setTimeout(() => {
       client()
-        .request("search.threads", { query: search, limit: 30, includeHidden: showHidden, includeInternal: showInternal })
+        .request("search.threads", { query: search, limit: revealed ? ALL_HITS : HITS, includeHidden: showHidden || revealed, includeInternal: showInternal })
         .then((result) => {
-          if (!cancelled) setResults({ key: searchKey, hits: result.hits.filter((hit) => !isExcludedCodexThread(hit.thread)) });
+          if (!cancelled) setResults({ key: searchKey, hits: result.hits.filter((hit) => !isExcludedCodexThread(hit.thread)), hidden: result.hidden });
         })
         .catch((error) => {
           if (!cancelled) setResults({ key: searchKey, hits: [], error: errorMessage(error) });
@@ -182,7 +190,7 @@ export function CommandPalette() {
       cancelled = true;
       clearTimeout(handle);
     };
-  }, [search, searchKey, showHidden, showInternal]);
+  }, [search, searchKey, showHidden, revealed, showInternal]);
 
   const openThread = (thread: ThreadSummary, itemId?: string) => {
     close();
@@ -210,14 +218,21 @@ export function CommandPalette() {
       run: () => openThread(thread, itemId),
     });
     if (search) {
+      const found = (hits ?? []).map((hit) => ({ hit, thread: threads[hit.thread.id] ?? hit.thread }));
+      const entry = ({ hit, thread }: (typeof found)[number]) => threadEntry(thread, <Snippet html={hit.snippet} />, hit.itemId);
+      const entries = found.filter(({ thread }) => visible(thread)).slice(0, HITS).map(entry);
+      if (!revealed && currentResults?.hidden) {
+        entries.push({
+          key: "reveal-hidden",
+          icon: <EyeIcon className="size-4 text-muted-foreground" />,
+          title: t("palette.hiddenHits", { n: currentResults.hidden }),
+          // The highlight stays where this row was, which the first hidden match takes.
+          run: () => setRevealed(true),
+        });
+      }
       return [
-        {
-          label: t("palette.results"),
-          entries: (hits ?? []).flatMap((hit) => {
-            const thread = threads[hit.thread.id] ?? hit.thread;
-            return visible(thread) ? [threadEntry(thread, <Snippet html={hit.snippet} />, hit.itemId)] : [];
-          }),
-        },
+        { label: t("palette.results"), entries },
+        { label: t("palette.hiddenProjects"), entries: revealed ? found.filter(({ thread }) => !visible(thread)).map(entry) : [] },
       ];
     }
     const activeTheme = resolveTheme(themeId, customThemes).theme.id;
@@ -498,7 +513,7 @@ export function CommandPalette() {
       { label: t("palette.recent"), entries: recent },
       { label: t("palette.actions"), entries: commands },
     ];
-  }, [search, commandsOnly, hits, threads, openThreads, route, local, t, visible, showInternal, agents, projects, hosts, app, query, themeId, customThemes, previewMode]);
+  }, [search, commandsOnly, currentResults, revealed, hits, threads, openThreads, route, local, t, visible, showInternal, agents, projects, hosts, app, query, themeId, customThemes, previewMode]);
 
   const flat = sections.flatMap((section) => section.entries);
   const selectedIndex = flat.length === 0 ? 0 : Math.min(active, flat.length - 1);
@@ -521,6 +536,7 @@ export function CommandPalette() {
                 value={query}
                 onChange={(event) => {
                   setQuery(event.target.value);
+                  setRevealed(false);
                   setActive(0);
                 }}
                 placeholder={t("palette.placeholder")}
@@ -557,6 +573,7 @@ export function CommandPalette() {
                             key={entry.key}
                             type="button"
                             data-index={current}
+                            onMouseDown={(event) => event.preventDefault()}
                             onMouseMove={() => setActive(current)}
                             onClick={entry.run}
                             className={cn("flex w-full min-w-0 items-center gap-3 rounded-lg px-2 py-2 text-left", selectedIndex === current && "bg-accent")}

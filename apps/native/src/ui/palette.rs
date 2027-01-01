@@ -30,12 +30,15 @@ use crate::{model::Model, theme};
 
 const DEBOUNCE: Duration = Duration::from_millis(120);
 const HITS: u32 = 30;
+/// Asked for once the reader wants the hidden projects' matches, so that those are all listed.
+const ALL_HITS: u32 = 500;
 
 /// Everything the results of one search depend on.
 #[derive(Clone, PartialEq)]
 struct SearchKey {
     query: String,
     hidden: bool,
+    revealed: bool,
     internal: bool,
     hidden_projects: Vec<String>,
 }
@@ -55,7 +58,8 @@ struct Entry {
     context: Option<String>,
     snippet: Option<Vec<(String, bool)>>,
     meta: Option<String>,
-    run: Run,
+    /// `None` lists the hidden projects' matches too and leaves the palette open.
+    run: Option<Run>,
 }
 
 struct Section {
@@ -71,7 +75,9 @@ pub struct PaletteView {
     dialog: Option<DialogId>,
     active: usize,
     /// The latest answer and what it answered.
-    results: Option<(SearchKey, Result<Vec<SearchHit>, String>)>,
+    results: Option<(SearchKey, Result<SearchResult, String>)>,
+    /// The reader asked for the hidden projects' matches of what is typed.
+    revealed: bool,
     asked: Option<SearchKey>,
     search: Option<Task<()>>,
     scroll: ScrollHandle,
@@ -87,6 +93,7 @@ impl PaletteView {
         let subscriptions = vec![
             cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
+                    this.revealed = false;
                     this.active = 0;
                     this.scroll.scroll_to_item(0);
                     this.refresh_search(cx);
@@ -104,6 +111,7 @@ impl PaletteView {
             dialog: None,
             active: 0,
             results: None,
+            revealed: false,
             asked: None,
             search: None,
             scroll: ScrollHandle::new(),
@@ -160,6 +168,7 @@ impl PaletteView {
         Some(SearchKey {
             query: query.trim().to_owned(),
             hidden: store.filters.show_hidden,
+            revealed: self.revealed,
             internal: store.filters.show_internal,
             hidden_projects,
         })
@@ -175,8 +184,8 @@ impl PaletteView {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(DEBOUNCE).await;
                 let params = serde_json::json!({
-                    "query": key.query, "limit": HITS,
-                    "includeHidden": key.hidden, "includeInternal": key.internal,
+                    "query": key.query, "limit": if key.revealed { ALL_HITS } else { HITS },
+                    "includeHidden": key.hidden || key.revealed, "includeInternal": key.internal,
                 });
                 let Ok(receiver) = this.update(cx, |this, cx| {
                     this.model.update(cx, |model, cx| {
@@ -189,10 +198,10 @@ impl PaletteView {
                     return;
                 };
                 let _ = this.update(cx, |this, cx| {
-                    let hits = result
-                        .map(|result| result.hits)
-                        .map_err(|error| error.message);
-                    this.results = Some((key, hits));
+                    this.results = Some((key, result.map_err(|error| error.message)));
+                    if this.revealed {
+                        this.move_active(0, cx);
+                    }
                     cx.notify();
                 });
             })
@@ -200,12 +209,32 @@ impl PaletteView {
     }
 
     /// The results for what is typed now.
-    fn current(&self, cx: &App) -> Option<&Result<Vec<SearchHit>, String>> {
+    fn current(&self, cx: &App) -> Option<&Result<SearchResult, String>> {
         let key = self.search_key(cx)?;
         self.results
             .as_ref()
             .filter(|(answered, _)| *answered == key)
-            .map(|(_, hits)| hits)
+            .map(|(_, result)| result)
+    }
+
+    fn reveal_entry(&self, hidden: u32, cx: &App) -> Entry {
+        let store = &self.model.read(cx).store;
+        Entry {
+            key: "reveal-hidden".into(),
+            mark: Mark::Icon("eye"),
+            title: store.trv("palette.hiddenHits", &[("n", &hidden.to_string())]),
+            context: None,
+            snippet: None,
+            meta: None,
+            run: None,
+        }
+    }
+
+    /// The highlight stays where the asking row was, which the first hidden match takes.
+    fn reveal(&mut self, cx: &mut Context<Self>) {
+        self.revealed = true;
+        self.refresh_search(cx);
+        cx.notify();
     }
 
     // --- entries --------------------------------------------------------------------------------
@@ -248,7 +277,7 @@ impl PaletteView {
             context: Some(context),
             snippet,
             meta: Some(sidebar::ago(model, thread.updated_at)),
-            run: Rc::new(move |_, cx| {
+            run: Some(Rc::new(move |_, cx| {
                 let (id, hit) = (id.clone(), hit.clone());
                 entity.update(cx, |model, cx| {
                     model.act(cx, |store| {
@@ -258,7 +287,7 @@ impl PaletteView {
                         }
                     })
                 });
-            }),
+            })),
         }
     }
 
@@ -338,12 +367,12 @@ impl PaletteView {
                     context: None,
                     snippet: None,
                     meta: (theme.id == active).then(|| current.to_owned()),
-                    run: Rc::new(move |_, cx| {
+                    run: Some(Rc::new(move |_, cx| {
                         let id = id.clone();
                         entity.update(cx, |model, cx| {
                             model.act(cx, |store| store.save_pref("themeId", id.into(), false))
                         });
-                    }),
+                    })),
                 }
             })
             .collect()
@@ -545,7 +574,7 @@ impl PaletteView {
                 .command()
                 .map(|command| keys::label(model, command))
                 .filter(|label| !label.is_empty()),
-            run,
+            run: Some(run),
         })
     }
 
@@ -576,8 +605,9 @@ impl PaletteView {
         let search = query.trim();
         if !search.is_empty() {
             let term = palette::find_term(search);
-            let hits = match self.current(cx) {
-                Some(Ok(hits)) => palette::visible_hits(store, hits)
+            let result = self.current(cx).and_then(|result| result.as_ref().ok());
+            let entries = |found: Vec<(&ThreadSummary, &SearchHit)>| -> Vec<Entry> {
+                found
                     .into_iter()
                     .map(|(thread, hit)| {
                         let found = hit
@@ -588,13 +618,29 @@ impl PaletteView {
                         let snippet = palette::snippet_parts(&hit.snippet);
                         self.thread_entry(thread, Some(snippet), found, cx)
                     })
-                    .collect(),
-                _ => Vec::new(),
+                    .collect()
             };
-            return vec![Section {
-                label: store.tr("palette.results"),
-                entries: hits,
-            }];
+            let (mut hits, mut tucked) = (Vec::new(), Vec::new());
+            if let Some(result) = result {
+                let mut listed = palette::visible_hits(store, &result.hits);
+                listed.truncate(HITS as usize);
+                hits = entries(listed);
+                if self.revealed {
+                    tucked = entries(palette::hidden_hits(store, &result.hits));
+                } else if result.hidden > 0 {
+                    hits.push(self.reveal_entry(result.hidden, cx));
+                }
+            }
+            return vec![
+                Section {
+                    label: store.tr("palette.results"),
+                    entries: hits,
+                },
+                Section {
+                    label: store.tr("palette.hiddenProjects"),
+                    entries: tucked,
+                },
+            ];
         }
         let recent = palette::recent(store)
             .into_iter()
@@ -654,7 +700,11 @@ impl PaletteView {
         cx.notify();
     }
 
-    fn run(&mut self, run: Run, window: &mut Window, cx: &mut Context<Self>) {
+    fn run(&mut self, run: Option<Run>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(run) = run else {
+            self.reveal(cx);
+            return;
+        };
         self.close(window, cx);
         run(window, cx);
     }

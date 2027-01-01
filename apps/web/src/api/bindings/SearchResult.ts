@@ -5,4 +5,8 @@ export type SearchResult = {
 /**
  * Best first. Archived threads are included but rank lower; `thread.archived` marks them.
  */
-hits: Array<SearchHit>, };
+hits: Array<SearchHit>, 
+/**
+ * Matching threads left out because their project is hidden. Zero with `includeHidden`.
+ */
+hidden: number, };

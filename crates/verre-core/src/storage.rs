@@ -101,6 +101,8 @@ pub(crate) struct SearchScope<'a> {
     pub agent: Option<&'a str>,
     pub parent: Option<&'a str>,
     pub include_internal: bool,
+    /// Keep asking `visible` once the hits are full, so the caller can count what it turns down.
+    pub ask_all: bool,
 }
 
 pub(crate) struct Index(Mutex<Connection>, bool, Option<Mutex<Connection>>);
@@ -761,7 +763,7 @@ impl Index {
         limit: usize,
         overlays: &str,
         scope: SearchScope<'_>,
-        visible: impl Fn(&ThreadSummary) -> bool,
+        mut visible: impl FnMut(&ThreadSummary) -> bool,
     ) -> Result<Vec<SearchHit>> {
         let Some(expression) = match_expression(query) else {
             return Ok(Vec::new());
@@ -806,12 +808,12 @@ impl Index {
             ])
             .map_err(internal)?;
         let mut hits = Vec::new();
-        while hits.len() < limit {
+        while hits.len() < limit || scope.ask_all {
             let Some(row) = rows.next().map_err(internal)? else {
                 break;
             };
             let thread = row_summary(row).map_err(internal)?;
-            if visible(&thread) {
+            if visible(&thread) && hits.len() < limit {
                 let snippet: String = row.get(4).map_err(internal)?;
                 let item_id: Option<String> = row.get(5).map_err(internal)?;
                 hits.push(SearchHit {
@@ -1421,6 +1423,7 @@ mod tests {
         agent: None,
         parent: None,
         include_internal: true,
+        ask_all: false,
     };
 
     #[test]

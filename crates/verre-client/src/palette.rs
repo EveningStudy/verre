@@ -234,16 +234,33 @@ pub fn visible_hits<'a>(
     store: &'a Store,
     hits: &'a [SearchHit],
 ) -> Vec<(&'a ThreadSummary, &'a SearchHit)> {
+    known_hits(store, hits)
+        .filter(|(thread, _)| visible(store, thread))
+        .collect()
+}
+
+/// Those left out because their project is hidden, for a reader who asks to see them.
+pub fn hidden_hits<'a>(
+    store: &'a Store,
+    hits: &'a [SearchHit],
+) -> Vec<(&'a ThreadSummary, &'a SearchHit)> {
+    known_hits(store, hits)
+        .filter(|(thread, _)| !visible(store, thread))
+        .collect()
+}
+
+fn known_hits<'a>(
+    store: &'a Store,
+    hits: &'a [SearchHit],
+) -> impl Iterator<Item = (&'a ThreadSummary, &'a SearchHit)> {
     hits.iter()
         .filter(|hit| !thread_state::is_excluded_codex(&hit.thread))
-        .map(|hit| {
+        .map(move |hit| {
             (
                 store.threads.get(&hit.thread.id).unwrap_or(&hit.thread),
                 hit,
             )
         })
-        .filter(|(thread, _)| visible(store, thread))
-        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -489,6 +506,31 @@ mod tests {
         store.filters.show_internal = true;
         store.filters.show_hidden = true;
         assert_eq!(ids(&store), ["c", "f", "g", "a"]);
+    }
+
+    #[test]
+    fn hits_of_hidden_projects_are_listed_apart() {
+        let mut store = Store::default();
+        store.projects =
+            vec![
+                serde_json::from_value(json!({"path": "/hidden", "name": "h", "exists": true, "hidden": true, "pinned": false, "quickChat": false, "threadCount": 0}))
+                    .unwrap(),
+            ];
+        let hits: Vec<SearchHit> = [("a", "/shown"), ("b", "/hidden")]
+            .map(|(id, cwd)| SearchHit {
+                thread: thread(id, json!({ "cwd": cwd })),
+                item_id: None,
+                snippet: String::new(),
+            })
+            .into();
+        let ids = |found: Vec<(&ThreadSummary, &SearchHit)>| -> Vec<String> {
+            found.iter().map(|(t, _)| t.id.clone()).collect()
+        };
+        assert_eq!(ids(visible_hits(&store, &hits)), ["a"]);
+        assert_eq!(ids(hidden_hits(&store, &hits)), ["b"]);
+        store.filters.show_hidden = true;
+        assert_eq!(ids(visible_hits(&store, &hits)), ["a", "b"]);
+        assert!(hidden_hits(&store, &hits).is_empty());
     }
 
     #[test]

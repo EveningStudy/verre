@@ -2293,6 +2293,7 @@ impl Core {
             })
         };
         let overlays = self.home.read_state(|state| state.threads.clone());
+        let mut left_out = 0;
         let mut hits = self.store.search(
             params.query.trim(),
             page_limit(params.limit, 50, 500),
@@ -2301,13 +2302,16 @@ impl Core {
                 agent,
                 parent,
                 include_internal: params.include_internal.unwrap_or(false),
+                ask_all: !hidden.is_empty(),
             },
             |thread| {
-                hidden.is_empty()
+                let shown = hidden.is_empty()
                     || thread
                         .cwd
                         .as_ref()
-                        .is_none_or(|cwd| !hidden.contains(&files::normalize(Path::new(cwd))))
+                        .is_none_or(|cwd| !hidden.contains(&files::normalize(Path::new(cwd))));
+                left_out += u32::from(!shown);
+                shown
             },
         )?;
         for hit in &mut hits {
@@ -2317,7 +2321,10 @@ impl Core {
             hit.thread = Self::apply_overlay(hit.thread.clone(), &overlays);
             hit.thread.auto_allow = self.auto_allow(&hit.thread.id);
         }
-        Ok(SearchResult { hits })
+        Ok(SearchResult {
+            hits,
+            hidden: left_out,
+        })
     }
 
     pub fn indexed_thread(&self, id: &str) -> Result<Option<ThreadSummary>> {
@@ -4097,6 +4104,20 @@ mod tests {
         assert!(!found.contains(&hit("top", false)), "{found:?}");
         assert!(found.contains(&hit("nested", false)), "{found:?}");
         assert!(search(true, false).contains(&hit("top", false)));
+        let left_out = |include_hidden: bool, limit: u32| {
+            let found = core
+                .search(verre_proto::rpc::SearchParams {
+                    query: "needleword".into(),
+                    limit: Some(limit),
+                    include_hidden: Some(include_hidden),
+                    include_internal: Some(false),
+                })
+                .unwrap();
+            (found.hits.len(), found.hidden)
+        };
+        assert_eq!(left_out(false, 50), (3, 1));
+        assert_eq!(left_out(false, 1), (1, 1), "counted past a full list");
+        assert_eq!(left_out(true, 50), (4, 0));
     }
 
     #[tokio::test]
