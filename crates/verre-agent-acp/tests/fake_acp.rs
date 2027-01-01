@@ -1557,6 +1557,27 @@ async fn kiro_native_options_and_steering() {
     session.interrupt().await.unwrap();
     let (reason, events) = until_end(&mut events).await;
     assert_eq!(reason, StopReason::Cancelled);
+    // The first steer is read before Kiro acknowledges it, so only the second one ever waits.
+    let waiting: Vec<Vec<_>> = events
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::Steering(messages) => Some(
+                messages
+                    .iter()
+                    .map(|message| (message.id.as_str(), message.content.clone()))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        waiting,
+        [
+            vec![],
+            vec![("cleared", vec![text("Cancel this steering")])],
+            vec![]
+        ]
+    );
     assert!(events
         .iter()
         .any(|event| matches!(event, SessionEvent::Usage(usage)

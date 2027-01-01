@@ -269,6 +269,8 @@ export const ko: Record<MessageKey, string> = {
   "composer.queuedCount": "대기 중인 메시지 {n}개",
   "composer.queuedCountOne": "대기 중인 메시지 {n}개",
   "composer.queueHeld": "다음 메시지와 전송",
+  "composer.steering": "읽기 대기 중",
+  "composer.steeringHint": "에이전트는 실행 중인 명령이 끝난 뒤 단계 사이에서 이 메시지를 읽습니다.",
   "composer.sendQueued": "지금 보내기",
   "composer.cancelQueued": "취소",
   "composer.stop": "중지",

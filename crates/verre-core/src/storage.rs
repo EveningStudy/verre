@@ -135,6 +135,7 @@ pub(crate) struct ProjectActivity {
     pub last_activity_at: i64,
     pub root_thread_count: u32,
     pub last_root_activity_at: Option<i64>,
+    pub root_thread_count_with_internal: u32,
 }
 
 impl Index {
@@ -342,13 +343,15 @@ impl Index {
             .prepare_cached(&format!(
                 "WITH project_threads AS (
                 SELECT t.cwd, t.updated, l.child IS NULL AND t.internal=0
-                    AND NOT ({EFFECTIVE_ARCHIVED}) AND NOT {CATALOG_STUB} AS root
+                    AND NOT ({EFFECTIVE_ARCHIVED}) AND NOT {CATALOG_STUB} AS root,
+                    l.child IS NULL AND NOT ({EFFECTIVE_ARCHIVED}) AS unlinked
                 FROM threads t LEFT JOIN links l ON l.child=t.id
                 LEFT JOIN json_each(?1) o ON o.key=t.id
                 WHERE t.cwd IS NOT NULL AND {VISIBLE_HISTORY}
             )
             SELECT cwd, count(*), max(updated), count(*) FILTER (WHERE root),
-                   max(updated) FILTER (WHERE root) FROM project_threads GROUP BY cwd",
+                   max(updated) FILTER (WHERE root), count(*) FILTER (WHERE unlinked)
+            FROM project_threads GROUP BY cwd",
             ))
             .map_err(internal)?;
         collect(&mut stmt, [overlays], |row| {
@@ -358,6 +361,7 @@ impl Index {
                 last_activity_at: row.get(2)?,
                 root_thread_count: row.get(3)?,
                 last_root_activity_at: row.get(4)?,
+                root_thread_count_with_internal: row.get(5)?,
             })
         })
     }

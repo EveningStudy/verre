@@ -166,6 +166,8 @@ struct Timeline {
     /// Answers to `questions` on their way to the agent, whose user messages settle nothing else.
     sent_answers: Vec<Vec<ContentBlock>>,
     queue: VecDeque<QueuedMessage>,
+    /// What the agent reports as taken into the running turn but not read yet.
+    steering: Vec<QueuedMessage>,
     /// The session ended or refused a queued message, so the queue waits for the user's next
     /// message instead of starting a turn by itself.
     queue_held: bool,
@@ -1171,6 +1173,7 @@ impl Thread {
             commands: state.commands.clone(),
             usage: state.usage.clone(),
             queue: state.queue.iter().cloned().collect(),
+            steering: state.steering.clone(),
             side_answers: state.side_answers.clone(),
         };
         drop(state);
@@ -1542,6 +1545,10 @@ impl Thread {
                 state.report_usage(usage);
                 None
             }
+            SessionEvent::Steering(steering) => {
+                state.steering = steering;
+                Some(state.queue_event())
+            }
             SessionEvent::AuthRequired => None,
             SessionEvent::Closed { error } => {
                 let was_active =
@@ -1553,6 +1560,7 @@ impl Thread {
                 state.summary.live = false;
                 state.generation += 1;
                 state.queue_held = true;
+                state.forget_steering(&core);
                 state.cancel_pending(&core, |_| true);
                 for event in state.stop_unfinished() {
                     state.emit(&core, event);
@@ -1775,6 +1783,7 @@ impl Thread {
             state.awaiting_title_write = false;
             if let Some(previous) = &previous {
                 state.generation += 1;
+                state.forget_steering(&core);
                 self.persist_log(&core, &summary.id, previous);
             }
             state.unapplied_choices = stale;
@@ -2824,6 +2833,7 @@ impl Thread {
             let interrupted = matches!(reason, Release::Shutdown) && state.active();
             state.generation += 1;
             state.queue_held = true;
+            state.forget_steering(&core);
             state.cancel_pending(&core, |_| true);
             for event in state.stop_unfinished() {
                 state.emit(&core, event);
@@ -3009,6 +3019,7 @@ impl Timeline {
             questions: HashMap::new(),
             sent_answers: Vec::new(),
             queue: VecDeque::new(),
+            steering: Vec::new(),
             queue_held: false,
             unanswered: None,
             sign_in: SignInWait::No,
@@ -3724,7 +3735,24 @@ impl Timeline {
                 self.summary.id
             ));
         }
-        self.emit(core, ThreadEvent::Queue { messages });
+        let event = self.queue_event();
+        self.emit(core, event);
+    }
+
+    fn queue_event(&self) -> ThreadEvent {
+        ThreadEvent::Queue {
+            messages: self.queue.iter().cloned().collect(),
+            steering: self.steering.clone(),
+        }
+    }
+
+    /// The session that held them is gone, and with it the word on whether they were read.
+    fn forget_steering(&mut self, core: &Core) {
+        if !self.steering.is_empty() {
+            self.steering.clear();
+            let event = self.queue_event();
+            self.emit(core, event);
+        }
     }
 
     /// Brings back messages the last run did not send. They wait for the user.
@@ -6473,6 +6501,38 @@ mod tests {
         for _ in 0..20 {
             tokio::task::yield_now().await;
         }
+    }
+
+    #[tokio::test]
+    async fn steering_waits_beside_the_queue_until_the_agent_or_its_session_is_done_with_it() {
+        let (_root, core, thread, session) = asking(&[]);
+        core.sessions.insert(thread.clone());
+        let waiting = vec![QueuedMessage {
+            id: "steer-1".into(),
+            content: vec![ContentBlock::Text {
+                text: "also this".into(),
+            }],
+        }];
+        let opened = || thread.snapshot(None, Bodies::All);
+
+        thread.handle(0, SessionEvent::Steering(waiting.clone()));
+        assert_eq!(opened().steering, waiting);
+        assert!(queued(&thread).is_empty(), "it cannot be taken back");
+        assert!(thread.cancel_queued("steer-1").is_none());
+        thread.handle(0, SessionEvent::Steering(Vec::new()));
+        assert!(opened().steering.is_empty());
+
+        thread.handle(0, SessionEvent::Steering(waiting.clone()));
+        thread.handle(0, SessionEvent::Closed { error: None });
+        assert!(opened().steering.is_empty());
+
+        {
+            let mut state = thread.state.lock().unwrap();
+            state.session = Some(session.clone());
+            state.steering = waiting;
+        }
+        thread.detach(true).await.unwrap();
+        assert!(opened().steering.is_empty());
     }
 
     #[tokio::test]

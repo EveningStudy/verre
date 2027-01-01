@@ -274,7 +274,7 @@ struct Builder<'a> {
     active: Option<&'a str>,
     /// Folder key of a worktree to its main project's key and branch label.
     worktree_parent: HashMap<String, (String, String)>,
-    loaded: HashMap<String, usize>,
+    loaded: HashMap<String, Loaded>,
     children: HashMap<&'a str, Vec<&'a ThreadSummary>>,
     /// Threads listed under Active.
     attention: HashSet<&'a str>,
@@ -425,6 +425,14 @@ pub fn row_keys(rows: &[Row]) -> Vec<String> {
         })
         .collect()
 }
+
+/// Listed sessions of one folder already here, to set against the totals the host reports.
+#[derive(Debug, Clone, Copy, Default)]
+struct Loaded {
+    own: usize,
+    automated: usize,
+}
+
 /// The rows of the sidebar, in order. `now` decides which folders count as older.
 pub fn rows(store: &Store, view: &ViewState, now: i64) -> Vec<Row> {
     let filters = &store.filters;
@@ -545,12 +553,17 @@ pub fn rows(store: &Store, view: &ViewState, now: i64) -> Vec<Row> {
             .map_or(key.clone(), |(main, _)| main.clone())
     };
 
-    let mut loaded: HashMap<String, usize> = HashMap::new();
+    let mut loaded: HashMap<String, Loaded> = HashMap::new();
     let mut by_project: HashMap<String, Vec<&ThreadSummary>> = HashMap::new();
     let mut project_order: Vec<String> = Vec::new();
     for thread in &all {
         let raw = path_key(thread.cwd.as_deref().unwrap_or_default());
-        *loaded.entry(raw).or_default() += 1;
+        let count = loaded.entry(raw).or_default();
+        if thread.internal || thread_state::is_catalog_stub(thread) {
+            count.automated += 1;
+        } else {
+            count.own += 1;
+        }
         if !matches(thread) {
             continue;
         }
@@ -802,12 +815,18 @@ pub fn rows(store: &Store, view: &ViewState, now: i64) -> Vec<Row> {
             {
                 return 0;
             }
-            let total = if filters.show_internal {
-                entry.project.thread_count
+            let loaded = builder.loaded.get(&entry.key).copied().unwrap_or_default();
+            let project = entry.project;
+            let (total, loaded) = if filters.show_internal {
+                // A host older than the count reports none.
+                let total = project
+                    .root_thread_count_with_internal
+                    .max(project.root_thread_count);
+                (total, loaded.own + loaded.automated)
             } else {
-                entry.project.root_thread_count
-            } as usize;
-            total.saturating_sub(builder.loaded.get(&entry.key).copied().unwrap_or(0))
+                (project.root_thread_count, loaded.own)
+            };
+            (total as usize).saturating_sub(loaded)
         };
         // A folder from history whose threads are all filtered out would be an empty row.
         let listed = |builder: &Builder, entry: &Entry| {
@@ -872,7 +891,7 @@ pub fn rows(store: &Store, view: &ViewState, now: i64) -> Vec<Row> {
             let unloaded = !entry.key.is_empty()
                 && builder.store.project_cursors.get(&project.path) != Some(&None)
                 && project.root_thread_count as usize
-                    > builder.loaded.get(&entry.key).copied().unwrap_or(0);
+                    > builder.loaded.get(&entry.key).map_or(0, |count| count.own);
             let nothing_to_archive = !unloaded && !all.iter().any(|t| eligible(t));
             builder.rows.push(Row::Project {
                 path: project.path.clone(),
@@ -999,6 +1018,7 @@ pub fn rows(store: &Store, view: &ViewState, now: i64) -> Vec<Row> {
             thread_count: 0,
             last_activity_at: None,
             root_thread_count: 0,
+            root_thread_count_with_internal: 0,
             last_root_activity_at: None,
             worktree_of: None,
             branch: None,
@@ -1226,6 +1246,7 @@ mod folder_choice_tests {
             last_activity_at: Some(at),
             root_thread_count: threads,
             last_root_activity_at: Some(at),
+            root_thread_count_with_internal: threads,
             worktree_of: None,
             branch: None,
         }
@@ -1287,9 +1308,63 @@ mod tests {
             last_activity_at: Some(0),
             root_thread_count: 1,
             last_root_activity_at: Some(0),
+            root_thread_count_with_internal: 1,
             worktree_of: None,
             branch: None,
         }
+    }
+
+    #[test]
+    fn offers_to_load_only_sessions_the_project_listing_can_return() {
+        let mut store = Store::new(Init {
+            visible: true,
+            now: 100 * DAY,
+            ..Init::default()
+        });
+        store.threads_loaded = true;
+        let mut folder = project("/code/a");
+        folder.pinned = true;
+        // One session of the user's own and four linked children of it.
+        folder.thread_count = 5;
+        folder.root_thread_count_with_internal = 1;
+        store.projects = vec![folder];
+        let add = |store: &mut Store, id: &str, internal: bool| {
+            let mut thread = summary(id);
+            thread.cwd = Some("/code/a".into());
+            thread.internal = internal;
+            store.threads.insert(thread.id.clone(), thread);
+        };
+        add(&mut store, "own", false);
+        let remote = |store: &Store| {
+            rows(store, &ViewState::default(), 100 * DAY)
+                .iter()
+                .find_map(|row| match row {
+                    Row::More { remote, .. } => Some(*remote),
+                    _ => None,
+                })
+        };
+        for show_internal in [false, true] {
+            store.filters.show_internal = show_internal;
+            assert_eq!(remote(&store), None);
+        }
+
+        store.projects[0].root_thread_count_with_internal = 3;
+        add(&mut store, "automated", true);
+        assert_eq!(remote(&store), Some(1));
+        store.filters.show_internal = false;
+        assert_eq!(
+            remote(&store),
+            None,
+            "an automated one does not stand for an own one"
+        );
+        store.projects[0].root_thread_count = 2;
+        assert_eq!(remote(&store), Some(1));
+
+        // A host older than the count reports none.
+        store.filters.show_internal = true;
+        store.projects[0].root_thread_count_with_internal = 0;
+        store.projects[0].root_thread_count = 3;
+        assert_eq!(remote(&store), Some(1));
     }
 
     #[test]

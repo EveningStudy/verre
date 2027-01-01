@@ -274,6 +274,8 @@ const ThreadRow = memo(function ThreadRow({
   const busy = needsThreadAttention(thread);
   const unread = useStore((s) => !!s.unreadCompleted[thread.id]);
   const attaching = useStore((s) => !!s.attaching[thread.id]);
+  // Whoever shows automated sessions is looking for linked ones too.
+  const showChildCount = useStore((s) => s.filters.showInternal);
   const label = threadLabel(thread);
   const forkSource = useStore((s) => {
     const fork = thread.forkedFrom;
@@ -349,7 +351,7 @@ const ThreadRow = memo(function ThreadRow({
             onKeyDown={(event) => (event.key === "Enter" || event.key === " ") && toggle(event)}
             className={cn(
               "inline-flex h-5 shrink-0 items-center gap-0.5 rounded px-1 text-[11px] tabular-nums text-sidebar-muted-foreground outline-none transition-opacity hover:bg-sidebar-row-active hover:text-sidebar-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring",
-              !childrenOpen && "hidden group-focus-within/sidebar-row:inline-flex group-hover/sidebar-row:inline-flex pointer-coarse:inline-flex",
+              !childrenOpen && !showChildCount && "hidden group-focus-within/sidebar-row:inline-flex group-hover/sidebar-row:inline-flex pointer-coarse:inline-flex",
             )}
           >
             <ChevronDownIcon className={cn("size-3 transition-transform", !childrenOpen && "-rotate-90")} />
@@ -1213,10 +1215,14 @@ export function SidebarContent() {
       worktreeParent.set(key, { mainKey, label: project.branch ?? basename(project.path) });
     }
 
-    const loaded = new Map<string, number>();
+    // Listed sessions of one folder already here, to set against the totals the host reports.
+    const loaded = new Map<string, { own: number; automated: number }>();
     for (const thread of all) {
       const rawKey = normalize(thread.cwd);
-      loaded.set(rawKey, (loaded.get(rawKey) ?? 0) + 1);
+      const count = loaded.get(rawKey) ?? { own: 0, automated: 0 };
+      if (thread.internal || isCatalogStub(thread)) count.automated += 1;
+      else count.own += 1;
+      loaded.set(rawKey, count);
     }
     const byProject = new Map<string, ThreadSummary[]>();
     for (const thread of all) {
@@ -1410,8 +1416,11 @@ export function SidebarContent() {
 
     const remoteFor = (entry: ProjectEntry) => {
       if (filtering || scoped || entry.key === "" || projectCursors[entry.project.path] === null) return 0;
-      const total = filters.showInternal ? entry.project.threadCount : entry.project.rootThreadCount;
-      return Math.max(0, total - (groups.loaded.get(entry.key) ?? 0));
+      const { own, automated } = groups.loaded.get(entry.key) ?? { own: 0, automated: 0 };
+      const { rootThreadCount, rootThreadCountWithInternal } = entry.project;
+      if (!filters.showInternal) return Math.max(0, rootThreadCount - own);
+      // A host older than the count reports none.
+      return Math.max(0, Math.max(rootThreadCountWithInternal ?? 0, rootThreadCount) - own - automated);
     };
     // A folder discovered from history whose threads are all filtered out (archived, internal,
     // another agent) would render as an empty row; only added, pinned or active folders stay.
@@ -1439,7 +1448,7 @@ export function SidebarContent() {
         !thread.openQuestion &&
         !thread.internal;
       const archivable = list.filter(eligible).length;
-      const unloaded = entry.key !== "" && projectCursors[project.path] !== null && project.rootThreadCount > (groups.loaded.get(entry.key) ?? 0);
+      const unloaded = entry.key !== "" && projectCursors[project.path] !== null && project.rootThreadCount > (groups.loaded.get(entry.key)?.own ?? 0);
       const nothingToArchive = !unloaded && !groups.all.some(eligible);
       out.push({ kind: "project", key: `p:${project.path}`, project, suffix, count: list.length, archivable, nothingToArchive, collapsed, attention });
       if (collapsed) return;
@@ -1499,6 +1508,7 @@ export function SidebarContent() {
                 added: false,
                 threadCount: 0,
                 rootThreadCount: 0,
+                rootThreadCountWithInternal: 0,
                 lastActivityAt: null,
                 lastRootActivityAt: null,
               },

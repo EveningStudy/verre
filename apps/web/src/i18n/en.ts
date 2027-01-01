@@ -267,6 +267,8 @@ export const en = {
   "composer.queuedCount": "{n} queued messages",
   "composer.queuedCountOne": "{n} queued message",
   "composer.queueHeld": "Sends with next message",
+  "composer.steering": "Waiting to be read",
+  "composer.steeringHint": "The agent reads this between steps, after a running command finishes.",
   "composer.sendQueued": "Send now",
   "composer.cancelQueued": "Cancel",
   "composer.stop": "Stop",

@@ -33,7 +33,7 @@ const thread = (id: string, patch: Partial<ThreadSummary> = {}) =>
     id, agentId: "codex", nativeId: id, title: id, cwd: "/repo", createdAt: 1, updatedAt: 1, source: "verre",
     status: "idle", resumable: true, childCount: 0, archived: false, pinned: false, internal: false, ...patch,
   }) as ThreadSummary;
-const project = { path: "/repo", name: "repo", exists: true, pinned: false, hidden: false, added: true, threadCount: 1, rootThreadCount: 1, lastActivityAt: 1, lastRootActivityAt: 1 };
+const project = { path: "/repo", name: "repo", exists: true, pinned: false, hidden: false, added: true, threadCount: 1, rootThreadCount: 1, rootThreadCountWithInternal: 1, lastActivityAt: 1, lastRootActivityAt: 1 };
 
 const sidebar = () => {
   Object.assign(useStore.getInitialState(), useStore.getState());
@@ -79,6 +79,20 @@ it("keeps the chats of a removed worktree with their repository", () => {
 
 it("still says there are no projects when there are none", () => {
   expect(sidebar()).toContain("No projects yet");
+});
+
+it("offers to load only sessions the project listing can return", () => {
+  const filters = useStore.getState().filters;
+  const html = (totals: Partial<typeof project>) => {
+    useStore.setState({ projects: [{ ...project, pinned: true, threadCount: 5, ...totals }], threads: { a: thread("a", { childCount: 4 }) }, filters: { ...filters, showInternal: true } } as never);
+    return sidebar();
+  };
+  const own = html({});
+  expect(own).not.toContain("Load 4 more");
+  expect(own).toContain('aria-label="Show linked sessions"');
+  expect(own).not.toContain("pointer-coarse:inline-flex");
+  expect(html({ rootThreadCountWithInternal: 3 })).toContain("Load 2 more");
+  useStore.setState({ filters } as never);
 });
 
 it("keeps working threads in place while their output streams", () => {

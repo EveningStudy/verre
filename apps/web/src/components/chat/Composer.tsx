@@ -209,6 +209,8 @@ export interface ComposerProps {
   /** Asked to stop; "stuck" once stopping again would end the agent's process. */
   stopping?: "asked" | "stuck";
   queue?: QueuedMessage[];
+  /** Taken by the agent into the running turn and not read yet. */
+  steering?: QueuedMessage[];
   onCancelQueued?: (queueId: string) => void;
   onSendQueued?: () => void;
   running?: boolean;
@@ -750,12 +752,22 @@ export function Composer(props: ComposerProps) {
           </button>
         </div>
       ) : null}
-      {props.queue && props.queue.length > 0 ? (
+      {props.queue?.length || props.steering?.length ? (
         <div className="mb-1.5 flex max-h-32 flex-col gap-1 overflow-y-auto px-1">
-          {props.queue.length > 4 ? (
+          {props.steering?.map((entry) => (
+            <div
+              key={entry.id}
+              title={t("composer.steeringHint")}
+              className="flex shrink-0 items-center gap-2 rounded-lg border border-border/70 bg-card/75 px-2.5 py-1 text-xs text-muted-foreground"
+            >
+              <span className="shrink-0 font-medium text-foreground/80">{t("composer.steering")}</span>
+              <span className="min-w-0 flex-1 truncate">{queuedPreview(entry.content)}</span>
+            </div>
+          ))}
+          {props.queue && props.queue.length > 4 ? (
             <div className="px-2.5 text-xs text-muted-foreground">{t("composer.queuedCount", { n: props.queue.length })}</div>
           ) : null}
-          {props.queue.map((entry, index) => (
+          {props.queue?.map((entry, index) => (
             <div
               key={entry.id}
               className="flex shrink-0 items-center gap-2 rounded-lg border border-border/70 bg-card/75 px-2.5 py-1 text-xs text-muted-foreground"

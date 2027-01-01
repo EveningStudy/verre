@@ -249,6 +249,7 @@ export class MockTransport implements Transport {
       project.lastActivityAt = threads.reduce<number | null>((max, t) => Math.max(max ?? 0, t.summary.updatedAt), null);
       const roots = threads.filter((t) => !t.summary.internal);
       project.rootThreadCount = roots.length;
+      project.rootThreadCountWithInternal = threads.length;
       project.lastRootActivityAt = roots.reduce<number | null>((max, t) => Math.max(max ?? 0, t.summary.updatedAt), null);
     }
   }
@@ -778,7 +779,7 @@ export class MockTransport implements Transport {
       const existing = this.projects.find((p) => p.path.toLowerCase() === params.path.toLowerCase());
       if (existing) return existing;
       const name = params.path.split(/[\\/]/).filter(Boolean).at(-1) ?? params.path;
-      const project: Project = { path: params.path, name, exists: true, pinned: false, hidden: false, added: true, threadCount: 0, lastActivityAt: Date.now(), rootThreadCount: 0, lastRootActivityAt: null };
+      const project: Project = { path: params.path, name, exists: true, pinned: false, hidden: false, added: true, threadCount: 0, lastActivityAt: Date.now(), rootThreadCount: 0, rootThreadCountWithInternal: 0, lastRootActivityAt: null };
       this.projects.push(project);
       this.emit({ event: "projects.updated", data: { projects: this.projects } });
       return project;
@@ -833,6 +834,7 @@ export class MockTransport implements Transport {
         commands: thread.commands,
         usage: thread.usage,
         queue: [],
+        steering: [],
         sideAnswers: this.sideAnswers.get(params.threadId) ?? [],
       };
     },

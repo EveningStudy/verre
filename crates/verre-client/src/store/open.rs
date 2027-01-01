@@ -213,6 +213,7 @@ impl Store {
                 commands: result.commands,
                 usage: result.usage,
                 queue: result.queue,
+                steering: result.steering,
                 side_answers,
                 scroll_signal: scroll_signal + scroll,
                 loading_older: false,

@@ -797,7 +797,9 @@ impl SidebarView {
             .when(pinned && !in_pinned, |d| {
                 d.child(widgets::icon("pin", 12., muted.opacity(0.8)))
             });
-        if children > 0 && parent.is_none() && (children_open || hovered) {
+        // Whoever shows automated sessions is looking for these too.
+        let shown = children_open || hovered || store.filters.show_internal;
+        if children > 0 && parent.is_none() && shown {
             let toggle = id_owned.clone();
             row = row.child(
                 div()
@@ -994,7 +996,7 @@ impl SidebarView {
                     this.model.update(cx, |model, cx| {
                         model.act(cx, |store| store.load_project_threads(&path))
                     });
-                    this.view.expanded_more.insert(path_for(&this.rows, remote));
+                    this.view.expanded_more.insert(path.clone());
                     return;
                 }
                 if expanded && hidden == 0 {
@@ -1279,18 +1281,6 @@ struct Place {
     slot: Option<usize>,
     echo: bool,
     in_pinned: bool,
-}
-
-/// The list the last "load more" belonged to, which stays expanded as it grows.
-fn path_for(rows: &[Row], remote: usize) -> String {
-    rows.iter()
-        .find_map(|row| match row {
-            Row::More {
-                path, remote: r, ..
-            } if *r == remote => Some(path.clone()),
-            _ => None,
-        })
-        .unwrap_or_default()
 }
 
 /// The filter popup. It stays open while boxes are ticked, so it is not a menu.

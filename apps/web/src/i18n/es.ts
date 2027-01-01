@@ -269,6 +269,8 @@ export const es: Record<MessageKey, string> = {
   "composer.queuedCount": "{n} mensajes en cola",
   "composer.queuedCountOne": "{n} mensaje en cola",
   "composer.queueHeld": "En el próximo envío",
+  "composer.steering": "Pendiente de lectura",
+  "composer.steeringHint": "El agente lo lee entre pasos, cuando termina el comando en ejecución.",
   "composer.sendQueued": "Enviar ahora",
   "composer.cancelQueued": "Cancelar",
   "composer.stop": "Detener",

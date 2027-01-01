@@ -269,6 +269,8 @@ export const zhHant: Record<MessageKey, string> = {
   "composer.queuedCount": "{n} 則排隊訊息",
   "composer.queuedCountOne": "{n} 則排隊訊息",
   "composer.queueHeld": "隨下一則訊息送出",
+  "composer.steering": "等待讀取",
+  "composer.steeringHint": "代理在步驟之間讀取插話，要等正在執行的指令結束。",
   "composer.sendQueued": "立即傳送",
   "composer.cancelQueued": "取消",
   "composer.stop": "停止",

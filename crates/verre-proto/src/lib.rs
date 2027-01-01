@@ -288,6 +288,10 @@ pub struct Project {
     #[serde(default)]
     #[ts(type = "number | null")]
     pub last_root_activity_at: Option<i64>,
+    /// `root_thread_count` with automated sessions included: what a listing of this project holds
+    /// when they are shown. Linked children are listed under their parent, so never counted.
+    #[serde(default)]
+    pub root_thread_count_with_internal: u32,
     /// The main folder of the repository this one was last seen as a worktree of, and the branch
     /// it had then. Known even when Git has since forgotten the worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -947,6 +951,10 @@ pub enum ThreadEvent {
     },
     Queue {
         messages: Vec<QueuedMessage>,
+        /// Messages the agent has taken into the running turn but not read yet. They cannot be
+        /// taken back.
+        #[serde(default)]
+        steering: Vec<QueuedMessage>,
     },
     /// Full replacement of the thread's answered side questions, oldest first.
     SideAnswers {

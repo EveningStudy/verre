@@ -15,8 +15,8 @@ use tokio::sync::{mpsc, watch};
 use verre_proto::{
     rpc::{AuthenticateResult, ErrorCode, RewindFilesResult, RpcError},
     AgentInfo, ConfigCategory, ConfigOption, ContentBlock, HistoryEditCapabilities, ItemKind,
-    MentionTarget, RequestResolution, SideAnswer, SlashCommand, ThreadSource, ThreadStatus,
-    ThreadUsage, ToolStatus,
+    MentionTarget, QueuedMessage, RequestResolution, SideAnswer, SlashCommand, ThreadSource,
+    ThreadStatus, ThreadUsage, ToolStatus,
 };
 
 pub use async_trait::async_trait;
@@ -635,6 +635,8 @@ pub enum SessionEvent {
     Options(Vec<ConfigOption>),
     Commands(Vec<SlashCommand>),
     Usage(ThreadUsage),
+    /// Every message the agent has taken into the running turn but not read yet, oldest first.
+    Steering(Vec<QueuedMessage>),
     AuthRequired,
     Closed {
         error: Option<String>,

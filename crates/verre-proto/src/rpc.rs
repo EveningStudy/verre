@@ -471,6 +471,8 @@ pub struct ThreadOpenResult {
     pub usage: ThreadUsage,
     #[serde(default)]
     pub queue: Vec<QueuedMessage>,
+    #[serde(default)]
+    pub steering: Vec<QueuedMessage>,
     /// Oldest first.
     #[serde(default)]
     pub side_answers: Vec<SideAnswer>,

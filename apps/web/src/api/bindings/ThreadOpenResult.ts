@@ -14,7 +14,7 @@ export type ThreadOpenResult = { thread: ThreadSummary,
 /**
  * Oldest first.
  */
-items: Array<Item>, hasMore: boolean, seq: number, options: Array<ConfigOption>, commands: Array<SlashCommand>, usage: ThreadUsage, queue: Array<QueuedMessage>, 
+items: Array<Item>, hasMore: boolean, seq: number, options: Array<ConfigOption>, commands: Array<SlashCommand>, usage: ThreadUsage, queue: Array<QueuedMessage>, steering: Array<QueuedMessage>, 
 /**
  * Oldest first.
  */

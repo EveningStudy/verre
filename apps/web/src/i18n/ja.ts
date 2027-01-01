@@ -269,6 +269,8 @@ export const ja: Record<MessageKey, string> = {
   "composer.queuedCount": "待機中のメッセージ {n} 件",
   "composer.queuedCountOne": "待機中のメッセージ {n} 件",
   "composer.queueHeld": "次のメッセージと送信",
+  "composer.steering": "読み取り待ち",
+  "composer.steeringHint": "エージェントはステップの合間に読み取ります。実行中のコマンドが終わるまで待ちます。",
   "composer.sendQueued": "今すぐ送信",
   "composer.cancelQueued": "キャンセル",
   "composer.stop": "停止",

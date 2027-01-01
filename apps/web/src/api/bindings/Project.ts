@@ -22,6 +22,11 @@ rootThreadCount: number,
  */
 lastRootActivityAt: number | null, 
 /**
+ * `root_thread_count` with automated sessions included: what a listing of this project holds
+ * when they are shown. Linked children are listed under their parent, so never counted.
+ */
+rootThreadCountWithInternal: number, 
+/**
  * The main folder of the repository this one was last seen as a worktree of, and the branch
  * it had then. Known even when Git has since forgotten the worktree.
  */

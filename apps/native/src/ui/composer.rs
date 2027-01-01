@@ -1134,7 +1134,7 @@ impl Composer {
         let store = &model.store;
         let thread_id = self.spec.thread.clone()?;
         let thread = store.open.get(&thread_id)?;
-        if thread.queue.is_empty() {
+        if thread.queue.is_empty() && thread.steering.is_empty() {
             return None;
         }
         let running = matches!(
@@ -1156,6 +1156,34 @@ impl Composer {
             .map(|message| (message.id.clone(), queued_line(&message.content)))
             .collect();
         let first = entries.first().map(|(id, _)| id.clone());
+        let waiting = store.tr("composer.steering").to_owned();
+        let hint = store.tr("composer.steeringHint").to_owned();
+        let steering: Vec<AnyElement> = thread
+            .steering
+            .iter()
+            .map(|message| {
+                let row = div()
+                    .id(SharedString::from(format!("steering:{}", message.id)))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(dp(8.))
+                    .px(dp(8.))
+                    .py(dp(2.))
+                    .rounded(dp(8.))
+                    .bg(theme::color(cx, "muted"))
+                    .text_xs()
+                    .child(div().flex_none().text_color(muted).child(waiting.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(queued_line(&message.content)),
+                    );
+                widgets::with_tooltip(row, hint.clone()).into_any_element()
+            })
+            .collect();
         let count = (entries.len() > QUEUE_SHOWN).then(|| {
             div()
                 .px(dp(8.))
@@ -1170,6 +1198,7 @@ impl Composer {
             .flex()
             .flex_col()
             .gap(dp(2.))
+            .children(steering)
             .children(entries.into_iter().map(|(id, line)| {
                 let entity = self.model.clone();
                 let thread = thread_id.clone();

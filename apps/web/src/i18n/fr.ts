@@ -269,6 +269,8 @@ export const fr: Record<MessageKey, string> = {
   "composer.queuedCount": "{n} messages en file d’attente",
   "composer.queuedCountOne": "{n} message en file d’attente",
   "composer.queueHeld": "Au prochain envoi",
+  "composer.steering": "En attente de lecture",
+  "composer.steeringHint": "L’agent le lit entre deux étapes, une fois la commande en cours terminée.",
   "composer.sendQueued": "Envoyer maintenant",
   "composer.cancelQueued": "Annuler",
   "composer.stop": "Arrêter",

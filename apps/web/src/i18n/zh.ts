@@ -269,6 +269,8 @@ export const zh: Record<MessageKey, string> = {
   "composer.queuedCount": "{n} 条排队消息",
   "composer.queuedCountOne": "{n} 条排队消息",
   "composer.queueHeld": "随下一条消息发出",
+  "composer.steering": "等待读取",
+  "composer.steeringHint": "代理在步骤之间读取插话，要等正在运行的命令结束。",
   "composer.sendQueued": "立即发送",
   "composer.cancelQueued": "取消",
   "composer.stop": "停止",

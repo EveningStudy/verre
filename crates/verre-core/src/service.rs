@@ -2339,6 +2339,7 @@ impl Core {
             project.last_activity_at = Some(activity.last_activity_at);
             project.root_thread_count = activity.root_thread_count;
             project.last_root_activity_at = activity.last_root_activity_at;
+            project.root_thread_count_with_internal = activity.root_thread_count_with_internal;
             projects.insert(activity.path, project);
         }
         self.home.read_state(|state| {
@@ -2905,6 +2906,7 @@ fn project_at(path: String) -> Project {
         last_activity_at: None,
         root_thread_count: 0,
         last_root_activity_at: None,
+        root_thread_count_with_internal: 0,
         worktree_of: None,
         branch: None,
     }
@@ -3791,6 +3793,16 @@ mod tests {
             (project.root_thread_count, project.last_root_activity_at),
             (2, Some(13))
         );
+        let listed = |include_internal| {
+            list(ThreadsListParams {
+                include_internal: Some(include_internal),
+                ..Default::default()
+            })
+            .len() as u32
+        };
+        assert_eq!(project.root_thread_count, listed(false));
+        assert_eq!(project.root_thread_count_with_internal, listed(true));
+        assert!(project.root_thread_count_with_internal < project.thread_count);
         core.update_thread(ThreadUpdateParams {
             auto_deny: None,
             auto_allow: None,

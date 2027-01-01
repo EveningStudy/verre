@@ -21,8 +21,9 @@ use verre_agent_api::{
 };
 use verre_proto::{
     rpc::ErrorCode, ConfigCategory, ConfigOption, ContentBlock, InteractionRequest, ItemKind,
-    NoticeLevel, PermissionOptionKind, PlanEntry, PlanStatus, RequestBody, RequestResolution,
-    SlashCommand, StopReason, ThreadStatus, ThreadUsage, TokenUsage, ToolKind, ToolStatus, TurnRun,
+    NoticeLevel, PermissionOptionKind, PlanEntry, PlanStatus, QueuedMessage, RequestBody,
+    RequestResolution, SlashCommand, StopReason, ThreadStatus, ThreadUsage, TokenUsage, ToolKind,
+    ToolStatus, TurnRun,
 };
 
 use crate::{
@@ -129,7 +130,8 @@ struct Turn {
 
 #[derive(Default)]
 struct Steering {
-    queued: HashMap<String, Vec<ContentBlock>>,
+    /// Oldest first.
+    queued: Vec<(String, Vec<ContentBlock>)>,
     early: Option<HashMap<String, bool>>,
 }
 
@@ -755,9 +757,10 @@ impl AcpSession {
                     };
                     let early = turn.steering.early.take().unwrap_or_default();
                     if let Some(id) = queued_id {
-                        turn.steering.queued.insert(id.to_owned(), content);
-                        if let Some(injected) = early.get(id) {
-                            state.steering_receipt(id, *injected);
+                        turn.steering.queued.push((id.to_owned(), content));
+                        match early.get(id) {
+                            Some(injected) => state.steering_receipt(id, *injected),
+                            None => state.emit_steering(),
                         }
                     }
                 },
@@ -1367,7 +1370,13 @@ impl State {
         let Some(turn) = self.turn.as_mut() else {
             return;
         };
-        if let Some(content) = turn.steering.queued.remove(id) {
+        if let Some(at) = turn
+            .steering
+            .queued
+            .iter()
+            .position(|(queued, _)| queued == id)
+        {
+            let (_, content) = turn.steering.queued.remove(at);
             if injected {
                 self.end_message();
                 self.clear_fork_point();
@@ -1377,6 +1386,7 @@ impl State {
             } else {
                 self.undelivered_steering(content);
             }
+            self.emit_steering();
         } else if let Some(early) = &mut turn.steering.early {
             if early.len() < 32 {
                 early.entry(id.to_owned()).or_insert(injected);
@@ -1387,10 +1397,25 @@ impl State {
     fn clear_steering(&mut self) {
         if let Some(turn) = self.turn.as_mut() {
             let queued = std::mem::take(&mut turn.steering.queued);
-            for content in queued.into_values() {
+            if queued.is_empty() {
+                return;
+            }
+            for (_, content) in queued {
                 self.undelivered_steering(content);
             }
+            self.emit_steering();
         }
+    }
+
+    fn emit_steering(&mut self) {
+        let waiting = self.turn.iter().flat_map(|turn| &turn.steering.queued);
+        let messages = waiting
+            .map(|(id, content)| QueuedMessage {
+                id: id.clone(),
+                content: content.clone(),
+            })
+            .collect();
+        self.emit(SessionEvent::Steering(messages));
     }
 
     fn undelivered_steering(&mut self, content: Vec<ContentBlock>) {

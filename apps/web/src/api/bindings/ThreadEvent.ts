@@ -10,4 +10,9 @@ import type { ThreadUsage } from "./ThreadUsage";
 /**
  * Everything about one thread that changes while it is open.
  */
-export type ThreadEvent = { "type": "item_added", item: Item, } | { "type": "item_updated", item: Item, } | { "type": "text_delta", itemId: string, delta: string, } | { "type": "summary", thread: ThreadSummary, } | { "type": "options", options: Array<ConfigOption>, } | { "type": "commands", commands: Array<SlashCommand>, } | { "type": "usage", usage: ThreadUsage, } | { "type": "queue", messages: Array<QueuedMessage>, } | { "type": "side_answers", answers: Array<SideAnswer>, };
+export type ThreadEvent = { "type": "item_added", item: Item, } | { "type": "item_updated", item: Item, } | { "type": "text_delta", itemId: string, delta: string, } | { "type": "summary", thread: ThreadSummary, } | { "type": "options", options: Array<ConfigOption>, } | { "type": "commands", commands: Array<SlashCommand>, } | { "type": "usage", usage: ThreadUsage, } | { "type": "queue", messages: Array<QueuedMessage>, 
+/**
+ * Messages the agent has taken into the running turn but not read yet. They cannot be
+ * taken back.
+ */
+steering: Array<QueuedMessage>, } | { "type": "side_answers", answers: Array<SideAnswer>, };

@@ -78,6 +78,8 @@ export interface OpenThread {
   commands: SlashCommand[];
   usage: ThreadUsage;
   queue: QueuedMessage[];
+  /** Taken by the agent into the running turn and not read yet. */
+  steering: QueuedMessage[];
   sideAnswers: SideAnswer[];
   scrollSignal: number;
   loadingOlder: boolean;
@@ -770,7 +772,7 @@ function applyThreadEvent(threadId: string, event: ThreadEvent) {
       patchOpen(threadId, () => ({ usage: event.usage }));
       break;
     case "queue":
-      patchOpen(threadId, () => ({ queue: event.messages }));
+      patchOpen(threadId, () => ({ queue: event.messages, steering: event.steering ?? [] }));
       break;
     case "side_answers":
       patchOpen(threadId, () => ({ sideAnswers: event.answers }));
@@ -1477,6 +1479,7 @@ function applySnapshot(threadId: string, result: ThreadOpenResult) {
         commands: result.commands,
         usage: result.usage,
         queue: result.queue ?? [],
+        steering: result.steering ?? [],
         sideAnswers: result.sideAnswers ?? previous?.sideAnswers ?? [],
         scrollSignal: (previous?.scrollSignal ?? 0) + 1,
         loadingOlder: false,
@@ -2174,6 +2177,7 @@ export const actions = {
             commands: result.commands,
             usage: result.usage,
             queue: result.queue ?? [],
+            steering: result.steering ?? [],
             sideAnswers: result.sideAnswers ?? get().open[threadId]?.sideAnswers ?? [],
             scrollSignal: get().open[threadId]?.scrollSignal ?? 0,
             loadingOlder: false,

@@ -235,6 +235,8 @@ pub struct OpenThread {
     pub commands: Vec<SlashCommand>,
     pub usage: ThreadUsage,
     pub queue: Vec<QueuedMessage>,
+    /// Taken by the agent into the running turn and not read yet.
+    pub steering: Vec<QueuedMessage>,
     pub side_answers: Vec<SideAnswer>,
     pub scroll_signal: u64,
     pub loading_older: bool,
@@ -1143,7 +1145,10 @@ impl Store {
             }
             ThreadEvent::Commands { commands } => thread.commands = commands.clone(),
             ThreadEvent::Usage { usage } => thread.usage = usage.clone(),
-            ThreadEvent::Queue { messages } => thread.queue = messages.clone(),
+            ThreadEvent::Queue { messages, steering } => {
+                thread.queue = messages.clone();
+                thread.steering = steering.clone();
+            }
             ThreadEvent::SideAnswers { answers } => thread.side_answers = answers.clone(),
         }
     }

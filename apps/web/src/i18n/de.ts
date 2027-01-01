@@ -269,6 +269,8 @@ export const de: Record<MessageKey, string> = {
   "composer.queuedCount": "{n} Nachrichten in der Warteschlange",
   "composer.queuedCountOne": "{n} Nachricht in der Warteschlange",
   "composer.queueHeld": "Beim nächsten Senden",
+  "composer.steering": "Noch nicht gelesen",
+  "composer.steeringHint": "Der Agent liest dies zwischen zwei Schritten, sobald ein laufender Befehl fertig ist.",
   "composer.sendQueued": "Jetzt senden",
   "composer.cancelQueued": "Abbrechen",
   "composer.stop": "Stopp",
