@@ -41,7 +41,7 @@ Verre writes under `~/.verre` (`VERRE_HOME` overrides), and in the quick chat an
 - `logs/core.log`: Verre's own diagnostic log. A message that could not be delivered, or took over 5 seconds, adds a line with the agent, the time and the reason, never the text. Lines are appended; at 256 KiB the file becomes `core.log.1`, replacing the previous one. Each voice transcription adds a line with the clip length, its peak level, the engine, the time taken and the number of characters, never the words.
 - `scratch/<date>-<title>-<id>/`: the working folder of each quick chat started without a project, unless the user chose another folder for new quick chats. A quick chat keeps running in the folder it started in, because each agent resumes a session by its working folder, so earlier quick chat folders stay where they are and are still listed in `AppInfo.quickChatDirs`.
 - `voice/`: offline voice runtimes (`sherpa-onnx` and `CrispASR`), Silero VAD weights, ASR models, and the optional built-in local polishing model, installed only on request, loaded only by the [voice worker](#voice) and evicted from memory after idle. A chosen voice folder replaces it; the files move with it, renamed on the same drive and copied otherwise.
-- `webview/` and `webview-instances/<tag>/`: WebView profiles left by the desktop app up to 0.8.x. The native app writes nothing there.
+- `webview/` and `webview-instances/<tag>/`: WebView profiles left by the desktop app up to 0.8.x. The native app writes nothing there and removes both when it starts.
 
 A chosen folder must be empty or new and outside every folder Verre already uses, so Verre's files are never mixed with others.
 

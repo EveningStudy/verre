@@ -309,6 +309,18 @@ impl Home {
         }
     }
 
+    /// Removes the WebView profiles the desktop app kept here up to 0.8.x. Only the native app,
+    /// which replaced that shell, calls this: holding the data directory means none is in use.
+    pub fn remove_webview_profiles(&self) {
+        for name in ["webview", "webview-instances"] {
+            match fs::remove_dir_all(self.root.join(name)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => self.log(&format!("Could not remove the old {name} folder: {error}")),
+            }
+        }
+    }
+
     pub fn window(&self) -> Option<WindowPlacement> {
         self.read_state(|state| state.window.clone())
     }
@@ -1398,6 +1410,27 @@ fn log_appends_and_keeps_two_windows() {
     assert!(text
         .lines()
         .all(|line| line.ends_with('x') || line.ends_with("last line")));
+}
+
+#[test]
+fn old_webview_profiles_go_and_everything_else_stays() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join(".verre");
+    let home = Home::open(data.clone(), root.path().into()).unwrap();
+    for file in [
+        "webview/EBWebView/Cache/a",
+        "webview-instances/preview/b",
+        "attachments/kept",
+    ] {
+        let file = data.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "x").unwrap();
+    }
+    home.remove_webview_profiles();
+    home.remove_webview_profiles();
+    assert!(!data.join("webview").exists());
+    assert!(!data.join("webview-instances").exists());
+    assert!(data.join("attachments/kept").exists());
 }
 
 #[test]

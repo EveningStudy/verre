@@ -108,6 +108,8 @@ impl Backend {
         let server = runtime
             .block_on(Server::bind(core.clone(), None))
             .map_err(|error| anyhow!("{error}"))?;
+        let upgraded = core.clone();
+        runtime.spawn_blocking(move || upgraded.home.remove_webview_profiles());
         let local = {
             let _context = runtime.enter();
             server.local()
